@@ -1,35 +1,59 @@
 'use strict';
-// AGX dashboard. Everything is built once and the 4-second refresh patches
-// only what changed, so typed text, open panes and chat history survive it.
-// Each project's detail view is kept after it is built, so switching projects
-// does not lose a half-typed task, a draft plan or the conversation.
+// AGX dashboard: a chat-first shell. The sidebar lists the agents, the
+// projects and saved chats; the main pane is the chat, the crew overview, or
+// one project's working view. Everything is built once and the 4-second
+// refresh patches only what changed, so typed text, open panels and scroll
+// positions survive it. Each project's view is kept after it is built, so
+// switching projects does not lose a half-typed message or a draft plan.
 
 const TOKEN = document.querySelector('meta[name="agx-token"]').content;
 const HDR = {'Content-Type': 'application/json', 'X-AGX-Token': TOKEN};
+const AGENTS = ['claude', 'agy'];
 const NAME = {claude: 'Claude', agy: 'agy'};
-const GROUPS = [['running', 'Working now'], ['stalled', 'Needs you'],
-  ['waiting', 'Ready for an agent'], ['idle', 'Out of work'], ['paused', 'Paused']];
 const STATE = {working: 'Working', idle: 'Idle', done: 'Done', nocommit: 'No commit',
   stopped: 'Stopped', error: 'Error', waiting: 'Waiting for the project'};
-const WIDE = matchMedia('(min-width: 901px)');
+const WIDE = matchMedia('(min-width: 961px)');
 
 let DATA = [], MODELS = {}, SET = {}, BUSY = false, TICKING = false, LOADED = false;
-let SEL = null;              // project picked in the address (#/p/name)
-const CHAT = {};             // project -> [{who, text, err}]
-const PROJ = new Map();      // project -> {el, q, planDirty, pane, editing}
-const ROWS = new Map();      // project -> list button
-const GROUP_H = {};          // status -> list heading
+let VIEW = 'chat';           // chat | crew | proj
+let SEL = null;              // project in the address (#/p/name)
+const CHAT = {};             // project -> [{who, text, err, pending}]
+const PROJ = new Map();      // project -> {el, q, planDirty, editing, mode, agent}
+const ROWS = new Map();      // project -> sidebar link
 
 const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g,
     c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 }
-function setHTML(el, html) { if (el && el._html !== html) { el.innerHTML = html; el._html = html; } }
+function setHTML(el, html) { if (el && el._html !== html) { el.innerHTML = html; el._html = html; return true; } return false; }
 function setText(el, t) { if (el && el.textContent !== t) el.textContent = t; }
 const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
 const short = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s || '');
 const byName = n => DATA.find(p => p.name === n);
+const ic = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const av = (who, on) => {
+  const k = AGENTS.includes(who) ? who : '';
+  return `<span class="av${k ? ' a-' + k : ''}${on ? ' on' : ''}" aria-hidden="true">${k ? NAME[k][0].toUpperCase() : (who || '?')[0].toUpperCase()}</span>`;
+};
+const whoName = w => NAME[w] || (w ? w[0].toUpperCase() + w.slice(1) : 'Agent');
+// Browser storage is a per-viewer convenience only; it may be missing.
+const STORE = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* full or blocked */ } },
+};
+// "2026-10-10 15:25:52" -> "12 min ago"
+function ago(s) {
+  if (!s) return '';
+  const t = new Date(String(s).replace(' ', 'T'));
+  if (isNaN(t)) return s;
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 48 * 60) return `${Math.round(m / 60)} h ago`;
+  return `${Math.round(m / 1440)} d ago`;
+}
 
 async function post(body) {
   const r = await fetch('/action', {method: 'POST', headers: HDR, body: JSON.stringify(body)});
@@ -45,9 +69,9 @@ function toast(m, bad) {
   clearTimeout(toast._t); toast._t = setTimeout(() => { t.style.display = 'none'; }, 6500);
 }
 
-// One server action at a time. Only action buttons lock; navigation, panes
+// One server action at a time. Only action buttons lock; navigation, panels
 // and chat stay usable while an action runs.
-function lockActions(on) { document.querySelectorAll('button[data-act]').forEach(b => { b.disabled = on; }); }
+function lockActions(on) { $$('button[data-act]').forEach(b => { b.disabled = on; }); }
 async function act(a, p, x) {
   if (BUSY) { toast('One action at a time. Wait for the last one to finish.', true); return null; }
   BUSY = true; lockActions(true);
@@ -72,31 +96,42 @@ function runAct(a, p) {
 }
 
 // ---------------------------------------------------------------- routing
+// #/ chat · #/c/<id> a saved chat · #/crew · #/p/<project>
 function route() {
-  const raw = location.hash.slice(1);
-  if (raw === '/workspace') { showView('ws'); return; }
-  showView('ops');
-  const was = SEL;
-  SEL = raw.startsWith('/p/') ? decodeURIComponent(raw.slice(3)) : null;
-  if (!LOADED) return;                       // the first refresh renders
-  renderList(); renderDetail();
-  if (SEL !== was) { window.scrollTo(0, 0); }
+  const raw = location.hash.slice(1) || '/';
+  if (raw.startsWith('/p/')) { VIEW = 'proj'; SEL = decodeURIComponent(raw.slice(3)); }
+  else if (raw === '/crew') VIEW = 'crew';
+  else {
+    VIEW = 'chat';
+    if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
+  }
+  ['chat', 'crew', 'proj'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === VIEW));
+  closeMenu();
+  if (!WIDE.matches) setSide(false);
+  if (VIEW === 'chat') { wsRefresh(); if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
+  if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
+  renderSideChats();
 }
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
-function showView(v) {
-  const ws = v === 'ws';
-  $('#view-ops').hidden = ws; $('#view-ws').hidden = !ws;
-  $('#tab-ops').setAttribute('aria-selected', String(!ws));
-  $('#tab-ws').setAttribute('aria-selected', String(ws));
-  if (ws) wsRefresh();                       // keys and routing change elsewhere
+
+// The sidebar folds away on a wide screen and slides over on a narrow one.
+function setSide(open) {
+  if (WIDE.matches) {
+    document.body.classList.toggle('side-closed', !open);
+    STORE.set('agx.sideClosed', !open);
+  } else {
+    document.body.classList.toggle('side-open', open);
+    $('#sidescrim').hidden = !open;
+  }
 }
-// You open on the centred list of project names; a project opens only when you
-// click into it (its name is in the address).
-function current() { return SEL && byName(SEL) ? SEL : null; }
+function sideIsOpen() {
+  return WIDE.matches ? !document.body.classList.contains('side-closed') : document.body.classList.contains('side-open');
+}
 
 // ---------------------------------------------------------------- words
 function working(p) {
-  return ['claude', 'agy'].filter(a => p.agents[a] && p.agents[a].state === 'working' && p.agents[a].running);
+  return AGENTS.filter(a => p.agents[a] && p.agents[a].state === 'working' && p.agents[a].running);
 }
 function statusText(p) {
   const w = working(p);
@@ -106,275 +141,165 @@ function statusText(p) {
   if (p.status === 'paused') return 'Paused';
   return 'No work left';
 }
-const statusClass = p => (p.status === 'running' ? 'is-ok' : p.status === 'stalled' ? 'is-warn' : '');
-
-// ---------------------------------------------------------------- hero
-// A compact one-line status, not a headline.
-function renderHero() {
-  if (!DATA.length) { setHTML($('#now'), 'No projects yet — press the + to add one.'); return; }
-  const crew = [];
-  DATA.forEach(p => working(p).forEach(a => crew.push({a, p: p.name, t: p.agents[a].task})));
-  const done = DATA.reduce((n, p) => n + p.tasks.done, 0);
-  const left = DATA.reduce((n, p) => n + p.tasks.todo, 0);
-  const fail = DATA.reduce((n, p) => n + ((p.work || {}).failed || 0), 0);
-  let lead;
-  if (!crew.length) lead = '<span class="big">Nobody working</span>';
-  else if (crew.length === 1) lead = `<span class="big"><span class="t-${crew[0].a}">${NAME[crew[0].a]}</span> on ${esc(crew[0].p)}</span>`
-    + (crew[0].t ? ` — <span class="task">${esc(short(crew[0].t, 60))}</span>` : '');
-  else lead = `<span class="big">${crew.length} agents working</span>`;
-  const bits = [`${left} waiting`, `${done} done`];
-  if (fail) bits.push(`<span class="is-bad">${fail} no-commit</span>`);
-  setHTML($('#now'), `${lead} <span class="task">· ${bits.join(' · ')}</span>`);
+const statusPill = p => (p.status === 'running' ? 'ok' : p.status === 'stalled' ? 'warn' : '');
+// The model an agent will run on, by its friendly name.
+function modelName(a) {
+  const id = SET['model_' + a];
+  if (!id) return 'default model';
+  const m = (MODELS[a] || []).find(x => x.id === id);
+  return m ? m.label : id;
+}
+// Where each agent is now, across every project.
+function agentNow(a) {
+  const on = DATA.filter(p => working(p).includes(a));
+  let last = null;
+  DATA.forEach(p => {
+    const s = p.agents[a];
+    if (s && (!last || (s.updated || '') > (last.s.updated || ''))) last = {p: p.name, s};
+  });
+  let line;
+  if (on.length > 1) line = `Working on ${on.length} projects`;
+  else if (on.length) line = `Working · ${on[0].name}`;
+  else if (last) line = `${STATE[last.s.state] || last.s.state} · ${ago(last.s.updated)}`;
+  else line = 'Never run';
+  return {on, last, line};
+}
+// A PROGRESS.md line: "- 2026-09-12 09:39 | agy | text", or "- claude: text".
+function parseProg(line) {
+  let m = line.match(/^-\s*(\d{4}-\d\d-\d\d(?:\s+\d\d:\d\d)?)\s*\|\s*([^|]+?)\s*\|\s*(.*)$/);
+  if (m) return {at: m[1], who: m[2].trim().toLowerCase(), text: m[3]};
+  m = line.match(/^-\s*(claude|agy)\s*:\s*(.*)$/i);
+  if (m) return {at: '', who: m[1].toLowerCase(), text: m[2]};
+  return {at: '', who: '', text: line.replace(/^-\s*/, '')};
 }
 
-// ---------------------------------------------------------------- project list
-// Fade each project card up as it scrolls into view, once.
-let OBS = null;
-function observe(el) {
-  if (!('IntersectionObserver' in window)) { el.classList.add('in'); return; }
-  if (!OBS) OBS = new IntersectionObserver(es => es.forEach(e => {
-    if (e.isIntersecting) { e.target.classList.add('in'); OBS.unobserve(e.target); }
-  }), {threshold: 0.12});
-  OBS.observe(el);
+// ---------------------------------------------------------------- sidebar
+function renderSideAgents() {
+  setHTML($('#sideagents'), AGENTS.map(a => {
+    const n = agentNow(a), on = n.on.length > 0;
+    return `<button class="srow agent${on ? ' working' : ''}" data-do="goAgent" data-agent="${a}"
+        aria-label="${NAME[a]}: ${esc(n.line)}">${av(a, on)}
+      <span class="st"><b>${NAME[a]}</b><small>${esc(n.line)}</small></span></button>`;
+  }).join(''));
 }
-const STORDER = {running: 0, stalled: 1, waiting: 2, idle: 3, paused: 4};
-const CHEV = '<svg class="chev" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>';
-// Minimalist vertical project list.
-function renderList() {
-  const box = $('#plist');
+function renderSideProjects() {
+  const box = $('#sideprojects');
   if (!DATA.length) {
     ROWS.clear();
-    setHTML(box, `<div class="lempty">No projects yet. Press the <b>+</b> above,
-      or run <code>bash ~/agent-team/add-project.sh /path/to/repo</code>.</div>`);
-    box._empty = true;
+    setHTML(box, '<p class="side-empty">No projects yet. Press + to add one.</p>');
     return;
   }
-  if (box._empty) { box.innerHTML = ''; box._empty = false; }
-  const sorted = [...DATA].sort((a, b) =>
-    (STORDER[a.status] - STORDER[b.status]) || a.name.localeCompare(b.name));
+  if (box._html) { box.innerHTML = ''; box._html = null; }
   const seen = new Set();
-  sorted.forEach((p, i) => {
+  DATA.forEach((p, i) => {                     // the server sorts: working first
     seen.add(p.name);
-    let c = ROWS.get(p.name);
-    if (!c) {
-      c = document.createElement('button');
-      c.dataset.sel = p.name;
-      c.innerHTML = `<span class="nm"></span><span class="meter"><i></i></span><span class="st"></span>${CHEV}`;
-      ROWS.set(p.name, c);
+    let a = ROWS.get(p.name);
+    if (!a) {
+      a = document.createElement('a');
+      a.href = '#/p/' + encodeURIComponent(p.name);
+      a.innerHTML = '<span class="sdot"></span><span class="nm"></span><span class="cnt"></span>';
+      ROWS.set(p.name, a);
     }
-    c.className = 'prow s-' + p.status;
-    setText($('.nm', c), p.name);
-    setText($('.st', c), statusText(p));
-    const tot = p.tasks.done + p.tasks.doing + p.tasks.todo;
-    $('i', c).style.width = (tot ? p.tasks.done / tot * 100 : 0) + '%';
-    $('.meter', c).style.visibility = tot ? 'visible' : 'hidden';
-    c.setAttribute('aria-label', `${p.name}, ${statusText(p)}, ${p.tasks.done} of ${tot} tasks done`);
-    if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
+    a.className = `srow s-${p.status}${VIEW === 'proj' && SEL === p.name ? ' on' : ''}`;
+    setText($('.nm', a), p.name);
+    setText($('.cnt', a), p.tasks.todo ? String(p.tasks.todo) : '');
+    a.title = statusText(p);
+    a.setAttribute('aria-label', `${p.name}, ${statusText(p)}`);
+    if (box.children[i] !== a) box.insertBefore(a, box.children[i] || null);
   });
-  for (const [n, c] of ROWS) if (!seen.has(n)) { c.remove(); ROWS.delete(n); }
+  for (const [n, a] of ROWS) if (!seen.has(n)) { a.remove(); ROWS.delete(n); }
 }
-// All waiting / in-progress tasks, across projects.
-function renderTaskPanel() {
-  const box = $('#tasklist');
-  const rows = [];
-  DATA.forEach(p => (p.all_tasks || []).forEach(t => {
-    if (t.state === ' ' || t.state === '~')
-      rows.push({proj: p.name, text: t.text, doing: t.state === '~'});
-  }));
-  setHTML(box, rows.length ? rows.map(r => `<div class="trow">
-      <span class="tt">${esc(r.text)}</span><span class="tp">${esc(r.proj)}</span>
-      ${r.doing ? '<span class="ts doing">In progress</span>' : ''}</div>`).join('')
-    : '<div class="lempty">No tasks waiting. Open a project and hold a meeting to plan some.</div>');
-}
-// Recent activity across the crew.
-function renderFeed() {
-  const box = $('#feed');
-  const rows = [];
-  DATA.forEach(p => working(p).forEach(a => rows.push({k: 0, a, p: p.name, t: p.agents[a].task || 'working'})));
-  DATA.forEach(p => { if (p.status === 'waiting' && p.next_task) rows.push({k: 1, a: '', p: p.name, t: p.next_task}); });
-  DATA.forEach(p => (p.progress || []).slice(-1).forEach(l => {
-    const m = l.match(/\|\s*(claude|agy)\s*\|\s*(.*)$/);
-    if (m) rows.push({k: 2, a: m[1], p: p.name, t: m[2]});
-  }));
-  rows.sort((x, y) => x.k - y.k);
-  const who = a => `<span class="t-${a}">${NAME[a]}</span>`;
-  const head = r => (r.k === 0 ? `${who(r.a)} working in ${esc(r.p)}`
-    : r.k === 1 ? `Next up in ${esc(r.p)}` : `Done by ${who(r.a)} in ${esc(r.p)}`);
-  setHTML(box, rows.length ? rows.slice(0, 40).map(r => `<div class="feedrow">
-      <span class="k${r.k ? '' : ' is-ok'}">${head(r)}</span>${esc(r.t)}</div>`).join('')
-    : '<div class="lempty">Nothing has happened yet.</div>');
-}
-// Fade the edges of a scroll area only when there is more to scroll to.
-function updateFade(wrap) {
-  const el = wrap && $('.fadescroll', wrap);
-  if (!el) return;
-  wrap.classList.toggle('more-up', el.scrollTop > 4);
-  wrap.classList.toggle('more-down', el.scrollTop + el.clientHeight < el.scrollHeight - 4);
-}
-function updateFades() {
-  document.querySelectorAll('#view-ops .scrollwrap').forEach(w => { if (!w.hidden) updateFade(w); });
+function renderBadge() {
+  const on = DATA.reduce((n, p) => n + working(p).length, 0);
+  const stalled = DATA.filter(p => p.status === 'stalled').length;
+  const b = $('#crewbadge');
+  b.hidden = !on && !stalled;
+  b.className = 'nav-badge' + (on ? '' : ' warn');
+  setText(b, String(on || stalled));
+  b.title = on ? plural(on, 'agent') + ' working' : plural(stalled, 'project') + ' need you';
 }
 
-// ---------------------------------------------------------------- one project
-function gitLine(p) {
-  const g = p.github || {};
-  if (!g.connected) return '<p>Not connected to GitHub. Work stays on this machine.</p>';
-  const repo = g.web.replace(/^https?:\/\/(www\.)?github\.com\//, '');
-  const bits = [];
-  if (g.ahead) bits.push(`<span class="is-warn">${plural(g.ahead, 'commit')} to push</span>`);
-  if (g.behind) bits.push(`<span class="is-warn">${g.behind} behind GitHub</span>`);
-  if (g.dirty) bits.push(`<span class="is-warn">${plural(g.dirty, 'uncommitted file')}</span>`);
-  return `<p>On <a href="${esc(g.web)}" target="_blank" rel="noopener">${esc(repo)}</a>, branch
-    <b>${esc(g.branch)}</b>: ${bits.length ? bits.join(', ') : 'in sync with GitHub'}.</p>`
-    + (g.dirty || g.ahead ? `<div class="row">
-        ${g.dirty ? `<button data-act="commit">Commit ${plural(g.dirty, 'file')}</button>` : ''}
-        ${g.ahead ? `<button class="primary" data-act="push">Push ${plural(g.ahead, 'commit')}</button>` : ''}</div>` : '');
-}
-function agentRow(a, s) {
-  const on = !!(s && s.running && s.state === 'working');
-  const st = s ? (STATE[s.state] || s.state) : 'Never run';
-  const bad = s && (s.state === 'error' || s.state === 'nocommit') ? ' is-bad' : '';
-  return `<div class="agent${on ? ' on' : ''}"><span class="who t-${a}">${NAME[a]}</span>
-    <span class="st${bad}">${esc(st)}</span><span class="task">${s && s.task ? esc(s.task) : ''}</span></div>`;
-}
-function stats(p) {
-  const t = p.tasks, w = p.work || {}, tot = t.done + t.doing + t.todo;
-  const pct = n => (tot ? (n / tot * 100).toFixed(1) : 0) + '%';
-  return `<div class="meterbar" role="img" aria-label="${t.done} done, ${t.doing} in progress, ${t.todo} left">
-      <span class="d" style="width:${pct(t.done)}"></span><span class="w" style="width:${pct(t.doing)}"></span></div>
-    <p><b>${t.done}</b> done, <b>${t.doing}</b> in progress, <b>${t.todo}</b> left.
-      <span class="t-claude">Claude</span> committed in ${plural(w.claude || 0, 'run')} and
-      <span class="t-agy">agy</span> in ${w.agy || 0}${w.failed ? `; <span class="is-bad">${plural(w.failed, 'run')} ended without a commit</span>` : ''}.
-      ${p.graph.up ? `Graph memory holds ${plural(p.graph.facts, 'fact')}.` : '<span class="is-bad">Graph memory is offline.</span>'}</p>`;
-}
-function fileButtons(arr) {
-  return arr.map(x => `<button class="file" data-file="${esc(x.file)}" data-label="${esc(x.label)}">${esc(x.label)}</button>`).join('');
-}
-function details(p) {
-  const out = (p.talks.length ? `<h3>Planning meetings</h3>${fileButtons(p.talks)}` : '')
-    + (p.logs.length ? `<h3>Work logs</h3>${fileButtons(p.logs)}` : '')
-    + (p.commits.length ? `<h3>Recent commits</h3><ol class="commits">${p.commits.map(c => `<li class="code">${esc(c)}</li>`).join('')}</ol>` : '');
-  return out || '<p class="hint">No meetings, logs or commits yet.</p>';
-}
-function taskList(p) {
-  const items = (p.all_tasks || []).map(x => {
-    const cls = x.state === 'x' ? 'done' : x.state === '~' ? 'doing' : '';
-    const mark = x.state === 'x' ? '✓' : x.state === '~' ? '▶' : '○';
-    const what = x.state === 'x' ? 'Done: ' : x.state === '~' ? 'In progress: ' : '';
-    return `<li class="${cls}"><span class="m" aria-hidden="true">${mark}</span><span><span class="sr">${what}</span>${esc(x.text)}</span></li>`;
-  }).join('');
-  return items ? `<ol class="tasklist">${items}</ol>` : '<p class="hint">No tasks yet. Hold a meeting, or add one above.</p>';
-}
-function makeProject(name) {
-  const n = esc(name);
-  const el = document.createElement('article');
-  el.className = 'proj';
-  el.dataset.p = name;
-  el.innerHTML = `
-    <button class="back plain" data-do="back">All projects</button>
-    <header><h2>${n}</h2><p class="state" data-k="state"></p><p class="path code" data-k="path"></p></header>
-    <div class="git" data-k="gh"></div>
-    <div class="row act" role="group" aria-label="Agents on ${n}">
-      <button class="b-claude" data-act="run_claude">Claude</button>
-      <button class="b-agy" data-act="run_agy">agy</button>
-      <button class="primary" data-act="run_both">Both</button>
-      <button data-act="meet">Meeting</button>
-      <button class="danger" data-act="stop">Stop</button>
-    </div>
-    <div class="crew" data-k="agents"></div>
-    <div class="progress" data-k="stats"></div>
-    <div class="next" data-k="next"></div>
-    <div class="row addtask">
-      <input type="text" class="task-in grow" data-k="task" placeholder="Add a task to the backlog" aria-label="New task for ${n}">
-      <button data-do="addTask">Add</button>
-    </div>
-    <div class="tabs2" role="tablist" aria-label="${n}">
-      <button role="tab" data-do="pane" data-pane="plan" aria-selected="true">Plan</button>
-      <button role="tab" data-do="pane" data-pane="tasks" aria-selected="false">Tasks</button>
-      <button role="tab" data-do="pane" data-pane="ask" aria-selected="false">Ask</button>
-      <button role="tab" data-do="pane" data-pane="det" aria-selected="false">Details</button>
-    </div>
-    <div class="pane" data-k="pane_plan" role="tabpanel">
-      <div class="plantext" data-k="plan"></div>
-      <button data-do="editPlan" aria-expanded="false">Edit plan</button>
-      <div data-k="editor" hidden>
-        <label for="plan-${n}" class="sr">PLAN.md, which the agents obey</label>
-        <p class="hint">PLAN.md. The agents obey it above everything else.</p>
-        <textarea id="plan-${n}" data-k="plan_ta" rows="12"></textarea>
-        <button class="primary" data-do="savePlan">Save plan</button>
-      </div>
-    </div>
-    <div class="pane" data-k="pane_tasks" role="tabpanel" hidden><div data-k="tasks"></div></div>
-    <div class="pane" data-k="pane_ask" role="tabpanel" hidden>
-      <div class="chatlog" data-k="log" aria-live="polite"></div>
-      <label for="q-${n}" class="sr">Question about ${n}</label>
-      <textarea id="q-${n}" class="chat-in" data-k="q" rows="3" placeholder="What did you change? Why is agy failing? What is left?"></textarea>
-      <div class="row" style="margin-top:10px">
-        <button class="b-claude" data-do="ask" data-agent="claude">Ask Claude</button>
-        <button class="b-agy" data-do="ask" data-agent="agy">Ask agy</button>
-        <button data-do="explain">What happened?</button>
-      </div>
-      <p class="hint" style="margin-top:8px">Ctrl+Enter asks Claude. Replies take 10 to 60 seconds.</p>
-    </div>
-    <div class="pane" data-k="pane_det" role="tabpanel" hidden><div data-k="details"></div></div>
-    <div class="row graphrow">
-      <button data-act="graphify">Build graph</button>
-      <span data-k="graphlink"></span>
-    </div>`;
-  const q = {};
-  el.querySelectorAll('[data-k]').forEach(x => { q[x.dataset.k] = x; });
-  const c = {el, q, planDirty: false, pane: 'plan', editing: false};
-  q.plan_ta.addEventListener('input', () => { c.planDirty = true; });
-  return c;
-}
-function updateProject(c, p) {
-  const q = c.q;
-  setText(q.state, statusText(p));
-  q.state.className = 'state ' + statusClass(p);
-  setText(q.path, p.path);
-  setHTML(q.gh, gitLine(p));
-  setHTML(q.agents, agentRow('claude', p.agents.claude) + agentRow('agy', p.agents.agy));
-  setHTML(q.stats, stats(p));
-  setHTML(q.next, p.tasks.todo ? `<p><span>Next up:</span> ${esc(p.next_task)}</p>`
-    : '<p class="quiet">Nothing waiting. A meeting plans the next tasks.</p>');
-  setHTML(q.plan, p.plan ? esc(p.plan)
-    : '<span class="none">No plan yet, so the agents decide for themselves. Edit the plan to tell them what you want.</span>');
-  q.plan.classList.toggle('none', !p.plan);
-  if (c.pane === 'tasks') setHTML(q.tasks, taskList(p));
-  if (c.pane === 'det') setHTML(q.details, details(p));
-  setHTML(q.graphlink, p.codegraph.built
-    ? `<a class="btn" href="/graph?p=${encodeURIComponent(p.name)}" target="_blank" rel="noopener">View graph (${p.codegraph.nodes} nodes)</a>` : '');
-  // The plan editor follows the file until you start typing in it.
-  if (!c.planDirty && document.activeElement !== q.plan_ta && q.plan_ta.value !== (p.plan_raw || '')) {
-    q.plan_ta.value = p.plan_raw || '';
+// ---------------------------------------------------------------- crew
+function renderCrew() {
+  if (!DATA.length) {
+    setHTML($('#now'), 'No projects yet');
+    setHTML($('#nowsub'), 'Press <b>Add project</b>, or run <code>bash ~/agent-team/add-project.sh /path/to/repo</code>.');
+  } else {
+    const crew = [];
+    DATA.forEach(p => working(p).forEach(a => crew.push({a, p: p.name, t: p.agents[a].task})));
+    const done = DATA.reduce((n, p) => n + p.tasks.done, 0);
+    const left = DATA.reduce((n, p) => n + p.tasks.todo, 0);
+    const fail = DATA.reduce((n, p) => n + ((p.work || {}).failed || 0), 0);
+    let lead, sub = '';
+    if (!crew.length) lead = 'Nobody is working right now';
+    else if (crew.length === 1) {
+      lead = `<span class="t-${crew[0].a}">${NAME[crew[0].a]}</span> is on ${esc(crew[0].p)}`;
+      sub = crew[0].t ? esc(crew[0].t) + ' · ' : '';
+    } else lead = `${crew.length} agents working`;
+    const bits = [`${left} waiting`, `${done} done`];
+    if (fail) bits.push(`<span class="is-bad">${plural(fail, 'run')} without a commit</span>`);
+    setHTML($('#now'), lead);
+    setHTML($('#nowsub'), sub + bits.join(' · '));
   }
-  if (BUSY) lockActions(true);
+  setHTML($('#crewagents'), AGENTS.map(a => {
+    const n = agentNow(a), on = n.on.length > 0, s = n.last && n.last.s;
+    const bad = s && (s.state === 'error' || s.state === 'nocommit');
+    const pill = on ? ['ok', 'Working'] : bad ? ['bad', STATE[s.state]] : ['', s ? (STATE[s.state] || s.state) : 'Never run'];
+    const task = on ? n.on.map(p => `${p.name}: ${p.agents[a].task || 'working'}`).join(' · ')
+      : s ? (s.task || '—') : 'Has not run yet.';
+    return `<div class="acard${on ? ' on' : ''}">
+      <div class="acard-h">${av(a, on)}<b class="t-${a}">${NAME[a]}</b><span class="pill ${pill[0]}">${esc(pill[1])}</span></div>
+      <p class="acard-task">${esc(task)}</p>
+      <p class="acard-meta">${esc(modelName(a))}${n.last ? ` · last in ${esc(n.last.p)} ${esc(ago(n.last.s.updated))}` : ''}</p></div>`;
+  }).join(''));
+  const sum = f => DATA.reduce((n, p) => n + (f(p) || 0), 0);
+  const fail = sum(p => (p.work || {}).failed);
+  const tiles = [[DATA.length, 'projects'], [sum(p => (p.work || {}).total), 'commits'],
+    [sum(p => p.tasks.done), 'tasks done'], [sum(p => p.tasks.todo), 'waiting'],
+    [sum(p => (p.graph || {}).facts), 'graph facts'], [fail, 'no-commit runs', fail ? 'bad' : '']];
+  setHTML($('#stats'), tiles.map(([n, l, c]) => `<div class="stat ${c || ''}"><b>${n}</b><span>${l}</span></div>`).join(''));
+  renderQueue(); renderFeed();
 }
-function renderDetail() {
-  const box = $('#detail'), name = current();
-  $('#view-ops').classList.toggle('has-sel', !!name);
-  if (!name) return;
-  let c = PROJ.get(name);
-  if (!c) { c = makeProject(name); PROJ.set(name, c); }
-  if (box.firstElementChild !== c.el) {
-    box.replaceChildren(c.el); box._html = null;
-    c.el.classList.remove('viewfade'); void c.el.offsetWidth; c.el.classList.add('viewfade');
-  }
-  updateProject(c, byName(name));
+// All waiting / in-progress tasks, across projects.
+function renderQueue() {
+  const rows = [];
+  DATA.forEach(p => (p.all_tasks || []).forEach(t => {
+    if (t.state === ' ' || t.state === '~') rows.push({p: p.name, text: t.text, doing: t.state === '~'});
+  }));
+  rows.sort((a, b) => b.doing - a.doing);
+  setHTML($('#tasklist'), rows.length ? rows.slice(0, 40).map(r => `<a class="qrow${r.doing ? ' doing' : ''}"
+      href="#/p/${encodeURIComponent(r.p)}"><span class="sdot"></span><span class="qt">${esc(r.text)}</span>
+      <span class="tag">${esc(r.p)}</span></a>`).join('')
+    : '<p class="lempty">No tasks waiting. Open a project and hold a meeting to plan some.</p>');
+}
+// What the crew is doing and has done, newest first.
+function renderFeed() {
+  const rows = [];
+  DATA.forEach(p => working(p).forEach(a => rows.push({k: 0, a, p: p.name, t: p.agents[a].task || 'working', at: '~'})));
+  DATA.forEach(p => (p.progress || []).forEach(l => {
+    const e = parseProg(l);
+    rows.push({k: 1, a: e.who, p: p.name, t: e.text, at: e.at});
+  }));
+  rows.sort((x, y) => x.k - y.k || (y.at || '').localeCompare(x.at || ''));
+  setHTML($('#feed'), rows.length ? rows.slice(0, 30).map(r => `<div class="frow">${av(r.a, r.k === 0)}<div>
+      <div class="fh${r.k ? '' : ' is-ok'}">${r.k === 0 ? `${whoName(r.a)} working in ${esc(r.p)}`
+        : `${esc(whoName(r.a))} in ${esc(r.p)}${r.at ? ' · ' + esc(r.at) : ''}`}</div>
+      <div class="ft">${esc(r.t)}</div></div></div>`).join('')
+    : '<p class="lempty">Nothing has happened yet.</p>');
 }
 function renderModels() {
   const box = $('#models');
   const sig = JSON.stringify(MODELS);
   if (box._sig !== sig) {
     box._sig = sig;
-    box.innerHTML = ['claude', 'agy'].map(a => `<div class="mrow">
+    box.innerHTML = AGENTS.map(a => `<div class="mrow">
       <label for="m-${a}" class="t-${a}">${NAME[a]}</label>
       <select id="m-${a}" data-agent="${a}">
         <option value="">Its default model</option>
         ${(MODELS[a] || []).map(m => `<option value="${esc(m.id)}">${esc(m.label)}${m.note ? ', ' + esc(m.note) : ''}</option>`).join('')}
       </select></div>`).join('');
   }
-  ['claude', 'agy'].forEach(a => {
+  AGENTS.forEach(a => {
     const s = $('#m-' + a), cur = SET['model_' + a] || '';
     if (!s || document.activeElement === s || s.value === cur) return;
     // A saved model the CLI no longer lists still shows, instead of a blank box.
@@ -382,82 +307,269 @@ function renderModels() {
     s.value = cur;
   });
   const n = $('#note');
-  if (document.activeElement !== n && !n._dirty && n.value !== (SET.session_note || '')) { n.value = SET.session_note || ''; grow(n); }
-}
-function grow(t) { if (!t || t.tagName !== 'TEXTAREA') return; t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; }
-
-// The lean bottom status bar.
-function renderStatusBar() {
-  const sum = f => DATA.reduce((n, p) => n + (f(p) || 0), 0);
-  const commits = sum(p => (p.work || {}).total);
-  const done = sum(p => p.tasks.done);
-  const wait = sum(p => p.tasks.todo);
-  const facts = sum(p => (p.graph || {}).facts);
-  const fail = sum(p => (p.work || {}).failed);
-  setText($('#sb-proj'), String(DATA.length));
-  setText($('#sb-commits'), String(commits));
-  setText($('#sb-done'), String(done));
-  setText($('#sb-wait'), String(wait));
-  setText($('#sb-facts'), String(facts));
-  setText($('#sb-fail'), String(fail));
-  $('#sb-failwrap').hidden = !fail;
-  $('#sb-faildot').hidden = !fail;
+  if (document.activeElement !== n && !n._dirty && n.value !== (SET.session_note || '')) n.value = SET.session_note || '';
 }
 
-// ---------------------------------------------------------------- overlay
+// ---------------------------------------------------------------- one project
+function agentStrip(p) {
+  return AGENTS.map(a => {
+    const s = p.agents[a], on = !!(s && s.running && s.state === 'working');
+    const st = s ? (STATE[s.state] || s.state) : 'Never run';
+    const bad = s && (s.state === 'error' || s.state === 'nocommit');
+    return `<div class="astrip${on ? ' on' : ''}">${av(a, on)}
+      <div><b class="t-${a}">${NAME[a]}</b><span class="st${bad ? ' is-bad' : ''}">${esc(st)}${s && s.updated && !on ? ' · ' + esc(ago(s.updated)) : ''}</span></div>
+      <span class="tk" title="${esc(s && s.task)}">${esc((s && s.task) || modelName(a))}</span></div>`;
+  }).join('');
+}
+function threadHTML(p) {
+  const prog = (p.progress || []).map(parseProg);
+  let h = '';
+  if (prog.length) {
+    h += '<p class="tsep">Recent work</p>' + prog.map(e => `<div class="tmsg">${av(e.who)}<div>
+      <div class="tby"><span class="t-${esc(e.who)}">${esc(whoName(e.who))}</span>${e.at ? `<time>${esc(e.at)}</time>` : ''}</div>
+      <div class="tbody">${mdLite(e.text)}</div></div></div>`).join('');
+  }
+  working(p).forEach(a => {
+    h += `<div class="tmsg live">${av(a, true)}<div>
+      <div class="tby"><span class="t-${a}">${NAME[a]}</span><small>working now</small></div>
+      <div class="tbody">${esc(p.agents[a].task || '')}<br><span class="dots"><i></i><i></i><i></i></span></div></div></div>`;
+  });
+  const chat = CHAT[p.name] || [];
+  if (chat.length) {
+    h += '<p class="tsep">This session</p>' + chat.map(m => m.who === 'you'
+      ? `<div class="tmsg you"><div class="tbody">${esc(m.text)}</div></div>`
+      : `<div class="tmsg${m.err ? ' err' : ''}">${av(m.who)}<div>
+          <div class="tby"><span class="t-${m.who}">${esc(whoName(m.who))}</span>${m.pending ? '<small>reading the project…</small>' : ''}</div>
+          <div class="tbody">${m.pending ? '<span class="dots"><i></i><i></i><i></i></span>' : m.err ? esc(m.text) : mdLite(m.text)}</div></div></div>`).join('');
+  }
+  return h || `<p class="tempty">No history yet. Run an agent, or ask about ${esc(p.name)} below.</p>`;
+}
+function progressCard(p) {
+  const t = p.tasks, w = p.work || {}, tot = t.done + t.doing + t.todo;
+  const pct = n => (tot ? (n / tot * 100).toFixed(1) : 0) + '%';
+  return `<div class="big">${t.done}<small>of ${tot} tasks done</small></div>
+    <div class="meterbar" role="img" aria-label="${t.done} done, ${t.doing} in progress, ${t.todo} left">
+      <span class="d" style="width:${pct(t.done)}"></span><span class="w" style="width:${pct(t.doing)}"></span></div>
+    <div class="kv">
+      <span>In progress</span><b>${t.doing}</b>
+      <span>Waiting</span><b>${t.todo}</b>
+      <span class="t-claude">Claude runs</span><b>${w.claude || 0}</b>
+      <span class="t-agy">agy runs</span><b>${w.agy || 0}</b>
+      ${w.failed ? `<span>Without a commit</span><b class="is-bad">${w.failed}</b>` : ''}
+      <span>Graph memory</span>${p.graph.up ? `<b>${plural(p.graph.facts, 'fact')}</b>` : '<b class="is-bad">offline</b>'}
+    </div>`;
+}
+function taskItems(list) {
+  return list.map(x => {
+    const cls = x.state === 'x' ? 'done' : x.state === '~' ? 'doing' : '';
+    const what = x.state === 'x' ? 'Done: ' : x.state === '~' ? 'In progress: ' : '';
+    return `<li class="${cls}"><span class="m" aria-hidden="true"></span><span><span class="sr">${what}</span>${esc(x.text)}</span></li>`;
+  }).join('');
+}
+function gitHTML(p) {
+  const g = p.github || {};
+  if (!g.connected) return `<p class="gitline">Not connected to GitHub. Work stays on this machine, on <b>${esc(g.branch || '?')}</b>.</p>`;
+  const repo = g.web.replace(/^https?:\/\/(www\.)?github\.com\//, '');
+  const bits = [];
+  if (g.ahead) bits.push(`<span class="is-warn">${plural(g.ahead, 'commit')} to push</span>`);
+  if (g.behind) bits.push(`<span class="is-warn">${g.behind} behind GitHub</span>`);
+  if (g.dirty) bits.push(`<span class="is-warn">${plural(g.dirty, 'uncommitted file')}</span>`);
+  return `<p class="gitline"><a href="${esc(g.web)}" target="_blank" rel="noopener">${esc(repo)}</a> on <b>${esc(g.branch)}</b> —
+      ${bits.length ? bits.join(', ') : 'in sync with GitHub'}.</p>`
+    + (g.dirty || g.ahead ? `<div class="gitline"><div class="row">
+        ${g.dirty ? `<button data-act="commit">Commit ${plural(g.dirty, 'file')}</button>` : ''}
+        ${g.ahead ? `<button class="primary" data-act="push">Push ${plural(g.ahead, 'commit')}</button>` : ''}</div></div>` : '')
+    + (p.commits.length ? `<ol class="commits">${p.commits.map(c => `<li title="${esc(c)}">${esc(c)}</li>`).join('')}</ol>` : '');
+}
+function filesHTML(p) {
+  const btns = arr => arr.map(x => `<button class="file" data-file="${esc(x.file)}" data-label="${esc(x.label)}">${ic('file')}<span>${esc(x.label)}</span></button>`).join('');
+  const out = (p.talks.length ? `<h3>Planning meetings</h3>${btns(p.talks)}` : '')
+    + (p.logs.length ? `<h3>Work logs</h3>${btns(p.logs)}` : '');
+  return out || '<p class="hint">No meetings or logs yet.</p>';
+}
+function makeProject(name) {
+  const n = esc(name);
+  const el = document.createElement('article');
+  el.className = 'proj';
+  el.dataset.p = name;
+  el.dataset.tab = 'thread';
+  el.innerHTML = `
+    <header class="vbar pbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar">${ic('panel')}</button>
+      <div class="ptitle"><h1>${n}</h1><span class="pill" data-k="state"></span></div>
+      <div class="pacts" role="group" aria-label="Agents on ${n}">
+        <button class="b-claude" data-act="run_claude" aria-label="Run Claude">${ic('play')}<span class="lbl">Claude</span></button>
+        <button class="b-agy" data-act="run_agy" aria-label="Run agy">${ic('play')}<span class="lbl">agy</span></button>
+        <button class="primary" data-act="run_both" aria-label="Run both">${ic('play')}<span class="lbl">Both</span></button>
+        <button data-act="meet" aria-label="Hold a planning meeting">${ic('people')}<span class="lbl">Meeting</span></button>
+        <button class="ibtn danger" data-act="stop" aria-label="Stop agents on ${n}" data-tip="Stop">${ic('stop')}</button>
+      </div>
+    </header>
+    <div class="ptabs"><div class="seg" role="radiogroup" aria-label="Show">
+      <button role="radio" aria-checked="true" data-do="ptab" data-tab="thread">Agents</button>
+      <button role="radio" aria-checked="false" data-do="ptab" data-tab="work">Work</button></div></div>
+    <div class="pgrid">
+      <div class="pthread">
+        <div class="tscroll" data-k="scroll"><div class="tinner">
+          <div class="pmeta" data-k="meta"></div>
+          <div class="agentstrip" data-k="agents"></div>
+          <div class="thread" data-k="thread" aria-live="polite"></div>
+        </div></div>
+        <div class="pdock">
+          <div class="composer">
+            <label for="q-${n}" class="sr">Message for ${n}</label>
+            <textarea id="q-${n}" class="chat-in" data-k="q" rows="1"></textarea>
+            <div class="c-tools">
+              <div class="seg" role="radiogroup" aria-label="Mode">
+                <button role="radio" aria-checked="true" data-do="pmode" data-mode="ask">Ask</button>
+                <button role="radio" aria-checked="false" data-do="pmode" data-mode="task">Add task</button></div>
+              <div class="seg" role="radiogroup" aria-label="Who answers" data-k="whoseg">
+                <button role="radio" aria-checked="true" data-do="pwho" data-agent="claude">Claude</button>
+                <button role="radio" aria-checked="false" data-do="pwho" data-agent="agy">agy</button></div>
+              <button class="c-chip" data-do="explain" data-k="explain">What happened?</button>
+              <span class="grow"></span>
+              <button class="c-send" data-do="pSend" aria-label="Send">${ic('up')}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside class="ppanel" aria-label="Work on ${n}">
+        <section class="pcard"><div class="pcard-h"><h2>Progress</h2></div><div data-k="stats"></div></section>
+        <section class="pcard"><div class="pcard-h"><h2>Tasks</h2><button data-do="newTask">${ic('plus')}Add</button></div>
+          <p class="hint" data-k="tasks_none"></p><ol class="tlist" data-k="tasks_open"></ol>
+          <details class="donebox" data-k="donebox"><summary data-k="donesum"></summary><ol class="tlist" data-k="tasks_done"></ol></details></section>
+        <section class="pcard"><div class="pcard-h"><h2>Plan</h2><button data-do="editPlan" aria-expanded="false">Edit</button></div>
+          <div class="plantext" data-k="plan"></div>
+          <div class="editor" data-k="editor" hidden>
+            <label for="plan-${n}" class="hint">PLAN.md — the agents obey it above everything else.</label>
+            <textarea id="plan-${n}" data-k="plan_ta" rows="12"></textarea>
+            <div class="row"><button class="primary" data-do="savePlan">Save plan</button></div>
+          </div></section>
+        <section class="pcard"><div class="pcard-h"><h2>Repository</h2></div><div data-k="gh"></div></section>
+        <section class="pcard files"><div class="pcard-h"><h2>Records</h2></div><div data-k="files"></div>
+          <div class="graphrow" style="margin-top:12px"><button data-act="graphify">${ic('graph')}Build graph</button><span data-k="graphlink"></span></div></section>
+      </aside>
+    </div>`;
+  const q = {};
+  el.querySelectorAll('[data-k]').forEach(x => { q[x.dataset.k] = x; });
+  const c = {el, q, planDirty: false, editing: false, mode: 'ask', agent: 'claude', name};
+  q.plan_ta.addEventListener('input', () => { c.planDirty = true; });
+  q.q.addEventListener('input', () => grow(q.q));
+  syncPMode(c);
+  return c;
+}
+function syncPMode(c) {
+  const ask = c.mode === 'ask';
+  c.q.whoseg.hidden = !ask; c.q.explain.hidden = !ask;
+  c.q.q.placeholder = ask ? `Ask ${NAME[c.agent]} about ${c.name}…` : `Add a task to ${c.name}'s backlog…`;
+}
+function updateProject(c, p, forceBottom) {
+  const q = c.q;
+  setText(q.state, statusText(p));
+  q.state.className = 'pill ' + statusPill(p);
+  const g = p.github || {};
+  setHTML(q.meta, `<span title="${esc(p.path)}">${esc(p.path.replace(/^\/home\/[^/]+/, '~'))}</span>
+    <span>${ic('branch')}${esc(g.branch || '?')}</span>
+    ${g.connected ? `<span>${ic('ext')}<a href="${esc(g.web)}" target="_blank" rel="noopener">GitHub</a></span>` : ''}
+    ${p.next_task ? `<span>Next: ${esc(short(p.next_task, 70))}</span>` : ''}`);
+  setHTML(q.agents, agentStrip(p));
+  const sc = q.scroll, near = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90;
+  if ((setHTML(q.thread, threadHTML(p)) && near) || forceBottom) sc.scrollTop = sc.scrollHeight;
+  setHTML(q.stats, progressCard(p));
+  const all = p.all_tasks || [], open = all.filter(x => x.state !== 'x'), done = all.filter(x => x.state === 'x');
+  setText(q.tasks_none, all.length ? (open.length ? '' : 'Nothing waiting. A meeting plans the next tasks.')
+    : 'No tasks yet. Hold a meeting, or add one.');
+  q.tasks_none.hidden = !!open.length;
+  setHTML(q.tasks_open, taskItems(open));
+  q.donebox.hidden = !done.length;
+  setText(q.donesum, `${p.tasks.done} done`);
+  setHTML(q.tasks_done, taskItems(done.slice().reverse()));
+  setHTML(q.plan, p.plan ? esc(p.plan)
+    : 'No plan yet, so the agents decide for themselves. Edit it to tell them what you want.');
+  q.plan.classList.toggle('none', !p.plan);
+  setHTML(q.gh, gitHTML(p));
+  setHTML(q.files, filesHTML(p));
+  setHTML(q.graphlink, p.codegraph.built
+    ? `<a class="btn" href="/graph?p=${encodeURIComponent(p.name)}" target="_blank" rel="noopener">${ic('ext')}View graph · ${p.codegraph.nodes} nodes</a>` : '');
+  // The plan editor follows the file until you start typing in it.
+  if (!c.planDirty && document.activeElement !== q.plan_ta && q.plan_ta.value !== (p.plan_raw || '')) {
+    q.plan_ta.value = p.plan_raw || '';
+  }
+  if (BUSY) lockActions(true);
+}
+function renderDetail() {
+  const box = $('#detail'), p = SEL && byName(SEL);
+  if (!p) {
+    PROJ.forEach(c => c.el.remove());
+    setHTML(box, `<header class="vbar"><button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar">${ic('panel')}</button>
+      <div class="vtitle"><b>${esc(SEL || 'Project')}</b></div></header>
+      <p class="lempty">${LOADED ? 'There is no project by that name.' : 'Loading…'} <a href="#/crew">See the crew</a>.</p>`);
+    return;
+  }
+  let c = PROJ.get(p.name), fresh = false;
+  if (!c) { c = makeProject(p.name); PROJ.set(p.name, c); fresh = true; }
+  if (box.firstElementChild !== c.el) { box.replaceChildren(c.el); box._html = null; fresh = true; }
+  updateProject(c, p, fresh);
+}
+
+// ---------------------------------------------------------------- overlays
+function openModal(id) {
+  closeModal();
+  const m = $('#' + id);
+  m.hidden = false;
+  const f = $('input,select,textarea', m) || $('.ibtn', m);
+  if (f) f.focus();
+}
+function closeModal() { $$('.modal').forEach(m => { m.hidden = true; }); }
 async function openFile(f, label) {
   const c = $('#ovc');
   c.innerHTML = '<pre>Loading…</pre>';
   setText($('#ovt'), label);
-  const ov = $('#ov');
-  if (ov.hidden) { ov.hidden = false; document.body.style.overflow = 'hidden'; $('#ovx').focus(); }
+  openModal('ov');
   try {
     const r = await fetch('/file?p=' + encodeURIComponent(f));
     $('pre', c).textContent = await r.text();
   } catch (e) { $('pre', c).textContent = 'Could not load it: ' + e; }
 }
-function closeOv() {
-  const ov = $('#ov');
-  if (ov.hidden) return;
-  ov.hidden = true; document.body.style.overflow = '';
-}
 
 // ---------------------------------------------------------------- ask the agents
-function renderChat(n) {
-  const c = PROJ.get(n);
-  if (!c) return;
-  const el = c.q.log;
-  el.innerHTML = (CHAT[n] || []).map(m => `<div class="msg ${m.who}${m.err ? ' err' : ''}">
-    <div class="by">${m.who === 'you' ? 'You' : esc(NAME[m.who] || m.who)}</div><div class="body">${esc(m.text)}</div></div>`).join('');
-  el.scrollTop = el.scrollHeight;
+function rerenderProject(n) {
+  const c = PROJ.get(n), p = byName(n);
+  if (c && p) updateProject(c, p, true);
 }
 async function converse(n, agent, question, body) {
-  const pending = {who: agent, text: question === null ? 'Reading the logs…' : 'Thinking…'};
+  const pending = {who: agent, text: '', pending: true};
   (CHAT[n] = CHAT[n] || []).push({who: 'you', text: question || 'What happened in the logs?'}, pending);
-  renderChat(n);
+  rerenderProject(n);
   try {
     const j = await post(body);
     pending.text = j.reply || j.msg || 'No reply.';
     pending.err = !j.ok;
   } catch (e) { pending.text = 'Request failed: ' + e; pending.err = true; }
-  renderChat(n);
+  pending.pending = false;
+  rerenderProject(n);
 }
-function ask(n, agent) {
+async function pSend(n) {
   const c = PROJ.get(n), t = c && c.q.q;
   if (!t || !t.value.trim()) { if (t) t.focus(); return; }
-  const q = t.value.trim();
-  t.value = '';
-  converse(n, agent, q, {action: 'chat', project: n, agent, text: q});
+  const text = t.value.trim();
+  if (c.mode === 'task') {
+    const j = await act('add_task', n, {text});
+    if (j && j.ok && t.value.trim() === text) { t.value = ''; grow(t); }
+    return;
+  }
+  t.value = ''; grow(t);
+  converse(n, c.agent, text, {action: 'chat', project: n, agent: c.agent, text});
 }
 
 // ---------------------------------------------------------------- add a project
 async function scanRepos() {
   const box = $('#scanlist');
-  box.innerHTML = '<p class="hint" style="margin-top:14px">Looking through ~/Projects and your home folder…</p>';
+  box.innerHTML = '<p class="hint" style="margin-top:16px">Looking through ~/Projects and your home folder…</p>';
   try {
     const j = await post({action: 'scan'});
     const f = j.found || [];
-    if (!f.length) { box.innerHTML = '<p class="hint" style="margin-top:14px">No new git repos found. Everything is already added.</p>'; return; }
+    if (!f.length) { box.innerHTML = '<p class="hint" style="margin-top:16px">No new git repos found. Everything is already added.</p>'; return; }
     const mine = f.filter(x => x.yours), other = f.filter(x => !x.yours);
     const row = x => `<div class="found${x.yours ? '' : ' theirs'}">
       <b>${esc(x.name)}</b>
@@ -470,15 +582,17 @@ async function scanRepos() {
 }
 async function addProject(path) {
   await act('add_project', null, {path});
-  if (!$('#scan').hidden) scanRepos();
+  if (!$('#m-add').hidden) scanRepos();
 }
 
-// ---------------------------------------------------------------- workspace
+// ---------------------------------------------------------------- chat
 // Chat with the free models (providers.py picks the model for each size),
 // ask about an image, manage API keys, and make images where a provider has
-// proved it can.
-const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null, rows: new Map()};
+// proved it can. Chats are kept in this browser only.
+const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null,
+  rows: new Map(), id: null};
 const TIER_NOTE = {small: 'fast and cheap', big: 'strongest reasoning', vision: 'understands images'};
+let CHATS = STORE.get('agx.chats', []);       // [{id, title, at, log}]
 // "nvidia/nvidia/nemotron-…" reads badly; show the model, then where it runs.
 const via = (prov, model) => `${model} via ${prov}`;
 const viaRef = ref => { const i = (ref || '').indexOf('/'); return i < 0 ? ref : via(ref.slice(0, i), ref.slice(i + 1)); };
@@ -486,18 +600,17 @@ const viaRef = ref => { const i = (ref || '').indexOf('/'); return i < 0 ? ref :
 async function wsRefresh() {
   try {
     const j = await post({action: 'ws_state'});
-    if (!j.ok) { toast(j.msg || 'The workspace did not load.', true); return; }
+    if (!j.ok) { toast(j.msg || 'The models did not load.', true); return; }
     WS.state = j;
     renderWsState();
-  } catch (e) { toast('Workspace: ' + e, true); }
+  } catch (e) { toast('Models: ' + e, true); }
 }
 function renderWsState() {
   const s = WS.state;
   setHTML($('#tiers'), ['small', 'big', 'vision'].map(t => {
     const v = s.tiers[t] || {};
     return `<div><span>${t[0].toUpperCase() + t.slice(1)}</span>${v.provider
-      ? `<span class="code" style="color:var(--paper)">${esc(via(v.provider, v.model))}</span>`
-      : '<span class="none">Nothing available</span>'}</div>`;
+      ? `<span class="code">${esc(via(v.provider, v.model))}</span>` : '<span class="none">Nothing available</span>'}</div>`;
   }).join(''));
   renderTasks();
   renderModelPicker();
@@ -511,40 +624,46 @@ function renderWsState() {
   renderImageGen();
   syncSend();
 }
-// One chip per kind of work, plus Any. Active when its task is chosen and no
-// exact model is pinned.
+// Each kind of work, plus Auto: as rows in the model menu and as starter
+// chips under an empty chat. Active when chosen and no exact model is pinned.
 function renderTasks() {
   const tasks = (WS.state && WS.state.tasks) || [];
   const active = id => !WS.model && WS.task === id;
-  const chip = (id, label) => `<button class="chip${active(id) ? ' on' : ''}" role="radio"
-    aria-checked="${active(id)}" data-do="task" data-task="${esc(id)}">${esc(label)}</button>`;
-  setHTML($('#tasks'), chip('', 'Any · auto') + tasks.map(t => chip(t.id, t.label)).join(''));
+  const auto = (WS.state && WS.state.tiers[WS.tier]) || {};
+  const item = (id, label, sub) => `<button class="mm-item" role="radio" aria-checked="${active(id)}" data-do="task"
+    data-task="${esc(id)}"><span>${esc(label)}</span><small>${esc(sub)}</small>${ic('check')}</button>`;
+  setHTML($('#mmtasks'), item('', 'Auto', auto.provider ? 'by size · ' + via(auto.provider, auto.model) : 'by size')
+    + tasks.map(t => item(t.id, t.label, t.provider ? via(t.provider, t.model) : 'no free model now')).join(''));
+  const chip = (id, label) => `<button class="chip${active(id) ? ' on' : ''}" role="radio" aria-checked="${active(id)}"
+    data-do="task" data-task="${esc(id)}">${esc(label)}</button>`;
+  setHTML($('#starters'), chip('', 'Auto') + tasks.map(t => chip(t.id, t.label)).join(''));
 }
 function renderWhy() {
-  const s = WS.state, seg = $('#sizeseg'), line = $('#taskwhy');
-  let mode = 'Auto';
+  const s = WS.state, line = $('#taskwhy');
+  let mode = 'Auto', pill = 'Auto';
   if (!s) { setText(line, 'Checking which models are available…'); return; }
+  $('#sizewrap').hidden = !!(WS.model || WS.task);
   if (WS.model) {
-    seg.hidden = true;
     const m = (s.models || []).find(x => x.provider + '|' + x.model === WS.model);
-    setHTML(line, `Using <b>${esc(via(...WS.model.split('|')))}</b>${m && m.resting ? ', which is resting — it may fall back' : ''}.`);
-    mode = via(...WS.model.split('|'));
+    const [prov, model] = WS.model.split('|');
+    setHTML(line, `Pinned to <b>${esc(via(prov, model))}</b>${m && m.resting ? ', which is resting — it may fall back' : ''}. Pick a kind of work above to unpin.`);
+    mode = via(prov, model); pill = model;
   } else if (WS.task) {
-    seg.hidden = true;
     const t = (s.tasks || []).find(x => x.id === WS.task);
-    setHTML(line, t && t.provider
-      ? `Using <b>${esc(via(t.provider, t.model))}</b>. ${esc(t.why)}`
-      : (t ? esc(t.why) : ''));
-    mode = (t ? t.label + ' · ' : '') + (t && t.provider ? via(t.provider, t.model) : 'no model free');
+    setHTML(line, t && t.provider ? `Using <b>${esc(via(t.provider, t.model))}</b>. ${esc(t.why)}` : (t ? esc(t.why) : ''));
+    mode = t && t.provider ? via(t.provider, t.model) : 'no model free';
+    pill = t ? t.label : 'Task';
   } else {
-    seg.hidden = false;
     const v = s.tiers[WS.tier] || {};
     setHTML(line, v.provider
       ? `Auto picks the best free model for the size. <b>${esc(WS.tier[0].toUpperCase() + WS.tier.slice(1))}</b> (${TIER_NOTE[WS.tier]}) is <b>${esc(via(v.provider, v.model))}</b> now.`
-      : `Nothing can answer at this size. Add a key or start Ollama.`);
-    mode = 'Auto · ' + (v.provider ? via(v.provider, v.model) : 'nothing free');
+      : 'Nothing can answer at this size. Add a key or start Ollama.');
+    mode = v.provider ? via(v.provider, v.model) : 'nothing free';
+    pill = 'Auto · ' + WS.tier[0].toUpperCase() + WS.tier.slice(1);
   }
   setText($('#chatmode'), mode);
+  setText($('#cmodel'), pill);
+  $('#cmode').title = mode;
 }
 // Every model a ready provider offers, grouped by provider, so a specific one
 // (say NVIDIA's newest GLM) can be picked by name.
@@ -552,7 +671,7 @@ function renderModelPicker() {
   const sel = $('#wsmodel'), list = WS.state.models || [];
   const groups = {};
   list.forEach(m => { (groups[m.label] = groups[m.label] || []).push(m); });
-  setHTML(sel, '<option value="">Follow the task above</option>'
+  setHTML(sel, '<option value="">Follow the kind of work</option>'
     + Object.entries(groups).map(([label, ms]) => `<optgroup label="${esc(label)} (${ms.length})">${ms.map(m =>
       `<option value="${esc(m.provider + '|' + m.model)}">${esc(m.model)} (${esc(m.tiers.join(', '))})${m.resting
         ? `, resting ${Math.ceil(m.resting / 60)} min` : ''}</option>`).join('')}</optgroup>`).join(''));
@@ -562,7 +681,7 @@ function renderModelPicker() {
   const hint = $('#cloudhint');
   hint.hidden = cloud;
   setText(hint, 'Only models on this machine are listed. A free NVIDIA key (build.nvidia.com) adds GLM-5.x, '
-    + 'Kimi K3 and Qwen3 Coder 480B. Paste it under Models and keys.');
+    + 'Kimi K3 and Qwen3 Coder 480B. Paste it under Providers.');
 }
 function makeProvRow(r) {
   const el = document.createElement('details');
@@ -590,7 +709,7 @@ function updateProvRow(row, r) {
     : r.cooling ? ['warn', `Resting ${r.cooling}s`]
     : r.anon ? (t ? (t.ok ? ['ok', 'Free, works'] : ['bad', 'Test failed']) : ['ok', 'Free, no key'])
     : !r.has_key ? ['', 'No key']
-    : t && t.ok ? ['ok', 'Works'] : t ? ['bad', 'Test failed'] : ['', 'Key saved, not tested'];
+    : t && t.ok ? ['ok', 'Works'] : t ? ['bad', 'Test failed'] : ['', 'Key saved'];
   row.q.pill.className = 'pill ' + pill[0];
   setText(row.q.pill, pill[1]);
   let html = '';
@@ -612,8 +731,8 @@ function renderImageGen() {
   if (!ok.length) {
     box._ready = null;
     const cands = rows.filter(r => r.image === 'untested').map(r => r.label).join(' or ');
-    setHTML(box, `<p class="hint">Nothing here yet: no provider has made an image on this machine. Save a
-      ${esc(cands)} key, open it under Models and keys, and press Test images. Ollama refuses image
+    setHTML(box, `<p class="hint">No provider has made an image on this machine yet. Save a
+      ${esc(cands)} key, open it under Providers, and press Test images. Ollama refuses image
       models over its API, so it is not an option.</p>`);
     return;
   }
@@ -626,7 +745,7 @@ function renderImageGen() {
       `<option value="${esc(r.id)}">${esc(r.label)}, ${esc((r.image_note || '').replace(/ returned an image$/, ''))}</option>`).join('')}</select>
     <label for="imgprompt">Describe the image</label>
     <textarea id="imgprompt" rows="2"></textarea>
-    <div class="row"><button class="primary" data-do="imgMake">Make image</button></div></div>`;
+    <div class="row"><button class="primary" data-do="imgMake">${ic('image')}Make image</button></div></div>`;
 }
 // A small, safe Markdown renderer: fenced code, inline code, bold, headings,
 // bullet and numbered lists, paragraphs. Everything is escaped first.
@@ -668,40 +787,102 @@ function mdLite(src) {
   });
   return out || '<p></p>';
 }
-function msgBody(m) {
-  if (m.role === 'user' || m.err) return `<div class="body">${esc(m.content)}</div>`;
-  return `<div class="body">${mdLite(m.content)}${m.streaming ? '<span class="caret"></span>' : ''}</div>`;
+function msgHTML(m, i) {
+  if (m.role === 'user') {
+    return `<div class="wmsg you" data-i="${i}">${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
+      ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>`;
+  }
+  const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
+  const body = m.streaming && !m.content ? '<span class="dots"><i></i><i></i><i></i></span>'
+    : m.err ? esc(m.content) : m.content ? mdLite(m.content) + (m.streaming ? '<span class="caret"></span>' : '') : '';
+  return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx" aria-hidden="true">${ic('spark')}</span><div>
+    <div class="by">${m.err ? 'Error' : 'AGX'}${m.model ? `<small>${esc(viaRef(m.model))}${m.tier ? ' · ' + esc(m.tier) : ''}</small>` : ''}</div>
+    ${body ? `<div class="body">${body}</div>` : ''}
+    ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
+    ${!m.streaming && !m.pending ? `<div class="wacts">
+      ${m.content && !m.err ? `<button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button>` : ''}
+      ${m.kind === 'gen' && m.image ? `<a class="btn art-btn" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}</div>` : ''}
+  </div></div>`;
 }
 function renderWsLog() {
   const el = $('#wslog');
-  $('#greet').classList.toggle('gone', WS.log.length > 0);
-  el.innerHTML = WS.log.map(m => {
-    const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
-    return `<div class="wmsg ${m.role === 'user' ? 'you' : 'ai'}${m.err ? ' err' : ''}">
-      <div class="by">${m.err ? 'Error' : m.role === 'user' ? 'You' : 'AGX'}</div>
-      ${m.content || m.streaming ? msgBody(m) : ''}
-      ${m.image ? `<img src="${esc(m.image)}" alt="${m.role === 'user' ? 'Attached image' : 'Made image'}">` : ''}
-      ${m.model ? `<div class="meta">${esc(viaRef(m.model))}${m.tier ? ' · ' + esc(m.tier) : ''}</div>` : ''}
-      ${m.kind === 'gen' && m.image && m.role !== 'user' ? `<a class="btn" style="margin-top:8px" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}
-    </div>`;
-  }).join('');
+  $('#chat').classList.toggle('is-empty', WS.log.length === 0);
+  el.innerHTML = WS.log.map(msgHTML).join('');
+  const c = CHATS.find(x => x.id === WS.id);
+  setText($('#chattitle'), c ? c.title : 'New chat');
   renderTok();
-  if (WS.stick) el.lastElementChild && el.lastElementChild.scrollIntoView({block: 'end'});
+  stickBottom();
 }
+// While a reply streams, only its own message is redrawn, so a preview open
+// higher up the chat keeps running.
+function renderWsMsg(i) {
+  const old = $(`#wslog > [data-i="${i}"]`);
+  if (!old) { renderWsLog(); return; }
+  old.outerHTML = msgHTML(WS.log[i], i);
+  stickBottom();
+}
+function stickBottom() { if (WS.stick) { const s = $('#chatscroll'); s.scrollTop = s.scrollHeight; } }
 // A rough token estimate (~4 chars/token) of what the next send would carry.
 function renderTok() {
   const chars = WS.log.filter(m => m.content && !m.err).slice(-15)
-    .reduce((n, m) => n + m.content.length, 0) + ($('#wsq') ? $('#wsq').value.length : 0);
-  setText($('#tokline'), chars ? `~${Math.ceil(chars / 4)} tokens in context` : '');
+    .reduce((n, m) => n + m.content.length, 0) + $('#wsq').value.length;
+  setText($('#tokline'), chars ? `~${Math.ceil(chars / 4)} tokens` : '');
+}
+// Saved chats live in this browser only; images are dropped to stay small.
+function saveChat() {
+  const log = WS.log.filter(m => !m.streaming && !m.pending).map(m => ({role: m.role, content: m.content, model: m.model,
+    tier: m.tier, kind: m.kind, err: m.err, imgGone: !!(m.image || m.imgGone)}));
+  if (!log.length) return;
+  if (!WS.id) {
+    WS.id = Date.now().toString(36);
+    if (VIEW === 'chat') history.replaceState(null, '', '#/c/' + WS.id);
+  }
+  let c = CHATS.find(x => x.id === WS.id);
+  if (!c) {
+    const first = log.find(m => m.role === 'user');
+    c = {id: WS.id, title: short((first && first.content) || 'Image chat', 60)};
+    CHATS.unshift(c);
+  }
+  c.log = log; c.at = Date.now();
+  CHATS.sort((a, b) => b.at - a.at);
+  CHATS = CHATS.slice(0, 40);
+  STORE.set('agx.chats', CHATS);
+  renderSideChats();
+  setText($('#chattitle'), c.title);
+}
+function openChat(id) {
+  if (WS.id === id) return;
+  const c = CHATS.find(x => x.id === id);
+  if (!c || WS.busy) { history.replaceState(null, '', WS.id ? '#/c/' + WS.id : '#/'); return; }
+  WS.id = id;
+  WS.log = c.log.map(m => Object.assign({}, m));
+  WS.stick = true;
+  renderWsLog();
+}
+function renderSideChats() {
+  setHTML($('#sidechats'), CHATS.length ? CHATS.slice(0, 12).map(c => `<div class="chatrow">
+      <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
+        <span class="nm">${esc(c.title)}</span></a>
+      <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`).join('')
+    : '<p class="side-empty">Your chats show up here.</p>');
+}
+function newChat() {
+  if (WS.busy) { toast('Wait for the reply first.', true); return; }
+  WS.log = []; WS.id = null;
+  renderWsLog();
+  go('#/');
+  $('#wsq').focus();
 }
 async function wsSend() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
   const ta = $('#wsq'), text = ta.value.trim(), image = WS.image && WS.image.url;
   if (!text && !image) { ta.focus(); return; }
+  closeMenu();
   const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && m.content)
     .slice(-14).map(m => ({role: m.role, content: m.content}));
   const pending = {role: 'assistant', content: '', kind: 'text', streaming: true};
   WS.log.push({role: 'user', content: text, image, kind: 'text'}, pending);
+  const at = WS.log.length - 1;
   ta.value = '';
   grow(ta);
   unattach();
@@ -725,8 +906,8 @@ async function wsSend() {
         const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
         if (!line) continue;
         let j; try { j = JSON.parse(line); } catch (e) { continue; }
-        if (j.model) pending.model = j.model;
-        else if (j.delta) { pending.content += j.delta; got = true; renderWsLog(); }
+        if (j.model) { pending.model = j.model; renderWsMsg(at); }
+        else if (j.delta) { pending.content += j.delta; got = true; renderWsMsg(at); }
         else if (j.error) { pending.content = pending.content || j.error; pending.err = !got; }
       }
     }
@@ -735,7 +916,8 @@ async function wsSend() {
   pending.streaming = false;
   WS.busy = false;
   syncSend();
-  renderWsLog();
+  renderWsMsg(at);
+  saveChat();
 }
 function readURL(file) {
   return new Promise((res, rej) => {
@@ -767,65 +949,80 @@ async function attachFile(file) {
   } catch (e) { toast('Could not read the image: ' + e, true); return; }
   const a = $('#attach');
   $('img', a).src = WS.image.url;
-  setText($('span', a), `${WS.image.name}. Questions about it go to a vision model.`);
+  setText($('span', a), `${WS.image.name} — questions about it go to a vision model.`);
   a.hidden = false;
   syncSend();
 }
 function unattach() { WS.image = null; $('#attach').hidden = true; $('#attach img').removeAttribute('src'); syncSend(); }
+function syncSend() { $('#composer .c-send').disabled = WS.busy || !($('#wsq').value.trim() || WS.image); }
 async function wsCall(btn, body, after) {
-  const label = btn.textContent;
+  const label = btn.innerHTML;
   btn.disabled = true; btn.textContent = 'Working…';
   try {
     const j = await post(body);
     toast(j.msg || (j.ok ? 'Done' : 'Failed'), !j.ok);
     if (after) after(j);
   } catch (e) { toast('Request failed: ' + e, true); }
-  btn.disabled = false; btn.textContent = label;
+  btn.disabled = false; btn.innerHTML = label;
   await wsRefresh();
 }
+function closeMenu() {
+  const m = $('#modemenu');
+  if (m.hidden) return;
+  m.hidden = true;
+  $('#cmode').setAttribute('aria-expanded', 'false');
+}
+function toggleKeys() {
+  const open = $('#keyspanel').hidden;
+  $('#keyspanel').hidden = !open;
+  $('#keysscrim').hidden = !open;
+  closeMenu();
+  if (open) wsRefresh();
+}
+function grow(t) { if (!t || t.tagName !== 'TEXTAREA') return; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
 
 // ---------------------------------------------------------------- events
 const DO = {
-  tab(btn) { go(btn.dataset.tab === 'ws' ? '#/workspace' : SEL ? '#/p/' + encodeURIComponent(SEL) : '#/'); },
-  back() { go('#/'); },
-  toggleScan() {
-    const box = $('#scan');
-    $('#modelbox').hidden = true;
-    box.hidden = !box.hidden;
-    if (!box.hidden) { $('#newpath').focus(); scanRepos(); }
+  toggleSide() { setSide(!sideIsOpen()); },
+  goAgent(btn) {
+    const n = agentNow(btn.dataset.agent);
+    go(n.on.length === 1 ? '#/p/' + encodeURIComponent(n.on[0].name) : '#/crew');
   },
-  toggleModels() { $('#scan').hidden = true; $('#modelbox').hidden = !$('#modelbox').hidden; },
-  rtab(btn) {
-    const rt = btn.dataset.rt;
-    document.querySelectorAll('.rtab').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
-    document.querySelectorAll('#opsmain .scrollwrap').forEach(w => { w.hidden = w.dataset.panel !== rt; });
-    updateFades();
-  },
+  openAdd() { openModal('m-add'); scanRepos(); },
+  openModels() { openModal('m-models'); },
+  closeModal,
   addManual() { const i = $('#newpath'); if (i.value.trim()) { addProject(i.value.trim()); i.value = ''; } },
   addProject(btn) { addProject(btn.dataset.path); },
-  async addTask(btn, p) {
-    const c = PROJ.get(p), i = c && c.q.task;
-    if (!i || !i.value.trim()) { if (i) i.focus(); return; }
-    const text = i.value;
-    const j = await act('add_task', p, {text});
-    if (j && j.ok && i.value === text) i.value = '';
+  ptab(btn, p) {
+    const c = PROJ.get(p);
+    c.el.dataset.tab = btn.dataset.tab;
+    btn.parentNode.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b === btn)));
   },
-  pane(btn, p) {
-    const c = PROJ.get(p), k = btn.dataset.pane;
-    if (!c) return;
-    c.pane = k;
-    btn.parentNode.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
-    ['plan', 'tasks', 'ask', 'det'].forEach(x => { c.q['pane_' + x].hidden = x !== k; });
-    const d = byName(p);
-    if (k === 'tasks' && d) setHTML(c.q.tasks, taskList(d));
-    if (k === 'det' && d) setHTML(c.q.details, details(d));
-    if (k === 'ask') c.q.q.focus();
+  pmode(btn, p) {
+    const c = PROJ.get(p);
+    c.mode = btn.dataset.mode;
+    btn.parentNode.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b === btn)));
+    syncPMode(c); c.q.q.focus();
   },
+  pwho(btn, p) {
+    const c = PROJ.get(p);
+    c.agent = btn.dataset.agent;
+    btn.parentNode.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b === btn)));
+    syncPMode(c); c.q.q.focus();
+  },
+  newTask(btn, p) {
+    const c = PROJ.get(p);
+    DO.pmode($('[data-mode="task"]', c.el), p);
+    if (c.el.dataset.tab === 'work') DO.ptab($('[data-tab="thread"]', c.el), p);
+  },
+  pSend(btn, p) { pSend(p); },
+  explain(btn, p) { converse(p, 'claude', null, {action: 'explain', project: p}); },
   editPlan(btn, p) {
     const c = PROJ.get(p);
     c.editing = !c.editing;
     c.q.editor.hidden = !c.editing;
-    btn.textContent = c.editing ? 'Close editor' : 'Edit plan';
+    c.q.plan.hidden = c.editing;
+    btn.textContent = c.editing ? 'Close' : 'Edit';
     btn.setAttribute('aria-expanded', String(c.editing));
     if (c.editing) c.q.plan_ta.focus();
   },
@@ -834,29 +1031,49 @@ const DO = {
     const j = await act('save_plan', p, {text: c.q.plan_ta.value});
     if (j && j.ok) c.planDirty = false;
   },
-  ask(btn, p) { ask(p, btn.dataset.agent); },
-  explain(btn, p) { converse(p, 'claude', null, {action: 'explain', project: p}); },
-  closeOv,
+  toggleMode() {
+    const m = $('#modemenu'), open = m.hidden;
+    if (open) {                          // open towards whichever side has room
+      const r = $('.cwrap').getBoundingClientRect();
+      const above = r.top - 28, below = innerHeight - r.bottom - 28, down = below > above;
+      m.classList.toggle('down', down);
+      m.style.maxHeight = Math.max(220, Math.min(560, down ? below : above)) + 'px';
+    }
+    m.hidden = !open;
+    $('#cmode').setAttribute('aria-expanded', String(open));
+  },
   task(btn) {
     WS.task = btn.dataset.task;
     WS.model = '';
-    const sel = $('#wsmodel'); if (sel) sel.value = '';
+    $('#wsmodel').value = '';
     renderTasks();
     renderWhy();
+    if (btn.classList.contains('chip')) $('#wsq').focus();
   },
   tier(btn) {
     WS.tier = btn.dataset.tier;
-    document.querySelectorAll('#sizeseg button').forEach(b => b.setAttribute('aria-checked', String(b === btn)));
+    $$('#sizeseg button').forEach(b => b.setAttribute('aria-checked', String(b === btn)));
+    renderTasks();
     renderWhy();
   },
   wsSend,
   pickImage() { $('#wsfile').click(); },
   unattach,
-  wsClear() { WS.log = []; renderWsLog(); },
-  newChat() { WS.log = []; renderWsLog(); $('#wsq').focus(); },
+  newChat,
+  delChat(btn) {
+    const id = btn.dataset.id;
+    CHATS = CHATS.filter(c => c.id !== id);
+    STORE.set('agx.chats', CHATS);
+    if (WS.id === id) newChat(); else renderSideChats();
+  },
+  async copyMsg(btn) {
+    const m = WS.log[+btn.dataset.i];
+    try { await navigator.clipboard.writeText(m.content); toast('Copied'); }
+    catch (e) { toast('Copy failed — select and copy manually', true); }
+  },
   artRun(btn) {
     const art = btn.closest('.artifact'), view = $('.art-view', art);
-    let code = ''; try { code = decodeURIComponent(escape(atob(art.dataset.code || ''))); } catch (e) {}
+    let code = ''; try { code = decodeURIComponent(escape(atob(art.dataset.code || ''))); } catch (e) { /* bad base64 */ }
     if (art.classList.contains('previewing')) {
       view.innerHTML = `<pre><code>${esc(code)}</code></pre>`;
       art.classList.remove('previewing'); btn.textContent = 'Preview'; return;
@@ -870,15 +1087,11 @@ const DO = {
     art.classList.add('previewing'); btn.textContent = 'Code';
   },
   async artCopy(btn) {
-    let code = ''; try { code = decodeURIComponent(escape(atob(btn.closest('.artifact').dataset.code || ''))); } catch (e) {}
+    let code = ''; try { code = decodeURIComponent(escape(atob(btn.closest('.artifact').dataset.code || ''))); } catch (e) { /* bad base64 */ }
     try { await navigator.clipboard.writeText(code); toast('Copied'); }
     catch (e) { toast('Copy failed — select and copy manually', true); }
   },
-  toggleKeys() {
-    const open = $('#keyspanel').hidden;
-    $('#keyspanel').hidden = !open;
-    $('#keysscrim').hidden = !open;
-  },
+  toggleKeys,
   keySave(btn) {
     const row = btn.closest('.prov'), input = $('input', row), key = input.value.trim();
     if (!key) { input.focus(); return; }
@@ -890,43 +1103,50 @@ const DO = {
     wsCall(btn, {action: 'ws_image_test', provider: prov}, j => {
       if (j.ok && j.image) {
         WS.log.push({role: 'assistant', content: 'Image test', image: j.image, model: prov + '/' + j.model, kind: 'gen'});
-        renderWsLog();
+        renderWsLog(); saveChat();
       }
     });
   },
   async imgMake(btn) {
     const ta = $('#imgprompt'), prompt = ta.value.trim(), provider = $('#imgprov').value;
     if (!prompt) { ta.focus(); return; }
-    const pending = {role: 'assistant', content: 'Making the image…', pending: true, kind: 'gen'};
+    const pending = {role: 'assistant', content: '', streaming: true, kind: 'gen'};
     WS.log.push({role: 'user', content: 'Make an image: ' + prompt, kind: 'gen'}, pending);
+    if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/');
     renderWsLog();
     btn.disabled = true;
     try {
       const j = await post({action: 'ws_image', provider, prompt});
       Object.assign(pending, j.ok ? {content: '', image: j.image, model: j.model} : {content: j.msg, err: true});
     } catch (e) { Object.assign(pending, {content: 'Request failed: ' + e, err: true}); }
-    pending.pending = false; btn.disabled = false;
-    renderWsLog();
+    pending.streaming = false; btn.disabled = false;
+    renderWsLog(); saveChat();
   },
 };
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-act],[data-do],[data-sel],[data-file]');
+  const t = e.target.closest('[data-act],[data-do],[data-file]');
+  if (!$('#modemenu').hidden && !e.target.closest('#modemenu,#cmode')) closeMenu();
   if (!t || t.disabled) return;
   const holder = t.closest('[data-p]');
   const p = holder ? holder.dataset.p : null;
   if (t.dataset.file) { openFile(t.dataset.file, t.dataset.label); return; }
-  if (t.dataset.sel) { go('#/p/' + encodeURIComponent(t.dataset.sel)); return; }
   if (t.dataset.act) { runAct(t.dataset.act, p); return; }
   if (DO[t.dataset.do]) DO[t.dataset.do](t, p, e);
 });
-$('#ov').addEventListener('click', e => { if (e.target.id === 'ov') closeOv(); });
+$$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModal(); }));
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { closeOv(); return; }
+  if (e.key === 'Escape') {
+    if (!$('#modemenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
+    if ($$('.modal').some(m => !m.hidden)) { closeModal(); return; }
+    if (!$('#keyspanel').hidden) { toggleKeys(); return; }
+    if (!WIDE.matches && sideIsOpen()) setSide(false);
+    return;
+  }
   const t = e.target, holder = t.closest && t.closest('[data-p]');
-  if (t.classList.contains('task-in') && e.key === 'Enter') DO.addTask(t, holder.dataset.p);
-  else if (t.classList.contains('chat-in') && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask(holder.dataset.p, 'claude');
+  const send = e.key === 'Enter' && !e.shiftKey && !e.isComposing;
+  if (t.id === 'wsq' && send) { e.preventDefault(); wsSend(); }
+  else if (t.classList.contains('chat-in') && send) { e.preventDefault(); pSend(holder.dataset.p); }
   else if (t.id === 'newpath' && e.key === 'Enter') DO.addManual();
-  else if (t.id === 'wsq' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); wsSend(); }
 });
 document.addEventListener('change', e => {
   const s = e.target;
@@ -935,7 +1155,6 @@ document.addEventListener('change', e => {
 $('#note').addEventListener('input', e => {
   const n = e.target;
   n._dirty = true;
-  grow(n);
   clearTimeout(n._t);
   n._t = setTimeout(async () => {
     try { await post({action: 'set_note', text: n.value}); SET.session_note = n.value; } catch (err) { /* retried on next edit */ }
@@ -953,25 +1172,17 @@ $('#chatscroll').addEventListener('scroll', e => {
   const el = e.target;
   WS.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
 });
-function syncSend() {
-  const btn = $('.c-send');
-  if (btn) btn.disabled = WS.busy || !($('#wsq').value.trim() || WS.image);
-}
 $('#wsfile').addEventListener('change', e => { attachFile(e.target.files[0]); e.target.value = ''; });
 $('#wsq').addEventListener('paste', e => {
   const f = [...((e.clipboardData || {}).files || [])].find(x => x.type.startsWith('image/'));
   if (f) { e.preventDefault(); attachFile(f); }
 });
 addEventListener('hashchange', route);
-// Coming back to a tab left open for a while: the workspace may be stale.
+WIDE.addEventListener('change', () => { document.body.classList.remove('side-open'); $('#sidescrim').hidden = true; });
+// Coming back to a tab left open for a while: the models may have changed.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !$('#view-ws').hidden) wsRefresh();
+  if (!document.hidden && VIEW === 'chat') wsRefresh();
 });
-// Fade edges follow scrolling (scroll doesn't bubble, so listen in capture).
-$('#view-ops').addEventListener('scroll', e => {
-  const w = e.target.closest && e.target.closest('.scrollwrap');
-  if (w) updateFade(w);
-}, true);
 
 // ---------------------------------------------------------------- refresh
 async function tick() {
@@ -983,13 +1194,22 @@ async function tick() {
     const raw = await r.json();
     DATA = raw.projects || []; MODELS = raw.models || {}; SET = raw.settings || {};
     LOADED = true;
-    renderHero(); renderList(); renderTaskPanel(); renderFeed(); renderDetail(); renderModels();
-    renderStatusBar(); updateFades();
-    setText($('#sub'), 'Updated ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'}));
+    renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
+    if (VIEW === 'proj') renderDetail();
+    $('#live').className = 'live on';
+    setText($('#sub'), 'Live · ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
   } catch (e) {
+    $('#live').className = 'live off';
     setText($('#sub'), 'Lost the dashboard. Retrying…');
   } finally { TICKING = false; }
 }
-route();
-tick();
-setInterval(tick, 4000);
+(function start() {
+  const h = new Date().getHours();
+  setText($('#greeth'), h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
+  if (STORE.get('agx.sideClosed', false)) document.body.classList.add('side-closed');
+  if (location.hash === '#/workspace') history.replaceState(null, '', '#/');   // the old Workspace address
+  renderSideChats();
+  route();
+  tick();
+  setInterval(tick, 4000);
+})();

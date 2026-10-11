@@ -45,13 +45,13 @@ time, and sits idle whenever you are not driving it. AGX turns that into a team:
 
 ## Screenshots
 
-<img src="assets/dashboard.png" alt="AGX console: a sentence saying what the crew is doing, the team buttons, the project list and one project's detail" width="100%">
+<img src="assets/dashboard.png" alt="AGX: a sidebar of agents, projects and chats, and one project open as a conversation with its agents beside its progress, tasks and plan" width="100%">
 
 <p align="center"><sub><b>The console.</b> It opens with what the crew is doing right now, then every project on the left and one project's agents, progress and buttons on the right.</sub></p>
 
 <table>
 <tr>
-<td width="40%" valign="top"><img src="assets/project-details.png" alt="One project on a phone: its agents, progress and buttons"></td>
+<td width="40%" valign="top"><img src="assets/project-details.png" alt="One project on a phone: its run buttons, progress, tasks and plan"></td>
 <td width="60%" valign="top"><img src="assets/code-graph.png" alt="Graphify code graph for a project, coloured by community"></td>
 </tr>
 <tr>
@@ -72,8 +72,8 @@ time, and sits idle whenever you are not driving it. AGX turns that into a team:
 | **Understand the codebase** | Graphify builds an AST-level graph — call relationships, hub functions, communities — so agents navigate instead of grepping blindly. |
 | **Choose the workers** | Per project, select which agents run and which model each uses, from the fastest cheap tier to the strongest reasoning model. |
 | **Fall back to free APIs** | With no Claude/agy quota, a free-tier worker handles the lighter tasks through `providers.py`: any configured free cloud tier, or Ollama on this machine. |
-| **Chat with free models** | The Workspace tab is a private chat for you. Pick what you're working on — Code, Reasoning, Images, Cyber/CTF, Quick, Writing — and it uses the model made for it, or pin any model by name. Attach an image to ask about it. |
-| **Bring your own free models** | Paste and test a key per provider in the Workspace: NVIDIA NIM, OpenRouter, GitHub Models, Gemini, Z.ai, Groq, Cerebras, Mistral. Keys stay in `config.env` (mode 600), never sent back to the browser. A model that stops answering is skipped and retried later. |
+| **Chat with free models** | The dashboard opens on a private chat for you. Pick what you're working on — Code, Reasoning, Images, Cyber/CTF, Quick, Writing — and it uses the model made for it, or pin any model by name. Attach an image to ask about it. |
+| **Bring your own free models** | Paste and test a key per provider under Models & keys: NVIDIA NIM, OpenRouter, GitHub Models, Gemini, Z.ai, Groq, Cerebras, Mistral. Keys stay in `config.env` (mode 600), never sent back to the browser. A model that stops answering is skipped and retried later. |
 | **Steer from your phone** | `tailnet.sh` publishes the dashboard over HTTPS on your Tailscale network; each device signs in once with the dashboard token. |
 | **Add project tools** | Enable MCP servers per project (for example, offensive-security tooling for a CTF repo) without affecting any other project. |
 | **Assign roles** | Give each agent an engineering role — AI engineer, backend architect, code reviewer — that shapes how it argues in meetings. |
@@ -157,7 +157,7 @@ systemctl --user enable --now agent-dashboard.service agent-cycle.timer
 - Docker (for the Neo4j graph memory)
 - Python 3.12 and `uv`
 - Optional: Ollama, or a free key for any provider in `providers.py`, for the
-  free-tier worker and the Workspace tab
+  free-tier worker and the chat
 - Optional: Tailscale, to reach the dashboard from your phone
 
 ---

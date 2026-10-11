@@ -4,173 +4,229 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0f1d21">
+<meta name="theme-color" content="#0b0b0d">
 <meta name="agx-token" content="__AGX_TOKEN__">
 <title>AGX</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230f1d21'/><text x='16' y='22.5' font-family='Arial Narrow,sans-serif' font-size='15' font-weight='800' text-anchor='middle' fill='%23e9f1ef'>AGX</text></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%237dd3fc'/><stop offset='.5' stop-color='%23818cf8'/><stop offset='1' stop-color='%23c084fc'/></linearGradient></defs><rect width='32' height='32' rx='9' fill='url(%23g)'/><path d='M16 6l2.6 7.4L26 16l-7.4 2.6L16 26l-2.6-7.4L6 16l7.4-2.6z' fill='%230b0b0d'/></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800&family=Atkinson+Hyperlegible+Next:wght@400;600;700&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800&family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<header class="topbar">
-  <nav class="views" role="tablist" aria-label="Views">
-    <button role="tab" id="tab-ops" aria-controls="view-ops" aria-selected="true" data-do="tab" data-tab="ops">Root</button>
-    <button role="tab" id="tab-ws" aria-controls="view-ws" aria-selected="false" data-do="tab" data-tab="ws">Workspace</button>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs><linearGradient id="g-spark" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#22d3ee"/><stop offset="0.5" stop-color="#6366f1"/><stop offset="1" stop-color="#a855f7"/>
+  </linearGradient></defs>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h8"/><path d="M16.5 3.6a2.1 2.1 0 013 3L7 19.1l-4 1 1-4z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 15a2 2 0 01-2 2H8.5L4 20.5V6a2 2 0 012-2h12a2 2 0 012 2z"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6.5 5 13 2.5-6.5h4"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M10.9 12.6L20 3.5M16.5 7l3 3M14 9.5l2 2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V6M6 12l6-6 6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5l11 7-11 7z"/></symbol>
+  <symbol id="i-cycle" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 11-2.5-6"/><path d="M20.5 4v4h-4"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18.5 7H20M4 17h4.5M13 17h7"/><circle cx="16.2" cy="7" r="2.2"/><circle cx="10.8" cy="17" r="2.2"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.2"/><path d="M3.5 19.5a5.5 5.5 0 0111 0"/><circle cx="17" cy="9.5" r="2.4"/><path d="M15.8 14.3a4.6 4.6 0 015 5.2"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 00-2-2h-7a2 2 0 00-2 2v7a2 2 0 002 2h2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="7" cy="5.5" r="2"/><circle cx="7" cy="18.5" r="2"/><circle cx="17" cy="7.5" r="2"/><path d="M7 7.5v9M17 9.5a6 6 0 01-6 6H7"/></symbol>
+  <symbol id="i-graph" viewBox="0 0 24 24"><circle cx="6" cy="6.5" r="2.2"/><circle cx="18" cy="8.5" r="2.2"/><circle cx="9.5" cy="18" r="2.2"/><path d="M8.2 6.9l7.6 1.3M6.7 8.6l2 7.3M16.6 10.2l-5.6 6.1"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7.5a2 2 0 00-2 2v13a2 2 0 002 2h9a2 2 0 002-2V8z"/><path d="M14 3.5V8h4.5"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2.4 20.2 7.2 20.2 16.8 12 21.6 3.8 16.8 3.8 7.2Z"/><path d="M9.1 9.1 14.9 14.9M14.9 9.1 9.1 14.9"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5L11 13M17 14v4.5a1.5 1.5 0 01-1.5 1.5h-10A1.5 1.5 0 014 18.5v-10A1.5 1.5 0 015.5 7H10"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-9 8.5"/></symbol>
+</svg>
+
+<div class="app">
+<aside class="side" id="side" aria-label="AGX">
+  <div class="side-top">
+    <a class="brand" href="#/" aria-label="AGX home"><span class="orb" aria-hidden="true"><svg class="i"><use href="#i-spark"/></svg></span><span class="mark">AG<span class="gx">X</span></span></a>
+    <button class="ibtn" data-do="toggleSide" aria-label="Close sidebar" data-tip="Close sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+  </div>
+  <button class="newchat" data-do="newChat"><svg class="i"><use href="#i-pen"/></svg>New chat</button>
+  <nav class="side-nav" aria-label="Views">
+    <a class="nav" href="#/" data-nav="chat"><svg class="i"><use href="#i-chat"/></svg>Chat</a>
+    <a class="nav" href="#/crew" data-nav="crew"><svg class="i"><use href="#i-pulse"/></svg>Crew<span class="nav-badge" id="crewbadge" hidden></span></a>
   </nav>
-</header>
-<div class="brandband"><a class="mark" href="#/">AGX</a></div>
-
-<div id="view-ops" role="tabpanel" aria-labelledby="tab-ops">
-  <div class="root-top">
-    <div class="root-actions" role="group" aria-label="Whole team">
-      <button class="iconbtn primary" data-act="cycle" data-tip="Auto cycle — decide and work" aria-label="Auto cycle">
-        <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 11-2.6-6.4"/><path d="M21 4v4h-4"/></svg></button>
-      <button class="iconbtn" data-act="team" data-tip="Run team" aria-label="Run team">
-        <svg viewBox="0 0 24 24"><path d="M6 4l13 8-13 8z"/></svg></button>
-      <a class="iconbtn" href="/office" target="_blank" rel="noopener" data-tip="Pixel office" aria-label="Pixel office">
-        <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg></a>
-      <button class="iconbtn" data-do="toggleScan" data-tip="Add project" aria-label="Add project" aria-controls="scan">
-        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
-      <button class="iconbtn" data-do="toggleModels" data-tip="Models per agent" aria-label="Models per agent">
-        <svg viewBox="0 0 24 24"><path d="M4 7h11M19 7h1M4 17h5M13 17h7"/><circle cx="16" cy="7" r="2.3"/><circle cx="10" cy="17" r="2.3"/></svg></button>
-      <span class="root-grow"></span>
-      <button class="iconbtn danger" data-act="stop_all" data-tip="Stop everything" aria-label="Stop everything">
-        <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
-    </div>
-    <p class="root-status" id="now" aria-live="polite">Checking on the crew…</p>
-    <input type="text" id="note" class="root-focus" placeholder="Focus — what you're working on, kept between sessions" aria-label="Your focus">
-    <div class="pop scan" id="scan" hidden>
-      <div class="row">
-        <input type="text" id="newpath" class="grow" placeholder="Path to a git repo, e.g. ~/Projects/mailflow" aria-label="Path of a project to add">
-        <button data-do="addManual">Add path</button>
-        <button class="plain" data-do="toggleScan">Close</button>
-      </div>
-      <div id="scanlist"></div>
-    </div>
-    <div class="pop modelbox" id="modelbox" hidden><div id="models"></div></div>
+  <div class="side-scroll">
+    <section class="side-sec" aria-labelledby="h-agents">
+      <h2 class="side-h" id="h-agents">Agents</h2>
+      <div id="sideagents"></div>
+    </section>
+    <section class="side-sec" aria-labelledby="h-projects">
+      <h2 class="side-h" id="h-projects">Projects
+        <button class="ibtn xs" data-do="openAdd" aria-label="Add project" data-tip="Add project"><svg class="i"><use href="#i-plus"/></svg></button></h2>
+      <div id="sideprojects"></div>
+    </section>
+    <section class="side-sec" aria-labelledby="h-chats">
+      <h2 class="side-h" id="h-chats">Chats</h2>
+      <div id="sidechats"></div>
+    </section>
   </div>
-
-  <div id="opsmain">
-    <nav class="root-tabs" role="tablist" aria-label="Root views">
-      <button class="rtab on" role="tab" aria-selected="true" data-do="rtab" data-rt="projects">Projects</button>
-      <button class="rtab" role="tab" aria-selected="false" data-do="rtab" data-rt="tasks">Tasks</button>
-      <button class="rtab" role="tab" aria-selected="false" data-do="rtab" data-rt="activity">Activity</button>
-    </nav>
-    <div class="root-body">
-      <div class="scrollwrap" data-panel="projects"><div class="fadescroll" id="plist" aria-label="Projects"></div></div>
-      <div class="scrollwrap" data-panel="tasks" hidden><div class="fadescroll" id="tasklist"></div></div>
-      <div class="scrollwrap" data-panel="activity" hidden><div class="fadescroll" id="feed"></div></div>
-    </div>
+  <div class="side-foot">
+    <button class="side-keys" data-do="toggleKeys" aria-controls="keyspanel"><svg class="i"><use href="#i-key"/></svg>Models &amp; keys</button>
+    <p class="side-status"><span class="live" id="live"></span><span id="sub">Connecting…</span></p>
   </div>
+</aside>
+<div class="scrim" id="sidescrim" data-do="toggleSide" hidden></div>
 
-  <div id="opsdetail">
-    <div class="scrollwrap"><div class="fadescroll" id="detail"></div></div>
-  </div>
-
-  <footer class="statusbar" id="statusbar" aria-label="Totals">
-    <span class="sb-item"><b id="sb-proj">—</b><span>projects</span></span>
-    <span class="sb-dot"></span>
-    <span class="sb-item"><b id="sb-commits">—</b><span>commits</span></span>
-    <span class="sb-dot"></span>
-    <span class="sb-item"><b id="sb-done">—</b><span>tasks done</span></span>
-    <span class="sb-dot"></span>
-    <span class="sb-item"><b id="sb-wait">—</b><span>waiting</span></span>
-    <span class="sb-dot"></span>
-    <span class="sb-item"><b id="sb-facts">—</b><span>facts</span></span>
-    <span class="sb-dot bad-dot" id="sb-faildot" hidden></span>
-    <span class="sb-item bad" id="sb-failwrap" hidden><b id="sb-fail">0</b><span>no-commit</span></span>
-    <span class="sb-grow"></span>
-    <span class="sb-updated" id="sub">Connecting…</span>
-  </footer>
-</div>
-
-<div id="view-ws" role="tabpanel" aria-labelledby="tab-ws" hidden>
-  <div class="chat">
-    <div class="chat-top">
-      <button class="newchat" data-do="newChat">New chat</button>
-      <span class="chat-mode" id="chatmode"></span>
-      <button class="plain keysbtn" data-do="toggleKeys" aria-controls="keyspanel">Models &amp; keys</button>
-    </div>
-
-    <div class="chat-scroll" id="chatscroll">
-      <div class="greet" id="greet">
-        <h2>Ask anything</h2>
-        <p>A private chat on your own free models. Pick what you're working on and AGX uses the model made for it — or choose any model under “Models &amp; keys”.</p>
-      </div>
-      <div class="wslog" id="wslog" aria-live="polite"></div>
-    </div>
-
-    <div class="dock">
-      <div class="tasks" id="tasks" role="radiogroup" aria-label="What are you working on?">
-        <button class="chip on" role="radio" aria-checked="true" data-do="task" data-task="">Any · auto</button>
-      </div>
-      <p class="whyline" id="taskwhy" aria-live="polite"></p>
-      <div class="seg" id="sizeseg" role="radiogroup" aria-label="Model size" hidden>
-        <button role="radio" aria-checked="false" data-do="tier" data-tier="small">Small</button>
-        <button role="radio" aria-checked="true" data-do="tier" data-tier="big">Big</button>
-        <button role="radio" aria-checked="false" data-do="tier" data-tier="vision">Vision</button>
-      </div>
-      <div class="attach" id="attach" hidden>
-        <img alt="Attached image preview">
-        <span class="hint"></span>
-        <button class="plain" data-do="unattach" aria-label="Remove image">Remove</button>
-      </div>
-      <div class="composer" id="composer">
-        <div class="composer-row">
-          <button class="c-icon" data-do="pickImage" aria-label="Attach an image" title="Attach an image">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          </button>
-          <label class="sr" for="wsq">Message</label>
-          <textarea id="wsq" rows="1" placeholder="Ask anything…"></textarea>
-          <button class="c-send" data-do="wsSend" aria-label="Send">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6M6 12l6-6 6 6"/></svg>
-          </button>
+<main class="main">
+  <!-- Chat: your own free models -->
+  <section class="view" id="view-chat" aria-label="Chat">
+    <header class="vbar clean">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b id="chattitle">New chat</b><span id="chatmode"></span></div>
+      <button class="ibtn" data-do="newChat" aria-label="New chat" data-tip="New chat"><svg class="i"><use href="#i-pen"/></svg></button>
+      <button class="ibtn" data-do="toggleKeys" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
+    </header>
+    <div class="chat is-empty" id="chat">
+      <div class="chat-scroll" id="chatscroll">
+        <div class="greet" id="greet">
+          <span class="greet-orb" aria-hidden="true"><svg class="i"><use href="#i-spark"/></svg></span>
+          <h1 id="greeth">Good evening</h1>
+          <p>Your own free models, picked for the job. Choose what you're working on below.</p>
         </div>
+        <div class="wslog" id="wslog" aria-live="polite"></div>
+      </div>
+      <div class="dock">
+        <div class="attach" id="attach" hidden>
+          <img alt="Attached image preview">
+          <span class="hint"></span>
+          <button class="ibtn" data-do="unattach" aria-label="Remove image"><svg class="i"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="cwrap">
+          <div class="composer" id="composer">
+            <label class="sr" for="wsq">Message</label>
+            <textarea id="wsq" rows="1" placeholder="Message AGX…"></textarea>
+            <div class="c-tools">
+              <button class="c-icon" data-do="pickImage" aria-label="Attach an image" data-tip="Attach an image"><svg class="i"><use href="#i-plus"/></svg></button>
+              <button class="c-mode" id="cmode" data-do="toggleMode" aria-haspopup="true" aria-expanded="false" aria-controls="modemenu">
+                <span id="cmodel">Auto</span><svg class="i"><use href="#i-down"/></svg></button>
+              <span class="grow"></span>
+              <span class="c-tok" id="tokline"></span>
+              <button class="c-send" data-do="wsSend" aria-label="Send"><svg class="i"><use href="#i-up"/></svg></button>
+            </div>
+          </div>
+          <div class="menu-pop" id="modemenu" role="dialog" aria-label="Pick a model" hidden>
+            <p class="mm-h">What are you working on?</p>
+            <div id="mmtasks" role="radiogroup" aria-label="Kind of work"></div>
+            <div class="mm-size" id="sizewrap">
+              <p class="mm-h">Size</p>
+              <div class="seg" id="sizeseg" role="radiogroup" aria-label="Model size">
+                <button role="radio" aria-checked="false" data-do="tier" data-tier="small">Small</button>
+                <button role="radio" aria-checked="true" data-do="tier" data-tier="big">Big</button>
+                <button role="radio" aria-checked="false" data-do="tier" data-tier="vision">Vision</button>
+              </div>
+            </div>
+            <p class="mm-why" id="taskwhy" aria-live="polite"></p>
+            <button class="mm-more" data-do="toggleKeys"><svg class="i"><use href="#i-sliders"/></svg>Pick an exact model…</button>
+          </div>
+        </div>
+        <div class="starters" id="starters" role="radiogroup" aria-label="What are you working on?"></div>
+        <p class="dock-hint">Enter sends · Shift+Enter for a new line</p>
       </div>
       <input type="file" id="wsfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
-      <div class="under">
-        <span class="hint" id="tokline"></span>
-        <span class="hint">Ctrl+Enter sends</span>
+    </div>
+  </section>
+
+  <!-- Crew: the whole team at a glance -->
+  <section class="view" id="view-crew" aria-label="Crew" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Crew</b><span>Agents on shift across your projects</span></div>
+    </header>
+    <div class="vscroll">
+      <div class="crew">
+        <div class="crew-hero">
+          <h1 id="now" aria-live="polite">Checking on the crew…</h1>
+          <p id="nowsub"></p>
+        </div>
+        <div class="crew-actions" role="group" aria-label="Whole team">
+          <button class="btn primary" data-act="cycle"><svg class="i"><use href="#i-cycle"/></svg>Auto cycle</button>
+          <button class="btn" data-act="team"><svg class="i"><use href="#i-play"/></svg>Run team</button>
+          <a class="btn" href="/office" target="_blank" rel="noopener"><svg class="i"><use href="#i-grid"/></svg>Pixel office</a>
+          <button class="btn" data-do="openAdd"><svg class="i"><use href="#i-plus"/></svg>Add project</button>
+          <button class="btn" data-do="openModels"><svg class="i"><use href="#i-sliders"/></svg>Agent models</button>
+          <span class="grow"></span>
+          <button class="btn danger" data-act="stop_all"><svg class="i"><use href="#i-stop"/></svg>Stop all</button>
+        </div>
+        <label class="focus">
+          <span>Focus</span>
+          <input type="text" id="note" placeholder="What you're working on — the agents read it, and it's kept between sessions">
+        </label>
+        <div class="agentcards" id="crewagents"></div>
+        <div class="stats" id="stats"></div>
+        <div class="crew-cols">
+          <section class="card" aria-labelledby="h-queue"><h2 id="h-queue">Queue</h2><div id="tasklist"></div></section>
+          <section class="card" aria-labelledby="h-feed"><h2 id="h-feed">Activity</h2><div id="feed"></div></section>
+        </div>
       </div>
     </div>
-  </div>
+  </section>
 
-  <aside class="keyspanel" id="keyspanel" aria-label="Models and keys" hidden>
-    <div class="keys-head">
-      <h2>Models &amp; keys</h2>
-      <button class="plain" data-do="toggleKeys">Close</button>
-    </div>
-    <p class="hint">Keys are saved to config.env (mode 600) and never shown here again.</p>
-
-    <div class="morepick-in">
-      <label for="wsmodel">Pick one model by name</label>
-      <select id="wsmodel"><option value="">Follow the task</option></select>
-      <p class="hint" id="cloudhint" hidden></p>
-      <p class="hint" id="tierhint"></p>
-    </div>
-
-    <h3 class="keys-h">Each size now</h3>
-    <div class="tiers" id="tiers"></div>
-    <h3 class="keys-h">Providers</h3>
-    <div id="provs"></div>
-
-    <h3 class="keys-h">Make an image</h3>
-    <div id="imggen"><p class="hint">Loading…</p></div>
-  </aside>
-  <div class="keys-scrim" id="keysscrim" data-do="toggleKeys" hidden></div>
+  <!-- One project: talk to its agents, watch the work -->
+  <section class="view" id="view-proj" aria-label="Project" hidden>
+    <div id="detail"></div>
+  </section>
+</main>
 </div>
 
-<div id="toast" role="status" aria-live="polite"></div>
+<aside class="keyspanel" id="keyspanel" aria-label="Models and keys" hidden>
+  <div class="keys-head">
+    <h2>Models &amp; keys</h2>
+    <button class="ibtn" data-do="toggleKeys" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
+  </div>
+  <p class="hint">Keys are saved to config.env (mode 600) and never shown here again.</p>
+  <div class="morepick-in">
+    <label for="wsmodel">Pick one model by name</label>
+    <select id="wsmodel"><option value="">Follow the task</option></select>
+    <p class="hint" id="cloudhint" hidden></p>
+  </div>
+  <h3 class="keys-h">Each size now</h3>
+  <div class="tiers" id="tiers"></div>
+  <h3 class="keys-h">Providers</h3>
+  <div id="provs"></div>
+  <h3 class="keys-h">Make an image</h3>
+  <div id="imggen"><p class="hint">Loading…</p></div>
+</aside>
+<div class="keys-scrim" id="keysscrim" data-do="toggleKeys" hidden></div>
 
-<div id="ov" role="dialog" aria-modal="true" aria-labelledby="ovt" hidden>
-  <div id="ovb">
-    <div id="ovh"><h2 id="ovt"></h2><button id="ovx" data-do="closeOv">Close</button></div>
+<div class="modal" id="m-add" role="dialog" aria-modal="true" aria-labelledby="m-add-t" hidden>
+  <div class="modal-card">
+    <div class="modal-h"><h2 id="m-add-t">Add a project</h2>
+      <button class="ibtn" data-do="closeModal" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="row">
+      <input type="text" id="newpath" class="grow" placeholder="Path to a git repo, e.g. ~/Projects/mailflow" aria-label="Path of a project to add">
+      <button class="btn primary" data-do="addManual">Add path</button>
+    </div>
+    <div id="scanlist"></div>
+  </div>
+</div>
+
+<div class="modal" id="m-models" role="dialog" aria-modal="true" aria-labelledby="m-models-t" hidden>
+  <div class="modal-card narrow">
+    <div class="modal-h"><h2 id="m-models-t">Agent models</h2>
+      <button class="ibtn" data-do="closeModal" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <p class="hint">The model each coding agent runs on for its next shift.</p>
+    <div id="models"></div>
+  </div>
+</div>
+
+<div class="modal" id="ov" role="dialog" aria-modal="true" aria-labelledby="ovt" hidden>
+  <div class="modal-card wide">
+    <div class="modal-h"><h2 id="ovt"></h2>
+      <button class="ibtn" id="ovx" data-do="closeModal" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
     <div id="ovc"></div>
   </div>
 </div>
 
+<div id="toast" role="status" aria-live="polite"></div>
 <script src="/app.js"></script>
 </body>
 </html>

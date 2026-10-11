@@ -90,24 +90,44 @@ Put it on its own branch first so your `main` stays clean:
 
 ---
 
-## The Workspace tab
+## The dashboard
+
+http://localhost:8765 opens on a chat, like any AI assistant. The sidebar holds
+everything else: **New chat**, **Crew** (the whole team at a glance), the two
+**agents** and what each is doing, your **projects** (a green pulse means an
+agent is working there), your saved **chats**, and **Models & keys**.
+
+- **Crew**: what the agents are doing right now, the team buttons (Auto cycle,
+  Run team, Pixel office, Add project, Agent models, Stop all), your focus note,
+  totals, every waiting task and recent activity.
+- **A project** opens as a conversation with its agents: the recent work they
+  logged, who is working now, and a box at the bottom to **Ask** Claude or agy
+  about the project, or switch to **Add task** to put one on the backlog.
+  **What happened?** reads the logs and explains. The panel on the right (the
+  **Work** tab on a phone) has progress, tasks, the plan editor, the repository
+  with commit and push, meetings, logs and the code graph. The buttons at the
+  top run Claude, agy or both, hold a meeting, or stop.
+
+## The chat
 
 A private chat for yourself, on the free models, without spending Claude or
-agy quota.
+agy quota. Chats are saved in this browser only (images are not kept).
 
-- **Pick what you're working on** with the chips: Code, Reasoning, Images,
-  Cyber / CTF, Quick or Writing. AGX uses the model made for that work, and the
-  line underneath names the model and why. **Cyber / CTF** stays on a local
-  Ollama model first, so nothing about a target leaves the machine.
-- **Any · auto** instead lets you choose the size — **Small / Big / Vision** —
-  and AGX picks the best free model for it. Every reply names the model that
-  wrote it, as `model via provider`.
-- **Pick a model** opens the full list — every model each provider with a
-  working key offers — to pin one exact model instead of the task pick. A model
-  that is not answering is marked and skipped.
+- **Pick what you're working on** with the chips under an empty chat, or the
+  model button in the box: Code, Reasoning, Images, Cyber / CTF, Quick or
+  Writing. AGX uses the model made for that work; the menu names the model and
+  why. **Cyber / CTF** stays on a local Ollama model first, so nothing about a
+  target leaves the machine.
+- **Auto** instead lets you choose the size — **Small / Big / Vision** — in the
+  same menu, and AGX picks the best free model for it. Every reply names the
+  model that wrote it, as `model via provider`.
+- **Pick an exact model** (or Models & keys) lists every model each provider
+  with a working key offers, to pin one instead of the task pick. A model that
+  is not answering is marked and skipped.
 - **Attach image** (the + in the box, or paste one) and ask about it. Images
   always go to a vision model, the same as `python3 router.py see <image>`.
-- Type in the glowing box and press **Ctrl+Enter** or the arrow to send.
+- Press **Enter** to send and **Shift+Enter** for a new line. An HTML or SVG
+  code block in a reply gets **Preview** to run it in a sandbox.
 - **Models and keys**: open a provider, paste its key and press **Save key**. It
   is written to `config.env` (mode 600) and never shown in the browser again.
   **Test** makes one tiny call and lists the model it would use for each size.
