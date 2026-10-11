@@ -837,6 +837,9 @@ def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
             if started:
                 yield "done", ""
                 return
+            # Streamed nothing (a model that hung or sent only reasoning): rest
+            # it so the next pick lands on a different model, not this one again.
+            rest_model(prov, model, STUCK_REST)
             errors.append(f"{prov}/{model}: empty")
         except RateLimited as e:
             cool(prov, min(max(e.retry_after, 30), 3600))
