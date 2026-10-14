@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# agx - AGX in the terminal. The client is agx.py next to this file; it wants
+# rich and prompt_toolkit, which the system Python has, and works without them.
+here="$(dirname "$(readlink -f "$0")")"
+for py in /usr/bin/python3 python3; do
+  command -v "$py" >/dev/null 2>&1 && exec "$py" "$here/agx.py" "$@"
+done
+echo "agx: no python3 found" >&2; exit 1
