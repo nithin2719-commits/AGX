@@ -10,7 +10,8 @@ A tier is what the work needs:
   vision  understands images - screenshots, diagrams, UI reviews
 
 Nothing here spends money. Cloud providers are used on their free tiers only
-(add a key and that provider joins in) and Ollama runs on this machine.
+(add a key and that provider joins in), Ollama runs on this machine, and
+OpenCode Zen's free models are reached through the opencode CLI with no key.
 
 Commands
   providers.py status [--json]   what is configured and what each tier uses
@@ -20,7 +21,7 @@ Commands
   providers.py opencode-config   write state/opencode.json, print its path
   providers.py ollama-setup      create AGX model aliases with a usable context
 """
-import json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
+import base64, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(BASE, "state")
@@ -242,6 +243,25 @@ PROVIDERS = {
             "vision": [r"^mistral-medium-latest$", r"^pixtral-large-latest$"],
         },
     },
+    "opencode": {
+        "label": "OpenCode Zen (free)",
+        "url": "", "env": "", "prefix": "",
+        "signup": "https://opencode.ai",
+        "blurb": "no key: OpenCode's free models (Big Pickle, Nemotron 3 Ultra, MiMo, Step-5 …) "
+                 "run through the opencode CLI, about 5-10 s a reply",
+        # Zen's free tier only answers requests made by OpenCode itself, so
+        # these models are reached by running `opencode run` with its built-in
+        # read-only plan agent in an empty folder, never by calling Zen directly.
+        "cli": True,
+        "tiers": {
+            "big": [r"^nemotron-3-ultra-free$", r"^big-pickle$", r"^step-\d.*-free$",
+                    r"^longcat-.*-free$", r"^muse-spark.*-free$", r"^mimo-.*-free$"],
+            "small": [r"^nemotron-3\.5-lightning-free$", r"^space-bunny-free$",
+                      r"^mimo-.*-flash-free$", r"^cat-jam-free$"],
+            "vision": [r"^mimo-.*-free$", r"^step-\d.*-free$", r"^space-bunny-free$",
+                       r"^muse-spark.*-free$"],
+        },
+    },
     "ollama": {
         "label": "Ollama (local)",
         "url": OLLAMA + "/v1",
@@ -264,11 +284,11 @@ PROVIDERS = {
 # small work to the fastest, and images stay on this machine when Ollama can
 # see them.
 ORDER = {
-    "big": ["nvidia", "openrouter", "github", "gemini", "huggingface", "zai", "mistral",
-            "chatanywhere", "groq", "cerebras", "ovh", "ollama"],
-    "small": ["groq", "cerebras", "nvidia", "gemini", "github", "openrouter", "huggingface",
-              "mistral", "zai", "chatanywhere", "ovh", "ollama"],
-    "vision": ["ollama", "nvidia", "gemini", "github", "huggingface", "ovh", "zai",
+    "big": ["nvidia", "opencode", "openrouter", "github", "gemini", "huggingface", "zai",
+            "mistral", "chatanywhere", "groq", "cerebras", "ovh", "ollama"],
+    "small": ["groq", "cerebras", "nvidia", "gemini", "github", "opencode", "openrouter",
+              "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama"],
+    "vision": ["ollama", "nvidia", "gemini", "opencode", "github", "huggingface", "ovh", "zai",
                "openrouter", "groq", "mistral"],
 }
 
@@ -300,7 +320,8 @@ RECOMMEND = {
     },
     "cyber": {
         "label": "Cyber / CTF", "tier": "big",
-        "order": ["ollama", "nvidia", "openrouter", "github", "gemini", "zai", "groq", "cerebras", "mistral"],
+        "order": ["ollama", "nvidia", "opencode", "openrouter", "github", "gemini", "zai", "groq",
+                  "cerebras", "mistral"],
         "blurb": "Security analysis, reverse engineering and CTF, kept local first "
                  "so nothing about a target leaves this machine",
         "prefer": [r"agx-coder(?!-fast)", r"deepseek-r\d", r"qwen3-coder",
@@ -583,6 +604,8 @@ def ready(prov):
     cfg = PROVIDERS[prov]
     if cfg.get("local"):
         return ollama_up()
+    if cfg.get("cli"):            # driven through the opencode CLI
+        return bool(opencode_bin())
     if cfg.get("anon"):           # a free endpoint that takes no key
         return True
     return bool(key_for(prov))
@@ -593,6 +616,8 @@ def models(prov, refresh=False):
     cfg = PROVIDERS[prov]
     if cfg.get("local"):
         return list(ollama_models())
+    if cfg.get("cli"):
+        return [m.split("/", 1)[1] for m in opencode_models(refresh) if m.startswith("opencode/")]
     if "static" in cfg:
         return list(cfg["static"])
     cache = _load(f"models-{prov}.json", {})
@@ -726,6 +751,8 @@ def call(prov, model, messages, temperature=0.2, timeout=None):
     starts answering (timeout, 5xx) rests, so the next pick skips it."""
     if PROVIDERS[prov].get("local"):
         return _ollama_chat(model, messages, temperature, timeout or 900)
+    if PROVIDERS[prov].get("cli"):
+        return _text("".join(call_stream(prov, model, messages, temperature, timeout)))
     try:
         return _stream(PROVIDERS[prov]["url"] + "/chat/completions",
                        {"model": model, "messages": messages, "temperature": temperature},
@@ -791,6 +818,8 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
     try:
         if PROVIDERS[prov].get("local"):
             yield from _ollama_stream_iter(model, messages, temperature, timeout or 900)
+        elif PROVIDERS[prov].get("cli"):
+            yield from _opencode_stream_iter(model, messages, max(timeout or 0, 240))
         else:
             yield from _stream_iter(PROVIDERS[prov]["url"] + "/chat/completions",
                                     {"model": model, "messages": messages,
@@ -920,6 +949,135 @@ def opencode_models(refresh=False):
     if ids:
         _save("opencode-models.json", {"t": time.time(), "sig": sig, "ids": ids})
     return ids
+
+
+OC_BOX = os.path.join(STATE, "opencode-chat")   # the empty folder chat replies run in
+# Zen refuses a request whose agent has lost a tool, so bash stays listed but
+# may only run `pwd`; reads stop at the folder. Verified: `cat /etc/hostname`
+# and reading it directly are both blocked.
+OC_DENY = dict({k: "deny" for k in ("edit", "webfetch", "websearch", "task", "question",
+                                    "external_directory", "todowrite", "skill", "lsp")},
+               bash={"*": "deny", "pwd": "allow"})
+
+
+def opencode_chat_config():
+    """Config for chat replies through opencode, and its path.
+
+    Zen's free tier refuses custom agents, so the reply comes from OpenCode's
+    own plan agent with every tool that could reach past the empty chat folder
+    denied: it can only read what was attached."""
+    cfg = {"$schema": "https://opencode.ai/config.json", "autoupdate": False,
+           "share": "disabled", "permission": OC_DENY,
+           "agent": {"plan": {"permission": OC_DENY}}}
+    path = _state("opencode-chat.json")
+    new = json.dumps(cfg, indent=2)
+    try:
+        same = open(path, encoding="utf-8").read() == new
+    except OSError:
+        same = False
+    if not same:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(path + ".tmp", path)
+    return path
+
+
+def _oc_prompt(messages):
+    """Fold a chat into the one message `opencode run` takes, and pull the
+    images of the last turn out as (mime, bytes) for -f attachments."""
+    def split(content):
+        if not isinstance(content, list):
+            return str(content or ""), []
+        text = "".join(p.get("text", "") for p in content if p.get("type") == "text")
+        imgs = []
+        for p in content:
+            m = re.match(r"^data:(image/[\w.+-]+);base64,(.*)$",
+                         ((p.get("image_url") or {}).get("url") or "") if p.get("type") == "image_url" else "",
+                         re.S)
+            if m:
+                imgs.append((m.group(1), base64.b64decode(m.group(2))))
+        return text, imgs
+    system = [split(m["content"])[0] for m in messages if m["role"] == "system"]
+    turns = [m for m in messages if m["role"] in ("user", "assistant")]
+    last, images = split(turns[-1]["content"]) if turns else ("", [])
+    out = ["Answer the user's message below directly, in Markdown. Do not run tools or "
+           "look for files: this folder is empty and nothing in it is relevant"
+           + (", apart from the attached image." if images else ".")]
+    if system:
+        out.append("Instructions: " + " ".join(s for s in system if s))
+    if len(turns) > 1:
+        out.append("Conversation so far:\n" + "\n\n".join(
+            f"{'User' if m['role'] == 'user' else 'Assistant'}: {split(m['content'])[0]}"
+            for m in turns[:-1]))
+    out.append("User's message:\n" + (last or "Describe the attached image."))
+    return "\n\n".join(out)[-100000:], images
+
+
+def _opencode_stream_iter(model, messages, timeout):
+    """Yield a reply from one of OpenCode Zen's free models.
+
+    opencode prints one JSON event per line; a text part arrives whole, so the
+    reply comes in one or a few pieces rather than token by token."""
+    import tempfile, uuid
+    exe = opencode_bin()
+    if not exe:
+        raise ProviderError("opencode is not installed")
+    os.makedirs(OC_BOX, exist_ok=True)
+    prompt, images = _oc_prompt(messages)
+    files = []
+    for mime, raw in images:
+        f = os.path.join(OC_BOX, f"attached-{uuid.uuid4().hex[:8]}.{mime.split('/')[1].replace('jpeg', 'jpg')}")
+        with open(f, "wb") as fh:
+            fh.write(raw)
+        files.append(f)
+    cmd = [exe, "run", "--agent", "plan", "--format", "json", "-m", f"opencode/{model}",
+           "--title", "AGX chat"]
+    for f in files:
+        cmd += ["-f", f]
+    cmd += ["--", prompt]
+    err = tempfile.TemporaryFile()
+    proc = subprocess.Popen(cmd, cwd=OC_BOX, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=err, text=True,
+                            env=dict(os.environ, OPENCODE_CONFIG=opencode_chat_config()))
+    killer = threading.Timer(timeout, proc.kill)
+    killer.start()
+    sent = 0
+    try:
+        for line in proc.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if ev.get("type") == "text":
+                piece = (ev.get("part") or {}).get("text") or ""
+                if piece:
+                    yield ("\n\n" if sent else "") + piece
+                    sent += 1
+            elif ev.get("type") == "error":
+                e = ev.get("error") or {}
+                data = e.get("data") or {}
+                code = data.get("statusCode") or 0
+                msg = str(data.get("message") or e.get("name") or "opencode error")[:200]
+                if code == 429:
+                    raise RateLimited(f"rate limited: {msg}", 300)
+                raise ProviderError(f"HTTP {code}: {model}: {msg}" if code else msg)
+        proc.wait(timeout=10)
+        if not killer.is_alive() and not sent:
+            raise ProviderError(f"timed out: opencode gave no answer in {timeout}s")
+        if proc.returncode and not sent:
+            err.seek(0)
+            tail = err.read().decode(errors="replace").strip().splitlines()[-1:] or [""]
+            raise ProviderError(f"opencode exited {proc.returncode}: {tail[0][:160]}")
+    finally:
+        killer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        err.close()
+        for f in files:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
 
 
 def settings():
