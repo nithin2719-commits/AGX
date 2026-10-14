@@ -15,7 +15,7 @@ const STATE = {working: 'Working', idle: 'Idle', done: 'Done', nocommit: 'No com
 const WIDE = matchMedia('(min-width: 961px)');
 
 let DATA = [], MODELS = {}, SET = {}, BUSY = false, TICKING = false, LOADED = false;
-let VIEW = 'chat';           // chat | crew | proj
+let VIEW = 'chat';           // chat | images | crew | api | proj
 let SEL = null;              // project in the address (#/p/name)
 const CHAT = {};             // project -> [{who, text, err, pending}]
 const PROJ = new Map();      // project -> {el, q, planDirty, editing, mode, agent}
@@ -96,20 +96,24 @@ function runAct(a, p) {
 }
 
 // ---------------------------------------------------------------- routing
-// #/ chat · #/c/<id> a saved chat · #/crew · #/p/<project>
+// #/ chat · #/c/<id> a saved chat · #/images · #/crew · #/api · #/p/<project>
 function route() {
   const raw = location.hash.slice(1) || '/';
   if (raw.startsWith('/p/')) { VIEW = 'proj'; SEL = decodeURIComponent(raw.slice(3)); }
   else if (raw === '/crew') VIEW = 'crew';
+  else if (raw === '/images') VIEW = 'images';
+  else if (raw === '/api') VIEW = 'api';
   else {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'crew', 'proj'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  ['chat', 'images', 'crew', 'api', 'proj'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === VIEW));
   closeMenu();
   if (!WIDE.matches) setSide(false);
   if (VIEW === 'chat') { wsRefresh(); if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
+  if (VIEW === 'images') loadGallery(true);
+  if (VIEW === 'api') { renderApi(); wsRefresh(); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
 }
@@ -281,9 +285,9 @@ function renderFeed() {
     rows.push({k: 1, a: e.who, p: p.name, t: e.text, at: e.at});
   }));
   rows.sort((x, y) => x.k - y.k || (y.at || '').localeCompare(x.at || ''));
-  setHTML($('#feed'), rows.length ? rows.slice(0, 30).map(r => `<div class="frow">${av(r.a, r.k === 0)}<div>
+  setHTML($('#feed'), rows.length ? rows.slice(0, 12).map(r => `<div class="frow">${av(r.a, r.k === 0)}<div>
       <div class="fh${r.k ? '' : ' is-ok'}">${r.k === 0 ? `${whoName(r.a)} working in ${esc(r.p)}`
-        : `${esc(whoName(r.a))} in ${esc(r.p)}${r.at ? ' · ' + esc(r.at) : ''}`}</div>
+        : `${esc(whoName(r.a))} in ${esc(r.p)}${r.at ? ' · ' + esc(ago(r.at)) : ''}`}</div>
       <div class="ft">${esc(r.t)}</div></div></div>`).join('')
     : '<p class="lempty">Nothing has happened yet.</p>');
 }
@@ -590,7 +594,15 @@ async function addProject(path) {
 // ask about an image, manage API keys, and make images where a provider has
 // proved it can. Chats are kept in this browser only.
 const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null,
-  rows: new Map(), id: null};
+  rows: new Map(), id: null, mode: STORE.get('agx.mode', 'chat') === 'image' ? 'image' : 'chat'};
+// Image mode: which engine draws, the shape, and whether a fast model first
+// adds detail to the prompt. Kept per browser.
+const IMG = Object.assign({engine: 'auto', aspect: '1:1', enhance: false}, STORE.get('agx.img', {}));
+const ASPECT_NAME = {'1:1': 'Square', '16:9': 'Wide', '9:16': 'Tall', '4:3': '4:3', '3:4': '3:4', '3:2': '3:2', '2:3': '2:3'};
+const IDEAS = ['A neon ramen stall on a rainy night, cinematic', 'Minimal logo for a coffee brand called Ember',
+  'Isometric tiny hacker room, soft light, 3D render', 'Watercolour mountains at dawn',
+  'Product photo of matte black headphones on slate'];
+let GALLERY = null;          // the server's images, newest first, once loaded
 const TIER_NOTE = {small: 'fast and cheap', big: 'strongest reasoning', vision: 'understands images'};
 let CHATS = STORE.get('agx.chats', []);       // [{id, title, at, log}]
 // "nvidia/nvidia/nemotron-…" reads badly; show the model, then where it runs.
@@ -621,7 +633,10 @@ function renderWsState() {
     if (!row) { row = makeProvRow(r); WS.rows.set(r.id, row); box.appendChild(row.el); }
     updateProvRow(row, r);
   }
-  renderImageGen();
+  renderEngines();
+  renderImgMenu();
+  setImgCount(s.image_count);
+  if (VIEW === 'api') renderApi();
   syncSend();
 }
 // Each kind of work, plus Auto: as rows in the model menu and as starter
@@ -636,11 +651,25 @@ function renderTasks() {
     + tasks.map(t => item(t.id, t.label, t.provider ? via(t.provider, t.model) : 'no free model now')).join(''));
   const chip = (id, label) => `<button class="chip${active(id) ? ' on' : ''}" role="radio" aria-checked="${active(id)}"
     data-do="task" data-task="${esc(id)}">${esc(label)}</button>`;
-  setHTML($('#starters'), chip('', 'Auto') + tasks.map(t => chip(t.id, t.label)).join(''));
+  if (WS.mode === 'image') {
+    $('#starters').setAttribute('role', 'group');
+    setHTML($('#starters'), IDEAS.map(t => `<button class="chip idea" data-do="imgIdea">${esc(t)}</button>`).join(''));
+  } else {
+    $('#starters').setAttribute('role', 'radiogroup');
+    setHTML($('#starters'), chip('', 'Auto') + tasks.map(t => chip(t.id, t.label)).join(''));
+  }
 }
 function renderWhy() {
   const s = WS.state, line = $('#taskwhy');
   let mode = 'Auto', pill = 'Auto';
+  if (WS.mode === 'image') {
+    const e = engineById(IMG.engine);
+    pill = `${e ? e.label : 'Auto'} · ${ASPECT_NAME[IMG.aspect] || IMG.aspect}`;
+    setText($('#chatmode'), 'Image · ' + (e ? `${e.label}, ${e.note}` : 'best free engine, falls back on its own'));
+    setText($('#cmodel'), pill);
+    $('#cmode').title = pill;
+    return;
+  }
   if (!s) { setText(line, 'Checking which models are available…'); return; }
   $('#sizewrap').hidden = !!(WS.model || WS.task);
   if (WS.model) {
@@ -695,7 +724,6 @@ function makeProvRow(r) {
           placeholder="Paste ${esc(r.env)}${r.prefix ? ' (starts ' + esc(r.prefix) + ')' : ''}" aria-label="${esc(r.label)} API key">
         <button data-do="keySave">Save key</button>` : ''}
         <button data-do="keyTest">Test</button>
-        ${r.image === 'untested' || r.image === 'verified' ? '<button data-do="imgTest">Test images</button>' : ''}
       </div>
       <div class="tres" data-k="res"></div>
     </div>`;
@@ -706,6 +734,7 @@ function makeProvRow(r) {
 function updateProvRow(row, r) {
   const t = r.test;
   const pill = r.local ? (r.ready ? ['ok', 'Running'] : ['warn', 'Not running'])
+    : r.cli ? (r.ready ? (t && !t.ok ? ['bad', 'Test failed'] : ['ok', 'Free, no key']) : ['warn', 'Install opencode'])
     : r.cooling ? ['warn', `Resting ${r.cooling}s`]
     : r.anon ? (t ? (t.ok ? ['ok', 'Free, works'] : ['bad', 'Test failed']) : ['ok', 'Free, no key'])
     : !r.has_key ? ['', 'No key']
@@ -719,34 +748,62 @@ function updateProvRow(row, r) {
       html += '<div class="tt">' + ['small', 'big', 'vision'].map(x => `${x}: ${esc(t.tiers[x] || 'none')}`).join(', ') + '</div>';
     }
   }
-  if (r.image === 'verified') html += `<div>Images work: ${esc(r.image_note)}</div>`;
-  else if (r.image === 'never') html += `<div class="tt">${esc(r.image_note)}</div>`;
-  else if (r.image === 'untested' && r.image_note) html += `<div class="tt">The last image test failed: ${esc(r.image_note)}</div>`;
   row.q.res.className = 'tres' + (t && !t.ok ? ' bad' : '');
   setHTML(row.q.res, html);
 }
-function renderImageGen() {
-  const rows = WS.state.providers || [], box = $('#imggen');
-  const ok = rows.filter(r => r.image === 'verified');
-  if (!ok.length) {
-    box._ready = null;
-    const cands = rows.filter(r => r.image === 'untested').map(r => r.label).join(' or ');
-    setHTML(box, `<p class="hint">No provider has made an image on this machine yet. Save a
-      ${esc(cands)} key, open it under Providers, and press Test images. Ollama refuses image
-      models over its API, so it is not an option.</p>`);
-    return;
-  }
-  const sig = ok.map(r => r.id + r.image_note).join();
-  if (box._ready === sig) return;            // keep a half-typed prompt
-  box._ready = sig; box._html = null;
-  box.innerHTML = `<div class="imgrow">
-    <label for="imgprov">Made by</label>
-    <select id="imgprov">${ok.map(r =>
-      `<option value="${esc(r.id)}">${esc(r.label)}, ${esc((r.image_note || '').replace(/ returned an image$/, ''))}</option>`).join('')}</select>
-    <label for="imgprompt">Describe the image</label>
-    <textarea id="imgprompt" rows="2"></textarea>
-    <div class="row"><button class="primary" data-do="imgMake">${ic('image')}Make image</button></div></div>`;
+const engineById = id => ((WS.state && WS.state.images) || []).find(e => e.id === id);
+function setImgCount(n) {
+  if (typeof n !== 'number') return;
+  setText($('#imgcount'), n ? String(n) : '');
 }
+// Every image engine and whether it can draw right now.
+function renderEngines() {
+  const list = (WS.state && WS.state.images) || [];
+  setHTML($('#imgengines'), list.map(e => {
+    const pill = !e.ready ? ['', 'Needs a key'] : e.resting ? ['warn', `Resting ${Math.ceil(e.resting / 60)} min`] : ['ok', 'Ready'];
+    return `<div class="eng"><div><b>${esc(e.label)}</b><small>${esc(e.note)} · ${esc(e.provider)}</small></div>
+      <span class="pill ${pill[0]}">${pill[1]}</span></div>`;
+  }).join('') + '<p class="hint">Switch the composer to <b>Image</b> to draw. Auto uses the first ready engine and falls back on its own.</p>');
+}
+// The image options menu: engine, shape, enhance.
+function renderImgMenu() {
+  const list = (WS.state && WS.state.images) || [];
+  const first = list.find(e => e.ready && !e.resting);
+  const item = (id, label, sub, off) => `<button class="mm-item" role="radio" aria-checked="${IMG.engine === id}"
+    data-do="imgEngine" data-engine="${esc(id)}"${off ? ' disabled' : ''}><span>${esc(label)}</span><small>${esc(sub)}</small>${ic('check')}</button>`;
+  setHTML($('#imengines'), item('auto', 'Auto', first ? `best ready engine · ${first.label} now` : 'no engine ready')
+    + list.map(e => item(e.id, e.label, e.ready ? (e.resting ? `resting ${Math.ceil(e.resting / 60)} min · ${e.note}` : e.note)
+      : 'needs a key', !e.ready)).join(''));
+  const aspects = (WS.state && WS.state.aspects) || Object.keys(ASPECT_NAME);
+  setHTML($('#imaspects'), aspects.map(a => {
+    const [w, h] = a.split(':').map(Number), k = 18 / Math.max(w, h);
+    return `<button class="asp" role="radio" aria-checked="${IMG.aspect === a}" data-do="imgAspect" data-aspect="${a}">
+      <i style="width:${(w * k).toFixed(1)}px;height:${(h * k).toFixed(1)}px"></i><span>${esc(ASPECT_NAME[a] || a)}</span></button>`;
+  }).join(''));
+  $('#imenhance').checked = !!IMG.enhance;
+}
+function saveImg() { STORE.set('agx.img', IMG); renderImgMenu(); renderWhy(); }
+// Chat or Image: what the composer makes.
+function setMode(mode) {
+  WS.mode = mode === 'image' ? 'image' : 'chat';
+  STORE.set('agx.mode', WS.mode);
+  $$('#cmodeseg button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.mode === WS.mode)));
+  const img = WS.mode === 'image';
+  $('#composer').classList.toggle('imgmode', img);
+  $('#cmode').setAttribute('aria-controls', img ? 'imgmenu' : 'modemenu');
+  $('#wsq').placeholder = img ? (WS.image ? 'What should change in this picture?' : 'Describe an image…') : 'Message AGX…';
+  $('#cattach').dataset.tip = img ? 'Remix a picture' : 'Attach an image';
+  setText($('#greet p'), img ? 'Describe a picture and AGX draws it with the best free engine. Attach one to remix it.'
+    : 'Your own free models, picked for the job. Choose what you\'re working on below.');
+  setText($('#dockhint'), img ? 'Enter draws · pick the engine and shape from the menu'
+    : 'Enter sends · Shift+Enter for a new line · /img draws');
+  closeMenu();
+  renderTasks();
+  renderWhy();
+  if (WS.image) setAttachHint();
+  syncSend();
+}
+
 // A small, safe Markdown renderer: fenced code, inline code, bold, headings,
 // bullet and numbered lists, paragraphs. Everything is escaped first.
 function mdLite(src) {
@@ -770,7 +827,8 @@ function mdLite(src) {
     }
     const inline = s => esc(s)
       .replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
-      .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+      .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')          // bold, even around nested italic
+      .replace(/\*([^*\n<]+)\*/g, '<em>$1</em>');       // italic
     chunk.split(/\n{2,}/).forEach(para => {
       if (!para.trim()) return;
       const lines = para.split('\n');
@@ -787,15 +845,42 @@ function mdLite(src) {
   });
   return out || '<p></p>';
 }
+function ratio(a) { const [w, h] = String(a || '1:1').split(':'); return `${+w || 1}/${+h || 1}`; }
+function genHTML(m, i) {
+  const meta = m.meta || {};
+  const by = `<div class="by">${m.err ? 'Could not draw it' : 'AGX'}${m.pending ? `<small>drawing${m.engineLabel ? ' with ' + esc(m.engineLabel) : ''}</small>`
+    : meta.engine_label ? `<small>${esc(meta.engine_label)} · ${meta.width}×${meta.height} · ${meta.seconds} s</small>` : ''}</div>`;
+  let pic;
+  if (m.pending) {
+    pic = `<figure class="gimg pending" style="aspect-ratio:${ratio(m.aspect)}"><span class="gload">${ic('image')}
+      <span>${m.remix ? 'Reading the picture, then drawing' : 'Drawing'} · <span data-tick>${Math.round((Date.now() - (m.t0 || Date.now())) / 1000)}</span> s</span></span></figure>`;
+  } else if (m.image) {
+    pic = `<figure class="gimg" style="aspect-ratio:${meta.width ? meta.width + '/' + meta.height : ratio(m.aspect)}">
+      <img src="${esc(m.image)}" alt="${esc(m.prompt || 'Drawn image')}" data-do="openImg" data-i="${i}" loading="lazy"></figure>`;
+  } else pic = m.err ? `<div class="body">${esc(m.content)}</div>`
+    : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : '';
+  const acts = m.image && !m.pending ? `<div class="wacts">
+      <a class="btn art-btn" href="${esc(m.image)}" download>${ic('download')}Save</a>
+      <button data-do="imgVary" data-i="${i}">${ic('dice')}Vary</button>
+      <button data-do="imgRemix" data-i="${i}">${ic('wand')}Remix</button>
+      <button data-do="imgAsk" data-i="${i}">${ic('eye')}Ask about it</button>
+      <button data-do="imgCopy" data-i="${i}">${ic('copy')}Prompt</button></div>`
+    : m.err && !m.pending ? `<div class="wacts"><button data-do="imgRetry" data-i="${i}">${ic('cycle')}Try again</button></div>` : '';
+  const enh = meta.final_prompt && meta.final_prompt !== meta.prompt
+    ? `<p class="note">${meta.remix ? 'Redrawn as' : 'Enhanced to'}: ${esc(meta.final_prompt)}</p>` : '';
+  return `<div class="wmsg ai gen${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx" aria-hidden="true">${ic('ai')}</span><div>
+    ${by}${pic}${enh}${acts}</div></div>`;
+}
 function msgHTML(m, i) {
+  if (m.role === 'assistant' && m.kind === 'gen') return genHTML(m, i);
   if (m.role === 'user') {
-    return `<div class="wmsg you" data-i="${i}">${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
+    return `<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
       ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>`;
   }
   const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
   const body = m.streaming && !m.content ? '<span class="dots"><i></i><i></i><i></i></span>'
     : m.err ? esc(m.content) : m.content ? mdLite(m.content) + (m.streaming ? '<span class="caret"></span>' : '') : '';
-  return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx" aria-hidden="true">${ic('spark')}</span><div>
+  return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx" aria-hidden="true">${ic('ai')}</span><div>
     <div class="by">${m.err ? 'Error' : 'AGX'}${m.model ? `<small>${esc(viaRef(m.model))}${m.tier ? ' · ' + esc(m.tier) : ''}</small>` : ''}</div>
     ${body ? `<div class="body">${body}</div>` : ''}
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
@@ -830,8 +915,10 @@ function renderTok() {
 }
 // Saved chats live in this browser only; images are dropped to stay small.
 function saveChat() {
+  const kept = u => typeof u === 'string' && u.startsWith('/media/');
   const log = WS.log.filter(m => !m.streaming && !m.pending).map(m => ({role: m.role, content: m.content, model: m.model,
-    tier: m.tier, kind: m.kind, err: m.err, imgGone: !!(m.image || m.imgGone)}));
+    tier: m.tier, kind: m.kind, err: m.err, prompt: m.prompt, aspect: m.aspect, meta: m.meta,
+    image: kept(m.image) ? m.image : undefined, imgGone: !!((m.image && !kept(m.image)) || m.imgGone)}));
   if (!log.length) return;
   if (!WS.id) {
     WS.id = Date.now().toString(36);
@@ -877,6 +964,8 @@ async function wsSend() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
   const ta = $('#wsq'), text = ta.value.trim(), image = WS.image && WS.image.url;
   if (!text && !image) { ta.focus(); return; }
+  const cmd = text.match(/^\/(img|image|imagine|draw)\b\s*([\s\S]*)$/i);
+  if (WS.mode === 'image' || cmd) { imgSend(cmd ? cmd[2].trim() : text); return; }
   closeMenu();
   const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && m.content)
     .slice(-14).map(m => ({role: m.role, content: m.content}));
@@ -890,35 +979,266 @@ async function wsSend() {
   renderWsLog();
   WS.busy = true;
   syncSend();
-  try {
-    const r = await fetch('/stream', {method: 'POST', headers: HDR,
-      body: JSON.stringify({tier: WS.tier, task: WS.task, model: WS.model, image,
-                            messages: history.concat([{role: 'user', content: text}])})});
-    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
-    const reader = r.body.getReader(), dec = new TextDecoder();
-    let buf = '', got = false;
-    for (;;) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
-        if (!line) continue;
-        let j; try { j = JSON.parse(line); } catch (e) { continue; }
-        if (j.model) { pending.model = j.model; renderWsMsg(at); }
-        else if (j.delta) { pending.content += j.delta; got = true; renderWsMsg(at); }
-        else if (j.error) { pending.content = pending.content || j.error; pending.err = !got; }
+  const msgs = history.concat([{role: 'user', content: text}]);
+  // Stream one attempt; return true if any text arrived. A model that answers
+  // nothing or a dropped connection is not a dead end — we fall back to Auto.
+  const once = async body => {
+    pending.content = ''; pending.model = null; pending.err = false;
+    let got = false;
+    try {
+      const r = await fetch('/stream', {method: 'POST', headers: HDR, body: JSON.stringify(body)});
+      if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, {stream: true});
+        let nl;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+          if (!line) continue;
+          let j; try { j = JSON.parse(line); } catch (e) { continue; }
+          if (j.model) { pending.model = j.model; renderWsMsg(at); }
+          else if (j.delta) { pending.content += j.delta; got = true; renderWsMsg(at); }
+        }
       }
-    }
-    if (!pending.content) { pending.content = 'No reply.'; pending.err = true; }
-  } catch (e) { pending.content = pending.content || ('Request failed: ' + e); pending.err = true; }
+    } catch (e) { /* network drop — handled by the retry below */ }
+    return got;
+  };
+  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs});
+  if (!got) {                            // empty, errored or dropped: retry once on Auto
+    renderWsMsg(at);
+    got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs});
+  }
+  if (!got) {
+    pending.content = 'No model could answer just now. Give it another go, or switch models under Models & keys.';
+    pending.err = true;
+  }
   pending.streaming = false;
   WS.busy = false;
   syncSend();
   renderWsMsg(at);
   saveChat();
 }
+// Draw (or remix) a picture into the chat. The server saves it, so the chat
+// keeps its address and the gallery shows it too.
+async function imgSend(prompt, over) {
+  if (WS.busy) { toast('Wait for the last one to finish.', true); return; }
+  const o = Object.assign({engine: IMG.engine, aspect: IMG.aspect, enhance: IMG.enhance, seed: null,
+    remix: WS.image ? WS.image.url : null}, over || {});
+  if (!prompt && !o.remix) { $('#wsq').focus(); toast('Describe the picture first.', true); return; }
+  closeMenu();
+  const e = engineById(o.engine);
+  WS.log.push({role: 'user', kind: 'gen', content: prompt || 'Redraw it', image: o.remix || undefined});
+  const pending = {role: 'assistant', kind: 'gen', pending: true, aspect: o.remix ? '1:1' : o.aspect, prompt,
+    remix: !!o.remix, t0: Date.now(), engineLabel: e ? e.label : ''};
+  WS.log.push(pending);
+  const at = WS.log.length - 1;
+  if (!over || !('remix' in over)) { $('#wsq').value = ''; grow($('#wsq')); unattach(); }
+  WS.stick = true;
+  if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/');
+  renderWsLog();
+  WS.busy = true; syncSend();
+  const timer = setInterval(() => {
+    const t = $(`#wslog > [data-i="${at}"] [data-tick]`);
+    if (t) t.textContent = Math.round((Date.now() - pending.t0) / 1000);
+  }, 500);
+  try {
+    const j = await post({action: 'ws_image', prompt, engine: o.engine, aspect: o.aspect, enhance: o.enhance,
+      seed: o.seed, remix: o.remix});
+    if (j.ok) Object.assign(pending, {image: j.image.url, meta: j.image, model: j.image.model, aspect: j.image.aspect});
+    else Object.assign(pending, {content: j.msg || 'No engine could draw it.', err: true});
+  } catch (err) { Object.assign(pending, {content: 'Request failed: ' + err, err: true}); }
+  clearInterval(timer);
+  pending.pending = false;
+  pending.retry = {prompt, o};
+  WS.busy = false; syncSend();
+  renderWsMsg(at);
+  saveChat();
+  if (pending.image) { GALLERY = null; setImgCount((+$('#imgcount').textContent || 0) + 1); }
+}
+function setAttachHint() {
+  if (!WS.image) return;
+  setText($('#attach .hint'), WS.mode === 'image'
+    ? `${WS.image.name} — will be remixed. Describe what should change.`
+    : `${WS.image.name} — questions about it go to a vision model.`);
+}
+// Attach a picture that is already on the server (a drawn one).
+function attachURL(url, name) {
+  WS.image = {url, name};
+  const a = $('#attach');
+  $('img', a).src = url;
+  a.hidden = false;
+  setAttachHint();
+  syncSend();
+}
+
+// ---------------------------------------------------------------- gallery
+async function loadGallery(force) {
+  if (GALLERY && !force) { renderGallery(); return; }
+  if (!GALLERY) setHTML($('#gallery'), '<p class="lempty">Loading…</p>');
+  try {
+    const j = await post({action: 'ws_gallery'});
+    GALLERY = j.images || [];
+  } catch (e) { GALLERY = GALLERY || []; toast('Images: ' + e, true); }
+  setImgCount(GALLERY.length);
+  renderGallery();
+}
+function renderGallery() {
+  const n = GALLERY.length;
+  setText($('#galsub'), n ? `${plural(n, 'image')} · drawn here, in the terminal and through the API` : 'Everything AGX has drawn');
+  if (!n) {
+    setHTML($('#gallery'), `<div class="gempty">${ic('image')}<h2>Nothing drawn yet</h2>
+      <p>Switch the composer to Image, or run <code>agx img "a lighthouse at dawn"</code> in a terminal.</p>
+      <button class="btn primary" data-do="newImage">${ic('image')}Make the first one</button></div>`);
+    return;
+  }
+  setHTML($('#gallery'), `<div class="gcols">${GALLERY.map((m, k) => `<button class="gtile" data-do="galOpen" data-k="${k}"
+      aria-label="${esc(short(m.prompt, 90))}" style="aspect-ratio:${m.width || 1}/${m.height || 1}">
+      <img src="${esc(m.url)}" alt="" loading="lazy">
+      <span class="gcap"><span>${esc(short(m.prompt, 110))}</span><small>${esc(m.engine_label || m.engine)} · ${esc(ago(m.at))}</small></span>
+    </button>`).join('')}</div>`);
+}
+// The lightbox shows one picture from the gallery or the chat.
+let LB = null;
+function openLightbox(m, from) {
+  LB = {m, from};
+  $('#lbimg').src = m.url;
+  $('#lbimg').alt = m.prompt || 'Image';
+  setText($('#m-img-t'), m.remix ? 'Remix' : 'Image');
+  setText($('#lbprompt'), m.prompt || '');
+  const rows = [['Engine', m.engine_label || m.engine], ['Model', m.model], ['Size', m.width ? `${m.width} × ${m.height}` : ''],
+    ['Seed', m.seed], ['Took', m.seconds != null ? m.seconds + ' s' : ''], ['Made', [m.at, m.source ? 'from the ' + (m.source === 'cli' ? 'terminal' : m.source) : ''].filter(Boolean).join(' · ')],
+    ['Change', m.remix], ['Drawn from', m.final_prompt && m.final_prompt !== m.prompt ? m.final_prompt : '']];
+  setHTML($('#lbmeta'), rows.filter(r => r[1]).map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join(''));
+  setHTML($('#lbacts'), `<a class="btn primary" href="${esc(m.url)}" download>${ic('download')}Download</a>
+    <a class="btn" href="${esc(m.url)}" target="_blank" rel="noopener">${ic('ext')}Full size</a>
+    <button data-do="lbVary">${ic('dice')}Vary</button>
+    <button data-do="lbRemix">${ic('wand')}Remix</button>
+    <button data-do="lbAsk">${ic('eye')}Ask about it</button>
+    <button data-do="lbPrompt">${ic('pen')}Use prompt</button>
+    ${m.id ? `<button class="danger" data-do="lbDelete">${ic('trash')}Delete</button>` : ''}`);
+  openModal('m-img');
+}
+
+// ---------------------------------------------------------------- API & terminal
+const API_TAB = {cur: STORE.get('agx.apitab', 'curl')};
+function codeBlock(code, lang) {
+  let b64 = ''; try { b64 = btoa(unescape(encodeURIComponent(code))); } catch (e) { b64 = ''; }
+  return `<div class="artifact" data-code="${b64}"><div class="art-bar"><span class="art-lang">${esc(lang)}</span>
+    <button class="art-btn" data-do="artCopy">${ic('copy')}Copy</button></div>
+    <div class="art-view"><pre><code>${esc(code)}</code></pre></div></div>`;
+}
+function renderApi() {
+  const box = $('#apidoc'), base = location.origin + '/v1', s = WS.state;
+  const tok = TOKEN, masked = tok.slice(0, 4) + '•'.repeat(18) + tok.slice(-4);
+  const hdr = '-H "Authorization: Bearer $(cat ~/agent-team/state/token)"';
+  const ex = {
+    curl: ['bash', `# chat, streamed, best free model with fallback
+curl ${base}/chat/completions ${hdr} \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"agx/auto","stream":true,"messages":[{"role":"user","content":"Explain DNS in 3 lines"}]}'
+
+# an image, saved and returned as a link
+curl ${base}/images/generations ${hdr} \\
+  -H "Content-Type: application/json" \\
+  -d '{"prompt":"a red fox in snow, golden hour","aspect":"16:9","response_format":"url"}'`],
+    python: ['python', `from openai import OpenAI   # pip install openai
+
+agx = OpenAI(base_url="${base}",
+             api_key=open("/home/nithin/agent-team/state/token").read().strip())
+
+# any model from /v1/models; agx/* names pick and fall back on their own
+for chunk in agx.chat.completions.create(model="agx/code", stream=True,
+        messages=[{"role": "user", "content": "Write a Python port scanner"}]):
+    print(chunk.choices[0].delta.content or "", end="")
+
+img = agx.images.generate(model="flux-fast", prompt="isometric tiny server room",
+                          size="1344x768", response_format="url")
+print(img.data[0].url)`],
+    js: ['javascript', `const r = await fetch("${base}/chat/completions", {
+  method: "POST",
+  headers: {"Authorization": "Bearer " + AGX_TOKEN, "Content-Type": "application/json"},
+  body: JSON.stringify({model: "agx/auto", messages: [{role: "user", content: "hi"}]}),
+});
+console.log((await r.json()).choices[0].message.content);`],
+    agx: ['bash', `agx                                 # chat in the terminal (/img draws, /see reads a picture)
+agx "why is my build slow?"          # one answer
+git diff | agx -m code "review this"
+agx img "neon ramen stall" -a 16:9   # draws inline in kitty
+agx see screenshot.png "what is wrong here?"
+agx remix photo.jpg "make it night"
+agx models · agx status · agx gallery · agx crew
+agx task SignFlow "fix the login bug" · agx run SignFlow both
+# from another machine on your tailnet
+AGX_URL=https://<this-machine>.ts.net AGX_TOKEN=<token> agx`],
+    opencode: ['json', `// ~/.config/opencode/opencode.json — AGX as a provider inside opencode
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "agx": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "AGX",
+      "options": {
+        "baseURL": "${base}",
+        "apiKey": "{file:~/agent-team/state/token}"
+      },
+      "models": {
+        "agx/auto": {"name": "AGX auto"},
+        "agx/code": {"name": "AGX code"},
+        "agx/reason": {"name": "AGX reasoning"}
+      }
+    }
+  }
+}`],
+  };
+  if (!ex[API_TAB.cur]) API_TAB.cur = 'curl';
+  const tabs = [['curl', 'curl'], ['python', 'Python'], ['js', 'JavaScript'], ['agx', 'Terminal'], ['opencode', 'opencode']];
+  const routes = [['GET', '/v1/models', 'Every model and image engine you can name'],
+    ['POST', '/v1/chat/completions', 'Chat, streamed or not. image_url parts go to a vision model'],
+    ['POST', '/v1/images/generations', 'Draw: prompt, model, size or aspect, n, seed, response_format'],
+    ['POST', '/v1/images/edits', 'Remix a picture (JSON: image as a data: URL or /media/ path, prompt)'],
+    ['GET', '/v1/images', 'The gallery, newest first'],
+    ['GET', '/v1/health', 'Which providers and engines are ready'],
+    ['POST', '/action', 'The dashboard itself: run agents, add tasks, meetings (X-AGX-Token)']];
+  const t = (s && s.tasks) || [], tiers = (s && s.tiers) || {};
+  const now = (p, m) => (p ? `<span class="code">${esc(via(p, m))}</span>` : '<span class="none">nothing free now</span>');
+  const aliases = [['agx/auto', 'Best free model, falls back on its own', now((tiers.big || {}).provider, (tiers.big || {}).model)]]
+    .concat(t.filter(x => x.id !== 'vision').map(x => [`agx/${x.id}`, x.label, now(x.provider, x.model)]))
+    .concat(['small', 'vision'].map(k => [`agx/${k}`, k === 'small' ? 'Fastest' : 'Reads pictures', now((tiers[k] || {}).provider, (tiers[k] || {}).model)]));
+  const engines = ((s && s.images) || []).map(e => [e.id, `${e.label} · ${e.note}`, e.ready ? (e.resting ? '<span class="none">resting</span>' : '<span class="is-ok">ready</span>') : '<span class="none">needs a key</span>']);
+  const html = `
+    <div class="api-hero"><h1>One endpoint for every model</h1>
+      <p>AGX speaks the OpenAI API. Point any app, script or SDK at it and it routes to the best free model here,
+      falling back when one is busy. Images and vision work through the same key.</p></div>
+    <section class="api-card conn">
+      <div class="kvrow"><span>Base URL</span><code id="apibase">${esc(base)}</code>
+        <button class="art-btn" data-do="copyText" data-copy="${esc(base)}">${ic('copy')}Copy</button></div>
+      <div class="kvrow"><span>API key</span><code id="apitok" data-shown="0">${esc(masked)}</code>
+        <button class="art-btn" data-do="showToken">${ic('eye')}Show</button>
+        <button class="art-btn" data-do="copyText" data-copy="${esc(tok)}">${ic('copy')}Copy</button></div>
+      <p class="hint">The same token the dashboard uses (<code>~/agent-team/state/token</code>). Anyone with it can use your
+        models and keys, so keep it private. Remote use goes over your tailnet (<code>bash tailnet.sh on</code>).</p>
+    </section>
+    <section class="api-card">
+      <div class="seg tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${API_TAB.cur === k}" aria-checked="${API_TAB.cur === k}" data-do="apiTab" data-tab="${k}">${l}</button>`).join('')}</div>
+      ${codeBlock(ex[API_TAB.cur][1], ex[API_TAB.cur][0])}
+    </section>
+    <div class="api-grid">
+      <section class="api-card"><h2>Endpoints</h2>
+        <div class="routes">${routes.map(([m, path, d]) => `<div class="route"><span class="verb v-${m.toLowerCase()}">${m}</span>
+          <code>${esc(path)}</code><p>${esc(d)}</p></div>`).join('')}</div></section>
+      <section class="api-card"><h2>Model names</h2>
+        <div class="aliases">${aliases.map(([id, d, n]) => `<div class="alias"><code>${esc(id)}</code><span>${esc(d)}</span>${n}</div>`).join('')}
+          <div class="alias"><code>provider/model</code><span>Any exact model, e.g. opencode/big-pickle</span><span class="code">${plural(((s && s.models) || []).length, 'model')}</span></div></div>
+        <h2 class="sub">Image engines</h2>
+        <div class="aliases">${engines.map(([id, d, n]) => `<div class="alias"><code>${esc(id)}</code><span>${esc(d)}</span>${n}</div>`).join('')}</div>
+      </section>
+    </div>`;
+  setHTML(box, html);
+}
+
 function readURL(file) {
   return new Promise((res, rej) => {
     const r = new FileReader();
@@ -949,11 +1269,16 @@ async function attachFile(file) {
   } catch (e) { toast('Could not read the image: ' + e, true); return; }
   const a = $('#attach');
   $('img', a).src = WS.image.url;
-  setText($('span', a), `${WS.image.name} — questions about it go to a vision model.`);
   a.hidden = false;
+  setAttachHint();
+  if (WS.mode === 'image') $('#wsq').placeholder = 'What should change in this picture?';
   syncSend();
 }
-function unattach() { WS.image = null; $('#attach').hidden = true; $('#attach img').removeAttribute('src'); syncSend(); }
+function unattach() {
+  WS.image = null; $('#attach').hidden = true; $('#attach img').removeAttribute('src');
+  if (WS.mode === 'image') $('#wsq').placeholder = 'Describe an image…';
+  syncSend();
+}
 function syncSend() { $('#composer .c-send').disabled = WS.busy || !($('#wsq').value.trim() || WS.image); }
 async function wsCall(btn, body, after) {
   const label = btn.innerHTML;
@@ -967,9 +1292,9 @@ async function wsCall(btn, body, after) {
   await wsRefresh();
 }
 function closeMenu() {
-  const m = $('#modemenu');
-  if (m.hidden) return;
-  m.hidden = true;
+  const open = $$('#modemenu,#imgmenu').filter(m => !m.hidden);
+  if (!open.length) return;
+  open.forEach(m => { m.hidden = true; });
   $('#cmode').setAttribute('aria-expanded', 'false');
 }
 function toggleKeys() {
@@ -1032,7 +1357,8 @@ const DO = {
     if (j && j.ok) c.planDirty = false;
   },
   toggleMode() {
-    const m = $('#modemenu'), open = m.hidden;
+    const m = $(WS.mode === 'image' ? '#imgmenu' : '#modemenu'), open = m.hidden;
+    if (open) closeMenu();
     if (open) {                          // open towards whichever side has room
       const r = $('.cwrap').getBoundingClientRect();
       const above = r.top - 28, below = innerHeight - r.bottom - 28, down = below > above;
@@ -1098,34 +1424,65 @@ const DO = {
     wsCall(btn, {action: 'ws_key_save', provider: row.dataset.prov, key}, j => { if (j.ok) input.value = ''; });
   },
   keyTest(btn) { wsCall(btn, {action: 'ws_key_test', provider: btn.closest('.prov').dataset.prov}); },
-  imgTest(btn) {
-    const prov = btn.closest('.prov').dataset.prov;
-    wsCall(btn, {action: 'ws_image_test', provider: prov}, j => {
-      if (j.ok && j.image) {
-        WS.log.push({role: 'assistant', content: 'Image test', image: j.image, model: prov + '/' + j.model, kind: 'gen'});
-        renderWsLog(); saveChat();
-      }
-    });
+  setMode(btn) { setMode(btn.dataset.mode); $('#wsq').focus(); },
+  imgEngine(btn) { IMG.engine = btn.dataset.engine; saveImg(); },
+  imgAspect(btn) { IMG.aspect = btn.dataset.aspect; saveImg(); },
+  imgIdea(btn) { const t = $('#wsq'); t.value = btn.textContent; grow(t); syncSend(); t.focus(); },
+  newImage() { go(WS.id ? '#/c/' + WS.id : '#/'); setMode('image'); $('#wsq').focus(); },
+  imgVary(btn) {
+    const m = WS.log[+btn.dataset.i], meta = m.meta || {};
+    imgSend(meta.prompt || m.prompt, {engine: meta.engine || IMG.engine, aspect: meta.aspect || IMG.aspect, remix: null, enhance: false});
   },
-  async imgMake(btn) {
-    const ta = $('#imgprompt'), prompt = ta.value.trim(), provider = $('#imgprov').value;
-    if (!prompt) { ta.focus(); return; }
-    const pending = {role: 'assistant', content: '', streaming: true, kind: 'gen'};
-    WS.log.push({role: 'user', content: 'Make an image: ' + prompt, kind: 'gen'}, pending);
-    if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/');
-    renderWsLog();
-    btn.disabled = true;
-    try {
-      const j = await post({action: 'ws_image', provider, prompt});
-      Object.assign(pending, j.ok ? {content: '', image: j.image, model: j.model} : {content: j.msg, err: true});
-    } catch (e) { Object.assign(pending, {content: 'Request failed: ' + e, err: true}); }
-    pending.streaming = false; btn.disabled = false;
-    renderWsLog(); saveChat();
+  imgRetry(btn) {
+    const m = WS.log[+btn.dataset.i];
+    if (m.retry) imgSend(m.retry.prompt, Object.assign({}, m.retry.o, {seed: null}));
+  },
+  imgRemix(btn) { const m = WS.log[+btn.dataset.i]; setMode('image'); attachURL(m.image, 'This picture'); $('#wsq').focus(); },
+  imgAsk(btn) { const m = WS.log[+btn.dataset.i]; setMode('chat'); attachURL(m.image, 'This picture'); $('#wsq').focus(); },
+  async imgCopy(btn) {
+    const m = WS.log[+btn.dataset.i];
+    try { await navigator.clipboard.writeText((m.meta && m.meta.prompt) || m.prompt || ''); toast('Prompt copied'); }
+    catch (e) { toast('Copy failed', true); }
+  },
+  openImg(btn) {
+    const m = WS.log[+btn.dataset.i];
+    openLightbox(Object.assign({url: m.image, prompt: m.prompt}, m.meta || {}), 'chat');
+  },
+  galOpen(btn) { openLightbox(GALLERY[+btn.dataset.k], 'gallery'); },
+  lbVary() {
+    const m = LB.m; closeModal();
+    imgSend(m.prompt, {engine: m.engine || IMG.engine, aspect: m.aspect || IMG.aspect, remix: null, enhance: false});
+  },
+  lbRemix() { const m = LB.m; closeModal(); go(WS.id ? '#/c/' + WS.id : '#/'); setMode('image'); attachURL(m.url, 'This picture'); $('#wsq').focus(); },
+  lbAsk() { const m = LB.m; closeModal(); go(WS.id ? '#/c/' + WS.id : '#/'); setMode('chat'); attachURL(m.url, 'This picture'); $('#wsq').focus(); },
+  lbPrompt() {
+    const m = LB.m; closeModal(); go(WS.id ? '#/c/' + WS.id : '#/'); setMode('image');
+    if (m.aspect) { IMG.aspect = m.aspect; saveImg(); }
+    const t = $('#wsq'); t.value = m.prompt || ''; grow(t); syncSend(); t.focus();
+  },
+  async lbDelete() {
+    const m = LB.m;
+    if (!confirm('Delete this image for good?')) return;
+    const j = await post({action: 'ws_image_delete', id: m.id});
+    toast(j.ok ? 'Deleted' : (j.msg || 'Could not delete it'), !j.ok);
+    closeModal();
+    if (j.ok) loadGallery(true);
+  },
+  apiTab(btn) { API_TAB.cur = btn.dataset.tab; STORE.set('agx.apitab', API_TAB.cur); renderApi(); },
+  showToken(btn) {
+    const c = $('#apitok'), on = c.dataset.shown !== '1';
+    c.dataset.shown = on ? '1' : '0';
+    c.textContent = on ? TOKEN : TOKEN.slice(0, 4) + '•'.repeat(18) + TOKEN.slice(-4);
+    btn.innerHTML = ic('eye') + (on ? 'Hide' : 'Show');
+  },
+  async copyText(btn) {
+    try { await navigator.clipboard.writeText(btn.dataset.copy || ''); toast('Copied'); }
+    catch (e) { toast('Copy failed — select and copy manually', true); }
   },
 };
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-act],[data-do],[data-file]');
-  if (!$('#modemenu').hidden && !e.target.closest('#modemenu,#cmode')) closeMenu();
+  if (!e.target.closest('#modemenu,#imgmenu,#cmode')) closeMenu();
   if (!t || t.disabled) return;
   const holder = t.closest('[data-p]');
   const p = holder ? holder.dataset.p : null;
@@ -1136,7 +1493,7 @@ document.addEventListener('click', e => {
 $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModal(); }));
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    if (!$('#modemenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
+    if (!$('#modemenu').hidden || !$('#imgmenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
     if ($$('.modal').some(m => !m.hidden)) { closeModal(); return; }
     if (!$('#keyspanel').hidden) { toggleKeys(); return; }
     if (!WIDE.matches && sideIsOpen()) setSide(false);
@@ -1167,6 +1524,7 @@ $('#wsmodel').addEventListener('change', e => {
   renderWhy();
 });
 $('#wsq').addEventListener('input', e => { grow(e.target); syncSend(); renderTok(); });
+$('#imenhance').addEventListener('change', e => { IMG.enhance = e.target.checked; saveImg(); });
 // Stop auto-scrolling once the reader scrolls up, resume when back at the bottom.
 $('#chatscroll').addEventListener('scroll', e => {
   const el = e.target;
@@ -1209,6 +1567,7 @@ async function tick() {
   if (STORE.get('agx.sideClosed', false)) document.body.classList.add('side-closed');
   if (location.hash === '#/workspace') history.replaceState(null, '', '#/');   // the old Workspace address
   renderSideChats();
+  setMode(WS.mode);
   route();
   tick();
   setInterval(tick, 4000);
