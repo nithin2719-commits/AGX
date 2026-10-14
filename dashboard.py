@@ -375,6 +375,8 @@ def allowed(path):
 
 
 WEB = os.path.join(BASE, "web")
+MEDIA = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+API_POST = ("/v1/chat/completions", "/v1/images/generations", "/v1/images/edits")
 STATIC = {"/app.css": "text/css; charset=utf-8",
           "/app.js": "application/javascript; charset=utf-8"}
 
@@ -735,6 +737,15 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _token_ok(self):
+        """The request carries the AGX token: X-AGX-Token, or a Bearer token
+        as OpenAI clients send it."""
+        given = self.headers.get("X-AGX-Token", "")
+        auth = self.headers.get("Authorization", "")
+        if not given and auth.lower().startswith("bearer "):
+            given = auth[7:].strip()
+        return bool(given) and hmac.compare_digest(given.encode(), TOKEN.encode())
+
     def _signed_in(self):
         try:
             c = SimpleCookie(self.headers.get("Cookie", ""))
@@ -767,7 +778,9 @@ class H(http.server.BaseHTTPRequestHandler):
             self._deny(403, "host not allowed")
             return False
         path = urlparse(self.path).path
-        if self._signed_in() or path in PUBLIC:
+        # A script or the agx client on another machine carries the token
+        # instead of the browser's sign-in cookie; both come from the token.
+        if self._signed_in() or path in PUBLIC or self._token_ok():
             return True
         if method == "GET":
             self._redirect("/login")
@@ -876,6 +889,21 @@ class H(http.server.BaseHTTPRequestHandler):
             self.end_headers()
         elif u.path in STATIC:
             self._send(read(os.path.join(WEB, u.path[1:])).encode(), STATIC[u.path])
+        elif u.path.startswith("/media/"):
+            import images
+            f = images.path_for(u.path[len("/media/"):])
+            if not f:
+                self._send(b"not found", "text/plain", 404)
+                return
+            body = open(f, "rb").read()
+            self.send_response(200)
+            self.send_header("Content-Type", MEDIA.get(f.rsplit(".", 1)[-1], "application/octet-stream"))
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+            self.end_headers()
+            self.wfile.write(body)
+        elif u.path.startswith("/v1/"):
+            self._api_get(u.path)
         elif u.path == "/file":
             p = (parse_qs(u.query).get("p") or [""])[0]
             if allowed(p):
@@ -892,15 +920,18 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/login":
             self._login()
             return
-        if path not in ("/action", "/stream"):
+        if path not in ("/action", "/stream") and path not in API_POST:
             self._send(b"not found", "text/plain", 404)
             return
         # A custom header cannot be sent cross-site without a CORS preflight,
         # which this server never answers, so a page on another site cannot
         # forge this request even before the token is compared.
-        if not hmac.compare_digest(self.headers.get("X-AGX-Token", "").encode(),
-                                   TOKEN.encode()):
-            self._deny(403, "missing or wrong X-AGX-Token")
+        if not self._token_ok():
+            if path in API_POST:
+                self._json({"error": {"message": "send the AGX token as 'Authorization: Bearer <token>'",
+                                      "type": "invalid_api_key"}}, 401)
+            else:
+                self._deny(403, "missing or wrong X-AGX-Token")
             return
         if not self._origin_ok():
             self._deny(403, "origin not allowed")
@@ -924,6 +955,9 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         if path == "/stream":
             self._stream_chat(body)
+            return
+        if path in API_POST:
+            self._api_post(path, body)
             return
         try:
             res = do_action(body)
@@ -953,8 +987,82 @@ class H(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
 
+    def _json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _base(self):
+        """The address this client used, for absolute image URLs."""
+        proto = self.headers.get("X-Forwarded-Proto", "http").split(",")[0].strip() or "http"
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host")
+                or f"127.0.0.1:{PORT}").split(",")[0].strip()
+        return f"{proto}://{host}"
+
+    def _api_get(self, path):
+        """GET /v1/*: the OpenAI-compatible API (see api.py). Needs the token."""
+        import api, images
+        if not self._token_ok():
+            self._json({"error": {"message": "send the AGX token as 'Authorization: Bearer <token>'",
+                                  "type": "invalid_api_key"}}, 401)
+            return
+        try:
+            if path == "/v1/models":
+                self._json(api.models())
+            elif path == "/v1/health":
+                self._json(api.health())
+            elif path == "/v1/images":
+                self._json({"object": "list", "data": images.gallery(200)})
+            else:
+                self._json({"error": {"message": f"no route {path}", "type": "not_found"}}, 404)
+        except Exception as e:
+            self._json({"error": {"message": f"AGX failed: {e}", "type": "server_error"}}, 500)
+
+    def _api_post(self, path, body):
+        import api
+        try:
+            if path == "/v1/chat/completions" and body.get("stream"):
+                gen = api.stream(body)
+                first = next(gen)             # validation errors surface before the 200
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+                try:
+                    for piece in _chain(first, gen):
+                        self.wfile.write(piece.encode())
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    gen.close()
+                return
+            if path == "/v1/chat/completions":
+                self._json(api.completion(body))
+            elif path == "/v1/images/generations":
+                self._json(api.generations(body, self._base()))
+            elif path == "/v1/images/edits":
+                self._json(api.edits(body, self._base()))
+        except api.ApiError as e:
+            self._json(e.body(), e.code)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            try:
+                self._json({"error": {"message": f"AGX failed: {e}", "type": "server_error"}}, 500)
+            except OSError:
+                pass
+
     def log_message(self, *a):
         pass
+
+
+def _chain(first, rest):
+    yield first
+    yield from rest
 
 
 if __name__ == "__main__":
