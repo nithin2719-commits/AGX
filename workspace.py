@@ -8,12 +8,12 @@ only adds what the browser needs on top of it.
 API keys are written to config.env (mode 600) and are never sent back to the
 browser: the key panel only learns whether a key is set.
 
-Image generation is offered only for a provider that has produced a real
-image in a test on this machine. Ollama refuses image models over its API,
-so it is never offered.
+Images are drawn by images.py (NVIDIA FLUX, Pollinations, Hugging Face) and
+saved to state/images, which the gallery and /media/<file> serve.
 """
-import base64, binascii, json, os, re, time, urllib.error, urllib.request
+import base64, binascii, json, os, re, time
 
+import images
 import providers
 from providers import PROVIDERS, RECOMMEND, TIERS, ProviderError
 
@@ -26,17 +26,6 @@ SYSTEM = "You are a helpful, precise assistant. Answer concisely."
 SEE_DEFAULT = ("Describe what this image shows. If it is a user interface, list concrete "
                "problems with layout, spacing, contrast, alignment and readability.")
 
-# Providers whose free tier may serve image generation, and how to call them.
-# Nothing here is shown as working until test_image() gets a real image back.
-IMAGE_GEN = {
-    "nvidia": {"how": "nvidia",
-               "models": ["black-forest-labs/flux.1-schnell", "black-forest-labs/flux.1-dev",
-                          "stabilityai/stable-diffusion-3-medium"]},
-    "gemini": {"how": "openai", "patterns": [r"^imagen-[\d.]+-(fast-)?generate"]},
-}
-IMAGE_NEVER = {"ollama": "Ollama refuses image models over its API on this machine."}
-
-
 def _load(name):
     try:
         return json.load(open(providers._state(name), encoding="utf-8"))
@@ -48,7 +37,7 @@ def _load(name):
 def state():
     """Everything the Workspace tab shows. Keys are reported as set or not set,
     never as values."""
-    tests, images = _load("key-tests.json"), _load("image-tests.json")
+    tests = _load("key-tests.json")
     rows = []
     for prov, cfg in PROVIDERS.items():
         rows.append({
@@ -57,11 +46,7 @@ def state():
             "anon": bool(cfg.get("anon")),
             "prefix": cfg["prefix"], "has_key": bool(providers.key_for(prov)),
             "ready": providers.ready(prov), "cooling": providers.cooling(prov),
-            "test": tests.get(prov),
-            "image": ("never" if prov in IMAGE_NEVER else
-                      "verified" if (images.get(prov) or {}).get("ok") else
-                      "untested" if prov in IMAGE_GEN else ""),
-            "image_note": IMAGE_NEVER.get(prov) or (images.get(prov) or {}).get("msg", ""),
+            "test": tests.get(prov), "cli": bool(cfg.get("cli")),
         })
     tiers = {}
     for t in TIERS:
@@ -73,7 +58,8 @@ def state():
         tasks.append({"id": task, "label": spec["label"], "provider": p or "",
                       "model": m or "", "pick": f"{p}|{m}" if p else "", "why": why})
     return {"ok": True, "providers": rows, "tiers": tiers,
-            "tasks": tasks, "models": choices()}
+            "tasks": tasks, "models": choices(), "images": images.engines(),
+            "aspects": list(images.ASPECTS), "image_count": len(images.gallery(100000))}
 
 
 def _matches(prov, tier, avail, caps=None):
@@ -128,6 +114,11 @@ def _clean_messages(messages):
 
 
 def _image_part(data_url):
+    p = images.path_for(os.path.basename(data_url)) if str(data_url).startswith("/media/") else None
+    if p:
+        raw = open(p, "rb").read()
+        data_url = (f"data:image/{images._sniff(raw).replace('jpg', 'jpeg')};base64,"
+                    + base64.b64encode(raw).decode())
     m = IMAGE_RE.match(data_url or "")
     if not m:
         raise ValueError("attach a PNG, JPEG, WebP or GIF image")
@@ -181,8 +172,9 @@ def _resolve(body):
         prov, model = _picked(str(body["model"]), image)
         if prov:
             prefer = (prov, model)
-        elif model != "vision":
-            raise ValueError(model)         # e.g. "unknown model"
+        # An unknown or unavailable pick (e.g. a model a saved chat pinned that
+        # is no longer served) is not an error here: fall back to the tier so
+        # the chat still answers, rather than dead-ending.
     elif not image and task in RECOMMEND:
         prov, model, _ = providers.recommend(task)
         if prov:
@@ -326,6 +318,7 @@ def test_key(body):
     res = {"ok": False, "tiers": {}, "at": time.strftime("%Y-%m-%d %H:%M")}
     if not providers.ready(prov):
         res["msg"] = ("Ollama is not running" if cfg.get("local")
+                      else "opencode is not installed" if cfg.get("cli")
                       else f"no key saved for {cfg['label']}")
     else:
         try:
@@ -333,7 +326,8 @@ def test_key(body):
             # Probing asks every candidate at once: free for NVIDIA, but a fifth
             # of OpenRouter's 50 free requests a day, and it would load every
             # local model into memory. Those learn on first use instead.
-            probed = "" if cfg.get("local") or cfg.get("free_only") else _probe_all(prov, avail)
+            probed = ("" if cfg.get("local") or cfg.get("free_only") or cfg.get("cli")
+                      else _probe_all(prov, avail))
             res["tiers"] = {t: providers.resolve(prov, t, avail) or "" for t in TIERS}
             model = res["tiers"]["small"] or res["tiers"]["big"]
             if not model:
@@ -353,118 +347,34 @@ def test_key(body):
 
 
 # ------------------------------------------------------------------ images
-def _post_json(url, payload, key, timeout=180):
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={
-        "Content-Type": "application/json", "Accept": "application/json",
-        # Cloudflare-fronted APIs refuse Python's default User-Agent.
-        "User-Agent": "AGX/1.0", "Authorization": f"Bearer {key}"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode())
-    except urllib.error.HTTPError as e:
-        raise ProviderError(f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}")
-    except Exception as e:
-        raise ProviderError(f"unreachable: {e}")
-
-
-def _decode_image(resp):
-    """Pull one image out of the reply shapes these APIs use, and refuse
-    anything that does not decode to a real PNG, JPEG or WebP file."""
-    b64 = ""
-    if isinstance(resp, dict):
-        arts = resp.get("artifacts") or []
-        data = resp.get("data") or []
-        if arts and isinstance(arts[0], dict):
-            b64 = arts[0].get("base64", "")
-        elif data and isinstance(data[0], dict):
-            b64 = data[0].get("b64_json", "")
-        else:
-            b64 = resp.get("image", "")
-    try:
-        raw = base64.b64decode(b64 or "", validate=True)
-    except binascii.Error:
-        raw = b""
-    if raw.startswith(b"\x89PNG"):
-        mime = "image/png"
-    elif raw.startswith(b"\xff\xd8\xff"):
-        mime = "image/jpeg"
-    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        mime = "image/webp"
-    else:
-        raise ProviderError("the reply did not contain an image")
-    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
-
-
-def _image_models(prov):
-    spec = IMAGE_GEN[prov]
-    if "models" in spec:
-        return list(spec["models"])
-    avail = providers.models(prov)
-    return sorted({m for m in avail for pat in spec["patterns"] if re.search(pat, m)},
-                  key=providers.natkey, reverse=True)
-
-
-def _generate(prov, model, prompt):
-    key = providers.key_for(prov)
-    if IMAGE_GEN[prov]["how"] == "nvidia":
-        if "stable-diffusion" in model:
-            payload = {"prompt": prompt, "cfg_scale": 5, "aspect_ratio": "1:1",
-                       "seed": 0, "steps": 40, "negative_prompt": ""}
-        else:
-            payload = {"prompt": prompt, "width": 1024, "height": 1024, "seed": 0,
-                       "steps": 4 if "schnell" in model else 30}
-        resp = _post_json("https://ai.api.nvidia.com/v1/genai/" + model, payload, key)
-    else:
-        resp = _post_json(PROVIDERS[prov]["url"] + "/images/generations",
-                          {"model": model, "prompt": prompt, "n": 1,
-                           "response_format": "b64_json"}, key)
-    return _decode_image(resp)
-
-
-def test_image(body):
-    prov = body.get("provider", "")
-    if prov in IMAGE_NEVER:
-        return {"ok": False, "msg": IMAGE_NEVER[prov]}
-    if prov not in IMAGE_GEN:
-        return {"ok": False, "msg": "this provider has no free image model"}
-    if not providers.key_for(prov):
-        return {"ok": False, "msg": f"save a {PROVIDERS[prov]['label']} key first"}
-    errors, res = [], None
-    try:
-        candidates = _image_models(prov)
-    except ProviderError as e:
-        candidates, errors = [], [str(e)[:160]]
-    for model in candidates:
-        try:
-            img = _generate(prov, model, "a small red cube on a plain white table, studio light")
-            res = {"ok": True, "model": model, "msg": f"{model} returned an image",
-                   "image": img, "at": time.strftime("%Y-%m-%d %H:%M")}
-            break
-        except ProviderError as e:
-            errors.append(f"{model.split('/')[-1]}: {str(e)[:160]}")
-    if res is None:
-        res = {"ok": False, "msg": "; ".join(errors) or "no image model offered for this key",
-               "at": time.strftime("%Y-%m-%d %H:%M")}
-    saved = _load("image-tests.json")
-    saved[prov] = {k: v for k, v in res.items() if k != "image"}
-    providers._save("image-tests.json", saved)
-    return res
-
-
 def make_image(body):
-    prov = body.get("provider", "")
-    prompt = (body.get("prompt") or "").strip()[:2000]
-    if not prompt:
-        return {"ok": False, "msg": "describe the image first"}
-    ok = _load("image-tests.json").get(prov) or {}
-    if not ok.get("ok") or prov not in IMAGE_GEN:
-        return {"ok": False, "msg": "that provider has not passed an image test"}
+    """Draw a picture, or remix one (body.remix is a data: URL or a gallery
+    file). Returns the saved image's metadata; the browser shows its url."""
     try:
-        return {"ok": True, "image": _generate(prov, ok["model"], prompt),
-                "model": f"{prov}/{ok['model']}", "msg": "image ready"}
-    except ProviderError as e:
-        return {"ok": False, "msg": f"{prov}: {e}"}
+        if body.get("remix"):
+            meta = images.remix(str(body["remix"]), str(body.get("prompt") or ""),
+                                engine=str(body.get("engine") or "auto"),
+                                aspect=body.get("aspect") or None, source="web")
+        else:
+            meta = images.generate(str(body.get("prompt") or "")[:2000],
+                                   engine=str(body.get("engine") or "auto"),
+                                   aspect=str(body.get("aspect") or "1:1"),
+                                   seed=body.get("seed"), improve=bool(body.get("enhance")),
+                                   source="web")
+    except images.ImageError as e:
+        return {"ok": False, "msg": str(e)}
+    return {"ok": True, "image": meta, "msg": f"drawn by {meta['engine_label']} in {meta['seconds']} s"}
+
+
+def gallery(body):
+    return {"ok": True, "images": images.gallery(int(body.get("limit") or 120))}
+
+
+def delete_image(body):
+    ok = images.delete(str(body.get("id") or ""))
+    return {"ok": ok, "msg": "deleted" if ok else "no such image"}
 
 
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
-           "ws_key_test": test_key, "ws_image_test": test_image, "ws_image": make_image}
+           "ws_key_test": test_key, "ws_image": make_image, "ws_gallery": gallery,
+           "ws_image_delete": delete_image}
