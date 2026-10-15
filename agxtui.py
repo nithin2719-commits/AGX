@@ -642,7 +642,7 @@ class TUI:
             else:
                 r = Reply()
                 r.write(m.get("content") or "")
-                r.footer = m.get("model") or None
+                r.footer = self.agx.short_model(m["model"], full=True) if m.get("model") else None
                 self.add(r)
 
     # -- questions from the worker
@@ -958,7 +958,8 @@ class TUI:
             self.note_text = ""
             n = sum(1 for m in s.get("log") or [] if m.get("role") == "user")
             where = "remote " + self.be.where if self.be.remote else "local"
-            return [("class:label", "  agx"), ("class:hint", f"  {n} message{'s' if n != 1 else ''} · {where}")]
+            proj = [("class:brandx", "  ◆ "), ("class:label", s["project"])] if s.get("project") else []
+            return [("class:label", "  agx")] + proj + [("class:hint", f"  {n} message{'s' if n != 1 else ''} · {where}")]
 
         def hints_right():
             pairs = ([("esc", "stop"), ("pgup", "scroll"), ("enter", "queue")] if self.busy else
@@ -984,6 +985,8 @@ class TUI:
             t = time.time()
             g = agxui.GLYPHS[int(t / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
             out = [("", " " * (MARGIN + 1)), ("class:glyph", g + " "), ("class:brand", "AG"), ("class:brandx", "X")]
+            if s.get("project"):
+                out += [("class:hint", "  ·  "), ("class:brandx", "◆ "), ("class:label", s["project"])]
             title = (s.get("title") or "").strip()
             if title:
                 out += [("class:hint", "  ·  "), ("class:label", title[:70] + ("…" if len(title) > 70 else ""))]
@@ -1062,6 +1065,10 @@ def run(agx, be, s):
     agx.TUI = ui
     try:
         agx.banner(be, s)
+        if s.get("project"):
+            rec = agx._store().get_project(s["project"])
+            if rec:
+                ui.note(agx.project_card(rec, s.get("resumed")))
         if s["log"]:
             ui.replay(s["log"])
         ui.run()
