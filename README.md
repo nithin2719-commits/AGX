@@ -16,7 +16,7 @@
 
 <br>
 
-<img src="assets/terminal.gif" alt="agx starting in a terminal: the AGX logo letters jump in and a light sweeps across them, then the welcome card lists the ready models and image engines" width="760">
+<img src="assets/terminal.gif" alt="agx opening full screen: the AGX logo at the top left jumps in letter by letter and bobs in a wave, under it a welcome card with commands, ready models and recent chats, and the input box pinned at the bottom" width="760">
 
 </div>
 
@@ -85,12 +85,12 @@ Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
 
 <table>
 <tr>
-<td width="50%"><img src="assets/terminal-chat.png" alt="agx answering a coding question with a highlighted Python code block, and the model, time and token count underneath"></td>
-<td width="50%"><img src="assets/terminal-image.jpg" alt="agx drawing an isometric server room inline in the terminal with FLUX.2 klein in 3 seconds"></td>
+<td width="50%"><img src="assets/terminal-chat.png" alt="Full-screen agx: the assistant wrote a prime checker, ran it in the sandbox (a green output card listing the primes up to 30), then answered with the highlighted code; the header keeps the AGX mark at the top left"></td>
+<td width="50%"><img src="assets/terminal-image.jpg" alt="agx drawing an isometric neon server room inside the full-screen app with FLUX.2 klein in 1.9 seconds"></td>
 </tr>
 <tr>
-<td align="center"><sub><b>Answers</b> stream in with a shimmering status line, then render as Markdown with the model, time and tokens underneath.</sub></td>
-<td align="center"><sub><b>Images</b> are drawn right in the terminal — full resolution in kitty, Ghostty and WezTerm, colour blocks anywhere else.</sub></td>
+<td align="center"><sub><b>Answers</b> stream in at full width. The assistant runs its code in a sandbox (after you say yes) and shows the output before it answers.</sub></td>
+<td align="center"><sub><b>Pictures</b> appear inside the app at full resolution in kitty, and scroll with the conversation; colour blocks anywhere else.</sub></td>
 </tr>
 </table>
 
@@ -106,10 +106,14 @@ agx models · agx status · agx gallery · agx api
 agx crew · agx task SignFlow "fix the login bug" · agx run SignFlow both
 ```
 
-Inside the chat: <kbd>Enter</kbd> sends, <kbd>Alt</kbd>+<kbd>Enter</kbd> adds a
-line, <kbd>/</kbd> opens the command menu (`/img`, `/see`, `/remix`, `/model`,
-`/retry`, `/copy`, `/save`, `/history` …), and dropping a picture into the
-window attaches it. From another machine on your tailnet:
+`agx` opens **full screen**, like an app: the conversation scrolls inside it
+(mouse wheel, <kbd>PgUp</kbd>/<kbd>PgDn</kbd>), the input box stays at the bottom,
+and resizing or switching tabs redraws everything cleanly. <kbd>Enter</kbd> sends
+(or queues while a reply is coming), <kbd>Alt</kbd>+<kbd>Enter</kbd> adds a line,
+<kbd>Esc</kbd> stops a reply, <kbd>/</kbd> opens the command and skill menu
+(`/img`, `/see`, `/remix`, `/model`, `/plan`, `/research`, `/history` …), and
+dropping a picture into the window attaches it. `agx --inline` keeps the older
+prompt that prints into your scrollback. From another machine on your tailnet:
 `AGX_URL=https://<host>.ts.net AGX_TOKEN=<token> agx`.
 The full guide is in [docs/TERMINAL.md](docs/TERMINAL.md).
 
