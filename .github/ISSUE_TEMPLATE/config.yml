@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security policy and vulnerability reports
+    url: https://github.com/nithin2719-commits/AGX/blob/main/SECURITY.md
+    about: Read SECURITY.md for instructions on reporting security vulnerabilities privately through GitHub security advisories.
