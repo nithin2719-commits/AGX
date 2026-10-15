@@ -30,6 +30,12 @@ class Images(unittest.TestCase):
         self.assertEqual(images._sniff(raw), "png")
         self.assertEqual(images._sniff(b"GIF89a"), "")
 
+    def test_webp_dims(self):
+        # an extended (VP8X) WebP header for a 1344 x 768 picture
+        raw = b"RIFF" + b"\0" * 4 + b"WEBPVP8X" + b"\0" * 8 + (1343).to_bytes(3, "little") + (767).to_bytes(3, "little")
+        self.assertEqual(images._dims(raw), (1344, 768))
+        self.assertEqual(images._sniff(raw), "webp")
+
     def test_nearest_aspect(self):
         self.assertEqual(images.nearest_aspect(1920, 1080), "16:9")
         self.assertEqual(images.nearest_aspect(1080, 1920), "9:16")
