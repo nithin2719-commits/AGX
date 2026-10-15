@@ -187,6 +187,61 @@ class _Text(HTMLParser):
             self.out.append(data)
 
 
+# Google Forms: a public form's page carries its questions as data
+# (FB_PUBLIC_LOAD_DATA_); each item is [id, title, help, type, [[entry, options,
+# required, ...]], ...]. Types 6, 8, 11 and 12 are headings, page breaks,
+# pictures and videos, not questions.
+FORM_TYPES = {0: "short answer", 1: "paragraph", 2: "multiple choice", 3: "dropdown", 4: "checkboxes",
+              5: "linear scale", 7: "grid", 9: "date", 10: "time", 13: "file upload"}
+FORM_URL = re.compile(r"^https?://(docs\.google\.com/forms/|forms\.gle/|forms\.app\.goo\.gl/)")
+
+
+def google_form(html):
+    """The title, description and questions of a public Google Form, or None."""
+    m = re.search(r"FB_PUBLIC_LOAD_DATA_\s*=\s*(.*?);\s*</script>", html, re.S)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+        info = data[1]
+    except (ValueError, IndexError, TypeError):
+        return None
+    at = lambda seq, i: seq[i] if isinstance(seq, list) and len(seq) > i else None
+    title = at(info, 8) if isinstance(at(info, 8), str) else (at(data, 3) if isinstance(at(data, 3), str) else "")
+    items = []
+    for it in at(info, 1) or []:
+        if not isinstance(it, list) or len(it) < 4:
+            continue
+        head, help_, kind = it[1] or "", it[2] or "", it[3]
+        if kind in (6, 8, 11, 12):
+            if head:
+                items.append({"section": head, "help": help_})
+            continue
+        field = at(at(it, 4), 0)
+        options = [o[0] for o in (at(field, 1) or []) if isinstance(o, list) and o and isinstance(o[0], str) and o[0]]
+        items.append({"question": head, "help": help_, "type": FORM_TYPES.get(kind, "other"),
+                      "options": options, "required": bool(at(field, 2))})
+    return {"title": title or "", "description": at(info, 0) if isinstance(at(info, 0), str) else "", "items": items}
+
+
+def form_text(form):
+    """A form as plain numbered questions with lettered options."""
+    out = [f"Google Form: {form['title']}".rstrip()]
+    if form["description"]:
+        out.append(form["description"].strip())
+    n = 0
+    for it in form["items"]:
+        if "section" in it:
+            out.append(f"\n-- {it['section']} --" + (f"\n{it['help']}" if it["help"] else ""))
+            continue
+        n += 1
+        kind = it["type"] + (", required" if it["required"] else "")
+        out.append(f"\n{n}. {it['question']} ({kind})" + (f"\n   {it['help']}" if it["help"] else ""))
+        for i, o in enumerate(it["options"]):
+            out.append(f"   {chr(65 + i) if i < 26 else i + 1}) {o}")
+    return "\n".join(out)
+
+
 def read_url(url):
     import api                                   # its fetcher refuses private addresses
     try:
@@ -194,6 +249,15 @@ def read_url(url):
     except api.ApiError as e:
         return {"error": str(e)}
     text = raw.decode("utf-8", "replace")
+    if "FB_PUBLIC_LOAD_DATA_" in text:
+        form = google_form(text)
+        if form and form["items"]:
+            body = form_text(form)
+            return {"url": url, "title": form["title"] or "Google Form", "text": body[:24000], "form": True,
+                    "questions": sum(1 for i in form["items"] if "question" in i)}
+    if FORM_URL.match(url or ""):
+        return {"error": "this Google Form needs a sign-in (or is closed), so AGX cannot read it; "
+                         "copy the questions and paste them instead"}
     if "<html" in text[:2000].lower() or "<body" in text[:4000].lower():
         p = _Text()
         p.feed(text)
@@ -803,6 +867,8 @@ def summary(name, args, result):
         n = len(result.get("results", []))
         return f"searched {result.get('engine', 'the web')} for “{args.get('query', '')}” · {n} results"
     if name == "read_url":
+        if result.get("form"):
+            return f"read the form “{result.get('title')}” · {result.get('questions', 0)} questions"
         return f"read {result.get('title') or args.get('url', '')}"
     if name == "read_file":
         return f"read {args.get('path', '')}"
