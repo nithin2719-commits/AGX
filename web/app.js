@@ -603,6 +603,19 @@ const IDEAS = ['A neon ramen stall on a rainy night, cinematic', 'Minimal logo f
   'Isometric tiny hacker room, soft light, 3D render', 'Watercolour mountains at dawn',
   'Product photo of matte black headphones on slate'];
 let GALLERY = null;          // the server's images, newest first, once loaded
+// What a reply says while the model works; rotated every few seconds.
+const VERB = ['Thinking', 'Routing', 'Reasoning', 'Weaving', 'Distilling', 'Untangling', 'Cross-checking',
+  'Composing', 'Decoding', 'Synthesizing', 'Mulling', 'Calibrating', 'Sketching', 'Connecting dots'];
+// One clock for every live counter and verb on the page.
+setInterval(() => {
+  const now = Date.now();
+  $$('[data-t0]').forEach(x => { const v = String(Math.floor((now - +x.dataset.t0) / 1000)); if (x.textContent !== v) x.textContent = v; });
+  $$('[data-verb]').forEach(x => {
+    const t0 = +((x.closest('.wmsg') || x).querySelector('[data-t0]') || {dataset: {}}).dataset.t0 || now;
+    const v = VERB[Math.floor((now - t0) / 2600) % VERB.length] + '…';
+    if (x.textContent !== v) x.textContent = v;
+  });
+}, 250);
 const TIER_NOTE = {small: 'fast and cheap', big: 'strongest reasoning', vision: 'understands images'};
 let CHATS = STORE.get('agx.chats', []);       // [{id, title, at, log}]
 // "nvidia/nvidia/nemotron-…" reads badly; show the model, then where it runs.
@@ -796,7 +809,7 @@ function setMode(mode) {
   setText($('#greet p'), img ? 'Describe a picture and AGX draws it with the best free engine. Attach one to remix it.'
     : 'Your own free models, picked for the job. Choose what you\'re working on below.');
   setText($('#dockhint'), img ? 'Enter draws · pick the engine and shape from the menu'
-    : 'Enter sends · Shift+Enter for a new line · /img draws');
+    : 'Enter sends · Shift+Enter for a new line · /img draws · Esc stops');
   closeMenu();
   renderTasks();
   renderWhy();
@@ -804,8 +817,86 @@ function setMode(mode) {
   syncSend();
 }
 
-// A small, safe Markdown renderer: fenced code, inline code, bold, headings,
-// bullet and numbered lists, paragraphs. Everything is escaped first.
+// A small, safe Markdown renderer: fenced code (with Copy and a live HTML
+// preview), headings, links, tables, quotes, rules, nested and task lists,
+// inline code, bold, italic and strikethrough. Everything is escaped first.
+function mdInline(src) {
+  const codes = [];
+  let h = esc(src).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    .replace(/(^|[^*\w])\*([^*\n<]+)\*(?!\w)/g, '$1<em>$2</em>')
+    .replace(/(^|[^_\w])_([^_\n<]+)_(?!\w)/g, '$1<em>$2</em>')
+    .replace(/~~(.+?)~~/g, '<s>$1</s>');
+  return h.replace(/\u0000(\d+)\u0000/g, (_, n) => `<code>${codes[+n]}</code>`);
+}
+function mdList(items) {
+  let html = '';
+  const stack = [];
+  items.forEach(it => {
+    while (stack.length && it.indent < stack[stack.length - 1].indent) html += `</li></${stack.pop().tag}>`;
+    const top = stack[stack.length - 1];
+    if (!top || it.indent > top.indent) { stack.push({indent: it.indent, tag: it.tag}); html += `<${it.tag}>`; }
+    else html += '</li>';
+    html += `<li${it.task ? ' class="task"' : ''}>${it.task ? `<span class="tick${it.done ? ' on' : ''}" aria-label="${it.done ? 'done' : 'to do'}"></span>` : ''}${mdInline(it.text)}`;
+  });
+  while (stack.length) html += `</li></${stack.pop().tag}>`;
+  return html;
+}
+function mdBlocks(chunk) {
+  const lines = chunk.split('\n'), para = [];
+  let out = '', i = 0;
+  const flush = () => { if (para.length) { out += `<p>${para.map(mdInline).join('<br>')}</p>`; para.length = 0; } };
+  const cells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  while (i < lines.length) {
+    const l = lines[i];
+    let m;
+    if (!l.trim()) { flush(); i++; continue; }
+    if ((m = l.match(/^\s*(#{1,6})\s+(.+?)\s*#*\s*$/))) {
+      flush();
+      const lv = Math.min(4, m[1].length + 1);
+      out += `<h${lv} class="mdh">${mdInline(m[2])}</h${lv}>`; i++; continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out += '<hr>'; i++; continue; }
+    if (/^\s*>/.test(l)) {
+      flush();
+      const q = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, ''));
+      out += `<blockquote>${mdBlocks(q.join('\n'))}</blockquote>`; continue;
+    }
+    if (/\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[i + 1])) {
+      flush();
+      const head = cells(l), align = cells(lines[i + 1]).map(c => (/^:-+:$/.test(c) ? 'center' : /-:$/.test(c) ? 'right' : ''));
+      i += 2;
+      const rows = [];
+      while (i < lines.length && /\|/.test(lines[i]) && lines[i].trim()) rows.push(cells(lines[i++]));
+      const td = (t, k, tag) => `<${tag}${align[k] ? ` style="text-align:${align[k]}"` : ''}>${mdInline(t || '')}</${tag}>`;
+      out += `<div class="mdtable"><table><thead><tr>${head.map((c, k) => td(c, k, 'th')).join('')}</tr></thead>
+        <tbody>${rows.map(r => `<tr>${head.map((_, k) => td(r[k], k, 'td')).join('')}</tr>`).join('')}</tbody></table></div>`;
+      continue;
+    }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(l)) {
+      flush();
+      const items = [];
+      while (i < lines.length) {
+        const x = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+        if (x) {
+          const t = x[3].match(/^\[([ xX])\]\s+(.*)$/);
+          items.push({indent: x[1].replace(/\t/g, '    ').length, tag: /\d/.test(x[2]) ? 'ol' : 'ul',
+            text: t ? t[2] : x[3], task: !!t, done: !!(t && t[1] !== ' ')});
+          i++;
+        } else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length) {
+          items[items.length - 1].text += ' ' + lines[i++].trim();      // a wrapped item
+        } else break;
+      }
+      out += mdList(items); continue;
+    }
+    para.push(l); i++;
+  }
+  flush();
+  return out;
+}
 function mdLite(src) {
   const blocks = String(src).split(/```/);
   let out = '';
@@ -821,27 +912,11 @@ function mdLite(src) {
       out += `<div class="artifact" data-code="${b64}" data-run="${runnable ? 1 : 0}">
         <div class="art-bar"><span class="art-lang">${esc(label)}</span>
           ${runnable && b64 ? '<button class="art-btn" data-do="artRun">Preview</button>' : ''}
-          <button class="art-btn" data-do="artCopy">Copy</button></div>
+          <button class="art-btn" data-do="artCopy">${ic('copy')}Copy</button></div>
         <div class="art-view"><pre><code>${esc(code)}</code></pre></div></div>`;
       return;
     }
-    const inline = s => esc(s)
-      .replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
-      .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')          // bold, even around nested italic
-      .replace(/\*([^*\n<]+)\*/g, '<em>$1</em>');       // italic
-    chunk.split(/\n{2,}/).forEach(para => {
-      if (!para.trim()) return;
-      const lines = para.split('\n');
-      if (lines.every(l => /^\s*[-*]\s+/.test(l))) {
-        out += '<ul>' + lines.map(l => `<li>${inline(l.replace(/^\s*[-*]\s+/, ''))}</li>`).join('') + '</ul>';
-      } else if (lines.every(l => /^\s*\d+\.\s+/.test(l))) {
-        out += '<ol>' + lines.map(l => `<li>${inline(l.replace(/^\s*\d+\.\s+/, ''))}</li>`).join('') + '</ol>';
-      } else if (/^#{1,6}\s/.test(lines[0]) && lines.length === 1) {
-        out += `<p><b>${inline(lines[0].replace(/^#{1,6}\s/, ''))}</b></p>`;
-      } else {
-        out += `<p>${lines.map(inline).join('<br>')}</p>`;
-      }
-    });
+    out += mdBlocks(chunk);
   });
   return out || '<p></p>';
 }
@@ -871,28 +946,44 @@ function genHTML(m, i) {
   return `<div class="wmsg ai gen${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx" aria-hidden="true">${ic('ai')}</span><div>
     ${by}${pic}${enh}${acts}</div></div>`;
 }
+// The line a reply shows before its first word: a morphing X, a verb with a
+// light running through it, the model once known, and the seconds so far.
+function thinkHTML(m) {
+  return `<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim" data-verb>${esc(VERB[0])}…</span>
+    <small>${m.model ? esc(viaRef(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
+}
+const lastOf = role => { for (let k = WS.log.length - 1; k >= 0; k--) if (WS.log[k].role === role) return k; return -1; };
 function msgHTML(m, i) {
   if (m.role === 'assistant' && m.kind === 'gen') return genHTML(m, i);
   if (m.role === 'user') {
-    return `<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
-      ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>`;
+    const edit = m.kind === 'text' && i === lastOf('user') && !WS.busy
+      ? `<div class="wacts you-acts"><button data-do="editMsg" data-i="${i}">${ic('pen')}Edit</button></div>` : '';
+    return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
+      ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>${edit ? edit + '</div>' : ''}`;
   }
   const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
-  const body = m.streaming && !m.content ? '<span class="dots"><i></i><i></i><i></i></span>'
+  const body = m.streaming && !m.content ? thinkHTML(m)
     : m.err ? esc(m.content) : m.content ? mdLite(m.content) + (m.streaming ? '<span class="caret"></span>' : '') : '';
-  return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx" aria-hidden="true">${ic('ai')}</span><div>
-    <div class="by">${m.err ? 'Error' : 'AGX'}${m.model ? `<small>${esc(viaRef(m.model))}${m.tier ? ' · ' + esc(m.tier) : ''}</small>` : ''}</div>
-    ${body ? `<div class="body">${body}</div>` : ''}
+  const last = i === lastOf('assistant');
+  const meta = [m.model ? esc(viaRef(m.model)) : '', m.tier ? esc(m.tier) : '', m.secs ? m.secs + ' s' : ''].filter(Boolean).join(' · ');
+  return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx${m.streaming ? ' busy' : ''}" aria-hidden="true">${ic('ai')}</span><div>
+    <div class="by">${m.err ? 'Error' : 'AGX'}${meta && !(m.streaming && !m.content) ? `<small>${meta}</small>` : ''}</div>
+    ${body ? `<div class="body${m.streaming && !m.content ? ' thinking' : ''}">${body}</div>` : ''}
+    ${m.stopped ? '<p class="note">Stopped.</p>' : ''}
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
     ${!m.streaming && !m.pending ? `<div class="wacts">
       ${m.content && !m.err ? `<button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button>` : ''}
+      ${last && !WS.busy ? `<button data-do="retryMsg" data-i="${i}">${ic('cycle')}Retry</button>` : ''}
       ${m.kind === 'gen' && m.image ? `<a class="btn art-btn" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}</div>` : ''}
   </div></div>`;
 }
 function renderWsLog() {
-  const el = $('#wslog');
+  const el = $('#wslog'), seen = WS.rendered || 0;
   $('#chat').classList.toggle('is-empty', WS.log.length === 0);
   el.innerHTML = WS.log.map(msgHTML).join('');
+  $$('[data-i]', el).forEach(x => { if (+x.dataset.i >= seen && x.parentNode === el) x.classList.add('enter'); });
+  $$('.youwrap', el).forEach(x => { const m = x.querySelector('[data-i]'); if (m && +m.dataset.i >= seen) x.classList.add('enter'); });
+  WS.rendered = WS.log.length;
   const c = CHATS.find(x => x.id === WS.id);
   setText($('#chattitle'), c ? c.title : 'New chat');
   renderTok();
@@ -906,7 +997,11 @@ function renderWsMsg(i) {
   old.outerHTML = msgHTML(WS.log[i], i);
   stickBottom();
 }
-function stickBottom() { if (WS.stick) { const s = $('#chatscroll'); s.scrollTop = s.scrollHeight; } }
+function stickBottom() { if (WS.stick) { const s = $('#chatscroll'); s.scrollTop = s.scrollHeight; } syncToBottom(); }
+function syncToBottom() {
+  const s = $('#chatscroll'), far = s.scrollHeight - s.scrollTop - s.clientHeight > 160;
+  $('#tobottom').hidden = !(far && WS.log.length);
+}
 // A rough token estimate (~4 chars/token) of what the next send would carry.
 function renderTok() {
   const chars = WS.log.filter(m => m.content && !m.err).slice(-15)
@@ -944,23 +1039,37 @@ function openChat(id) {
   WS.id = id;
   WS.log = c.log.map(m => Object.assign({}, m));
   WS.stick = true;
+  WS.rendered = WS.log.length;
   renderWsLog();
 }
+function dayLabel(t) {
+  const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.floor((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? 'This week' : 'Earlier';
+}
 function renderSideChats() {
-  setHTML($('#sidechats'), CHATS.length ? CHATS.slice(0, 12).map(c => `<div class="chatrow">
+  let group = '';
+  setHTML($('#sidechats'), CHATS.length ? CHATS.slice(0, 30).map(c => {
+    const g = dayLabel(c.at || Date.now()), head = g !== group ? `<p class="side-day">${g}</p>` : '';
+    group = g;
+    return head + `<div class="chatrow">
       <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
-        <span class="nm">${esc(c.title)}</span></a>
-      <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`).join('')
-    : '<p class="side-empty">Your chats show up here.</p>');
+        ${(c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : ''}<span class="nm">${esc(c.title)}</span></a>
+      <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
+  }).join('') : '<p class="side-empty">Your chats show up here.</p>');
 }
 function newChat() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
-  WS.log = []; WS.id = null;
+  WS.log = []; WS.id = null; WS.rendered = 0;
   renderWsLog();
   go('#/');
   $('#wsq').focus();
 }
+function stopGen() {
+  if (WS.ctrl) { WS.ctrl.abort(); WS.stopped = true; }
+}
 async function wsSend() {
+  if (WS.busy && WS.ctrl) { stopGen(); return; }
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
   const ta = $('#wsq'), text = ta.value.trim(), image = WS.image && WS.image.url;
   if (!text && !image) { ta.focus(); return; }
@@ -969,7 +1078,7 @@ async function wsSend() {
   closeMenu();
   const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && m.content)
     .slice(-14).map(m => ({role: m.role, content: m.content}));
-  const pending = {role: 'assistant', content: '', kind: 'text', streaming: true};
+  const pending = {role: 'assistant', content: '', kind: 'text', streaming: true, t0: Date.now()};
   WS.log.push({role: 'user', content: text, image, kind: 'text'}, pending);
   const at = WS.log.length - 1;
   ta.value = '';
@@ -977,7 +1086,8 @@ async function wsSend() {
   unattach();
   WS.stick = true;
   renderWsLog();
-  WS.busy = true;
+  WS.busy = true; WS.stopped = false;
+  WS.ctrl = new AbortController();
   syncSend();
   const msgs = history.concat([{role: 'user', content: text}]);
   // Stream one attempt; return true if any text arrived. A model that answers
@@ -986,7 +1096,7 @@ async function wsSend() {
     pending.content = ''; pending.model = null; pending.err = false;
     let got = false;
     try {
-      const r = await fetch('/stream', {method: 'POST', headers: HDR, body: JSON.stringify(body)});
+      const r = await fetch('/stream', {method: 'POST', headers: HDR, body: JSON.stringify(body), signal: WS.ctrl.signal});
       if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
       const reader = r.body.getReader(), dec = new TextDecoder();
       let buf = '';
@@ -1000,26 +1110,35 @@ async function wsSend() {
           if (!line) continue;
           let j; try { j = JSON.parse(line); } catch (e) { continue; }
           if (j.model) { pending.model = j.model; renderWsMsg(at); }
-          else if (j.delta) { pending.content += j.delta; got = true; renderWsMsg(at); }
+          else if (j.delta) { pending.content += j.delta; got = true; paint(at); }
         }
       }
     } catch (e) { /* network drop — handled by the retry below */ }
     return got;
   };
   let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs});
-  if (!got) {                            // empty, errored or dropped: retry once on Auto
+  if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
     renderWsMsg(at);
     got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs});
   }
-  if (!got) {
+  if (WS.stopped) {
+    pending.stopped = true;
+    if (!got) pending.content = '';
+  } else if (!got) {
     pending.content = 'No model could answer just now. Give it another go, or switch models under Models & keys.';
     pending.err = true;
   }
   pending.streaming = false;
-  WS.busy = false;
+  pending.secs = ((Date.now() - pending.t0) / 1000).toFixed(1);
+  WS.busy = false; WS.ctrl = null;
   syncSend();
-  renderWsMsg(at);
+  renderWsLog();
   saveChat();
+}
+// Streaming can deliver hundreds of pieces a second; repaint once a frame.
+function paint(i) {
+  if (paint.q) return;
+  paint.q = requestAnimationFrame(() => { paint.q = 0; renderWsMsg(i); });
 }
 // Draw (or remix) a picture into the chat. The server saves it, so the chat
 // keeps its address and the gallery shows it too.
@@ -1077,7 +1196,8 @@ function attachURL(url, name) {
 // ---------------------------------------------------------------- gallery
 async function loadGallery(force) {
   if (GALLERY && !force) { renderGallery(); return; }
-  if (!GALLERY) setHTML($('#gallery'), '<p class="lempty">Loading…</p>');
+  if (!GALLERY) setHTML($('#gallery'), `<div class="gcols">${['1/1', '16/9', '3/4', '4/3', '1/1', '9/16', '3/2', '16/9']
+    .map(r => `<div class="gtile skel" style="aspect-ratio:${r}"></div>`).join('')}</div>`);
   try {
     const j = await post({action: 'ws_gallery'});
     GALLERY = j.images || [];
@@ -1279,7 +1399,15 @@ function unattach() {
   if (WS.mode === 'image') $('#wsq').placeholder = 'Describe an image…';
   syncSend();
 }
-function syncSend() { $('#composer .c-send').disabled = WS.busy || !($('#wsq').value.trim() || WS.image); }
+function syncSend() {
+  const b = $('#composer .c-send'), stop = !!(WS.busy && WS.ctrl);
+  b.disabled = !stop && (WS.busy || !($('#wsq').value.trim() || WS.image));
+  if (b.classList.contains('stop') !== stop) {
+    b.classList.toggle('stop', stop);
+    b.innerHTML = `<svg class="i"><use href="#i-${stop ? 'stop' : 'up'}"/></svg>`;
+    b.setAttribute('aria-label', stop ? 'Stop' : 'Send');
+  }
+}
 async function wsCall(btn, body, after) {
   const label = btn.innerHTML;
   btn.disabled = true; btn.textContent = 'Working…';
@@ -1425,6 +1553,26 @@ const DO = {
   },
   keyTest(btn) { wsCall(btn, {action: 'ws_key_test', provider: btn.closest('.prov').dataset.prov}); },
   setMode(btn) { setMode(btn.dataset.mode); $('#wsq').focus(); },
+  toBottom() { WS.stick = true; const sc = $('#chatscroll'); sc.scrollTo({top: sc.scrollHeight, behavior: 'smooth'}); },
+  retryMsg(btn) {
+    const i = +btn.dataset.i, u = WS.log[i - 1];
+    if (WS.busy || !u || u.role !== 'user') return;
+    WS.log = WS.log.slice(0, i - 1);
+    WS.rendered = WS.log.length;
+    const t = $('#wsq'); t.value = u.content || '';
+    if (typeof u.image === 'string' && u.image.startsWith('/media/')) attachURL(u.image, 'The picture');
+    if (WS.mode === 'image') setMode('chat');
+    wsSend();
+  },
+  editMsg(btn) {
+    const i = +btn.dataset.i, u = WS.log[i];
+    if (WS.busy || !u) return;
+    WS.log = WS.log.slice(0, i);
+    WS.rendered = WS.log.length;
+    renderWsLog(); saveChat();
+    const t = $('#wsq'); t.value = u.content || ''; grow(t); syncSend(); t.focus();
+    if (typeof u.image === 'string' && u.image.startsWith('/media/')) attachURL(u.image, 'The picture');
+  },
   imgEngine(btn) { IMG.engine = btn.dataset.engine; saveImg(); },
   imgAspect(btn) { IMG.aspect = btn.dataset.aspect; saveImg(); },
   imgIdea(btn) { const t = $('#wsq'); t.value = btn.textContent; grow(t); syncSend(); t.focus(); },
@@ -1492,6 +1640,10 @@ document.addEventListener('click', e => {
 });
 $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModal(); }));
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && WS.ctrl) { e.preventDefault(); stopGen(); return; }
+  const typing = e.target.closest && e.target.closest('input,textarea,select,[contenteditable]');
+  if (e.key === '/' && !typing && VIEW === 'chat' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('#wsq').focus(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'O' || e.key === 'o')) { e.preventDefault(); newChat(); return; }
   if (e.key === 'Escape') {
     if (!$('#modemenu').hidden || !$('#imgmenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
     if ($$('.modal').some(m => !m.hidden)) { closeModal(); return; }
@@ -1529,6 +1681,7 @@ $('#imenhance').addEventListener('change', e => { IMG.enhance = e.target.checked
 $('#chatscroll').addEventListener('scroll', e => {
   const el = e.target;
   WS.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+  syncToBottom();
 });
 $('#wsfile').addEventListener('change', e => { attachFile(e.target.files[0]); e.target.value = ''; });
 $('#wsq').addEventListener('paste', e => {
@@ -1555,12 +1708,21 @@ async function tick() {
     renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
     if (VIEW === 'proj') renderDetail();
     $('#live').className = 'live on';
+    bootDone();
     setText($('#sub'), 'Live · ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
   } catch (e) {
     $('#live').className = 'live off';
     setText($('#sub'), 'Lost the dashboard. Retrying…');
   } finally { TICKING = false; }
 }
+const BOOT_T0 = Date.now();
+function bootDone() {
+  const b = $('#boot');
+  if (!b || b.classList.contains('out')) return;
+  setTimeout(() => { b.classList.add('out'); setTimeout(() => b.remove(), 600); },
+    Math.max(0, 1100 - (Date.now() - BOOT_T0)));
+}
+setTimeout(bootDone, 4500);               // never hold the page hostage
 (function start() {
   const h = new Date().getHours();
   setText($('#greeth'), h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
