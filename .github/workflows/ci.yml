@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Terminal client dependencies
+        run: pip install rich prompt_toolkit pillow
+      - name: Byte-compile every module
+        run: python -m py_compile *.py
+      - name: Unit tests (offline)
+        run: python -m unittest discover -s tests -v
+      - name: The web app parses
+        run: node --check web/app.js
+      - name: Shell scripts parse
+        run: for f in *.sh agx; do bash -n "$f"; done
