@@ -295,6 +295,7 @@ class ChatView(UIControl):
         top = max(0, total - height) if ui.top is None else max(0, min(ui.top, max(0, total - height)))
         if ui.top is not None and top >= total - height:
             ui.top = None                       # back at the bottom: follow again
+        ui.home_shown = top < ui.home_rows
         shown = lines[top:top + height]
         return UIContent(get_line=lambda i: shown[i], line_count=len(shown), show_cursor=False)
 
@@ -315,6 +316,8 @@ class TUI:
         self.top, self.view_h, self.total = None, 20, 0
         self.busy, self.status, self.queue = False, None, []
         self.ask_state = None                    # a question waiting for y/n/a
+        self.reply = None                        # the reply streaming in now
+        self.home_rows, self.home_shown = 0, True    # the home card's height, and whether any of it is on screen
         self.stop_ev = threading.Event()
         self.last_cc = 0.0
         self.note_text = ""
@@ -346,8 +349,8 @@ class TUI:
                 got = it.lines(self, inner)
             except Exception as e:                # never let one item break the screen
                 got = [[("fg:#f87171", f"  (could not draw this: {e})")]]
-            if len(items) == 1 and isinstance(it, Card):
-                out += [[]] * max(0, (self.view_h - len(got)) // 3)   # the home screen sits high, not jammed at the top
+            if it is items[0]:
+                self.home_rows = len(got) if isinstance(it, Card) else 0
             out += [pad + ln for ln in got]
             if it.gap and got:
                 out.append([])
@@ -383,6 +386,19 @@ class TUI:
                 self.out_item = Ansi()
                 self.items.append(self.out_item)
             self.out_item.add(text)
+        self.refresh()
+
+    def note(self, renderable):
+        """Put something in the reply being written (the code the assistant
+        wants to run, so it sits right above that code's output)."""
+        with self.lock:
+            if self.reply is not None:
+                self.reply.note(renderable)
+            else:
+                r = Reply()
+                r.note(renderable)
+                self.items.append(r)
+                self.out_item = None
         self.refresh()
 
     def add_user(self, text, attach=None):
@@ -448,7 +464,7 @@ class TUI:
         text, model, error, t0, used = "", "", "", time.time(), []
         if info is not None:
             info["tools"] = used
-        reply = self.add(Reply())
+        reply = self.reply = self.add(Reply())
         sh = agxui.Shimmer(detail=lambda: agx.short_model(model), hint="esc to stop")
         self.status = sh
         q = queue.Queue()
@@ -507,7 +523,7 @@ class TUI:
             elif kind == "error":
                 error = val
             self.refresh()
-        self.status = None
+        self.status, self.reply = None, None
         secs = time.time() - t0
         bits = [agx.short_model(model, full=True), f"{secs:.1f} s", f"~{max(1, len(text) // 4)} tokens" if text else "",
                 f"{len(used)} tool{'s' if len(used) != 1 else ''}" if used else ""]
@@ -543,6 +559,18 @@ class TUI:
             async with in_terminal():
                 fn()
         asyncio.run_coroutine_threadsafe(run(), self.app.loop).result()
+
+    def stop(self):
+        """Stop the reply that is coming; anything queued goes back into the
+        input box to edit or send, instead of being lost or sent anyway."""
+        self.stop_ev.set()
+        if self.queue:
+            waiting = "\n".join(self.queue)
+            self.queue.clear()
+            if not self.ta.text:
+                self.ta.text = waiting
+                self.ta.buffer.cursor_position = len(waiting)
+        self.refresh()
 
     # -- sending
     def submit(self, line):
@@ -637,8 +665,7 @@ class TUI:
         @kb.add("escape", filter=~asking)
         def _(e):
             if self.busy:
-                self.stop_ev.set()
-                self.queue.clear()
+                self.stop()
             elif self.ta.buffer.complete_state:
                 self.ta.buffer.cancel_completion()
 
@@ -648,8 +675,7 @@ class TUI:
                 self.answer("n")
                 return
             if self.busy:
-                self.stop_ev.set()
-                self.queue.clear()
+                self.stop()
                 return
             if self.ta.text:
                 self.ta.buffer.reset()
@@ -698,8 +724,11 @@ class TUI:
                     out += [("class:key", f" {k} "), ("class:hint", f"{v} ")]
                 return out
             if self.status is not None:
-                return [("", " ")] + [(pt_style(x.style), x.text)
-                                      for x in self.rcon.render(self.status.line()) if not x.control and x.text != "\n"]
+                out = [("", " ")] + [(pt_style(x.style), x.text)
+                                     for x in self.rcon.render(self.status.line()) if not x.control and x.text != "\n"]
+                if self.queue:
+                    out.append(("class:warn", f"  · {len(self.queue)} queued"))
+                return out
             if self.queue:
                 return [("class:hint", f" {len(self.queue)} message{'s' if len(self.queue) != 1 else ''} queued · esc to drop")]
             if self.top is not None:
@@ -737,7 +766,23 @@ class TUI:
             VSplit([Window(width=MARGIN), side(), Window(width=1), self.ta, Window(width=1), side(), Window(width=1)]),
             VSplit([Window(width=MARGIN), line("╰", width=1), line("─"), line("╯", width=1), Window(width=1)]),
         ])
+        def header():
+            # ✕ AGX at the top left once the big logo has scrolled away; the
+            # X morphs while a reply is coming, like the spinner
+            t = time.time()
+            g = agxui.GLYPHS[int(t / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
+            out = [("", " " * (MARGIN + 1)), ("class:glyph", g + " "), ("class:brand", "AG"), ("class:brandx", "X")]
+            title = (s.get("title") or "").strip()
+            if title:
+                out += [("class:hint", "  ·  "), ("class:label", title[:70] + ("…" if len(title) > 70 else ""))]
+            return out
+
+        def header_right():
+            return [("class:hint", f"{s['model']} · {time.strftime('%H:%M')}  ")]
+
         body = HSplit([
+            ConditionalContainer(VSplit([fixed(header), Window(height=1), fixed(header_right)]),
+                                 filter=Condition(lambda: not self.home_shown)),
             Window(ChatView(self), wrap_lines=False, always_hide_cursor=True),
             Window(FormattedTextControl(status_line), height=1),
             ConditionalContainer(box, filter=~asking),
@@ -747,6 +792,7 @@ class TUI:
             Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=12, scroll_offset=1))])
         style = Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2, "fg": FG,
+            "brand": f"bold {FG}", "brandx": f"bold {BLUE}",
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
             "warn": "#fbbf24 bold", "auto-suggestion": DIM,
             "completion-menu": "bg:#0e1219", "completion-menu.completion": f"bg:#0e1219 {FG2}",

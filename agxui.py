@@ -290,16 +290,15 @@ def welcome_card(con, info, t=None, width=None):
 
 
 def home(info, t=None, idle=None, width=100):
-    """The full-screen home: the bouncing logo centred at the top, a welcome
-    line, then a card with how to start, what is ready and recent chats."""
-    from rich.align import Align
+    """The full-screen home, as in the first agx: the bouncing logo at the top
+    left, a welcome line, then a full-width card with how to start, what is
+    ready and recent chats."""
     if width < 40:
         return Group(small_mark(), Text(""))
-    logo = Align.center(Logo(headroom=3).render(t, idle, indent=0), width=width)
-    tag = Align.center(Text.assemble(("Welcome to ", FG2), ("AGX", f"bold {FG}"),
-                                     ("  ·  every free model, images and your crew in one terminal", MUTE)),
-                       width=width)
-    cw = min(width, 128)
+    logo = Logo(headroom=1).render(t, idle, indent=1)
+    tag = Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}"),
+                        ("  ·  every free model, images and your crew in one terminal", MUTE))
+    cw = width
     keep = lambda names: " · ".join(n.replace(" ", "\u00a0") for n in names)   # break between names only
     tips = Table.grid(padding=(0, 2))
     tips.add_column(style=FG2, no_wrap=True)
@@ -338,10 +337,9 @@ def home(info, t=None, idle=None, width=100):
     card = Panel(body, box=rbox.ROUNDED, border_style=LINE, padding=(0, 1), width=cw, title=title, title_align="left")
     where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
     remote = info.get("where") not in (None, "this machine")
-    foot = Align.center(Text.assemble((info.get("model", "auto"), f"bold {BLUE}"),
-                                      (f" · {'remote ' + info['where'] if remote else 'local'} · {where}", DIM)),
-                        width=width)
-    return Group(logo, tag, Text(""), Align.center(card, width=width), foot)
+    foot = Text.assemble((" " + info.get("model", "auto"), f"bold {BLUE}"),
+                         (f" · {'remote ' + info['where'] if remote else 'local'} · {where}", DIM))
+    return Group(logo, tag, Text(""), card, foot)
 
 
 def splash(con, info, fetch=None):

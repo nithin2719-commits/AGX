@@ -426,14 +426,6 @@ TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Rea
              "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill"}
 
 
-def agxtui_note(renderable):
-    """A renderable as an item in the full-screen conversation."""
-    import agxtui
-    item = agxtui.Reply()
-    item.note(renderable)
-    return item
-
-
 def run_panel(result):
     """The output of code that ran, as a full-width card under its tool line."""
     if not RICH or "exit" not in result:
@@ -617,8 +609,9 @@ def approver(s):
             return True
         if TUI:
             from rich.syntax import Syntax
-            TUI.add(agxtui_note(Syntax(args.get("code", ""), (args.get("language") or "text").lower(),
-                                       theme="monokai", line_numbers=True, word_wrap=True, background_color="default")))
+            from rich.padding import Padding
+            TUI.note(Padding(Syntax(args.get("code", ""), (args.get("language") or "text").lower(), theme="monokai",
+                                    line_numbers=True, word_wrap=True, background_color="default"), (0, 0, 0, 2)))
             ans = TUI.confirm(f"Run this {(args.get('language') or '').lower()} in the sandbox (no network, 20 s)?")
             if ans == "a":
                 s["autorun"] = True
