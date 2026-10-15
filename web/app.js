@@ -821,15 +821,18 @@ function setMode(mode) {
 // preview), headings, links, tables, quotes, rules, nested and task lists,
 // inline code, bold, italic and strikethrough. Everything is escaped first.
 function mdInline(src) {
-  const codes = [];
-  let h = esc(src).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  const codes = [], lit = [];
+  // \* \_ \` and friends are literal characters, not formatting
+  let h = esc(String(src).replace(/\\([\\`*_{}\[\]()#+\-.!|~>])/g, (_, c) => { lit.push(c); return `\u0001${lit.length - 1}\u0001`; }))
+    .replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*\w])\*([^*\n<]+)\*(?!\w)/g, '$1<em>$2</em>')
     .replace(/(^|[^_\w])_([^_\n<]+)_(?!\w)/g, '$1<em>$2</em>')
     .replace(/~~(.+?)~~/g, '<s>$1</s>');
-  return h.replace(/\u0000(\d+)\u0000/g, (_, n) => `<code>${codes[+n]}</code>`);
+  return h.replace(/\u0000(\d+)\u0000/g, (_, n) => `<code>${codes[+n]}</code>`)
+    .replace(/\u0001(\d+)\u0001/g, (_, n) => esc(lit[+n]));
 }
 function mdList(items) {
   let html = '';
