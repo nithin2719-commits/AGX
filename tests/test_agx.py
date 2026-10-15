@@ -80,6 +80,43 @@ class Api(unittest.TestCase):
             api.clean([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "file:///etc/passwd"}}]}])
 
 
+class ReviewFixes(unittest.TestCase):
+    """Issues found in a review with Antigravity."""
+
+    def test_image_urls_cannot_reach_private_addresses(self):
+        for url in ("http://127.0.0.1:8765/v1/models", "http://localhost/x.png", "http://10.0.0.5/a.png",
+                    "http://169.254.169.254/latest/meta-data", "http://100.101.102.103/a.png",
+                    "http://[::1]/a.png", "ftp://example.com/a.png"):
+            with self.assertRaises(api.ApiError, msg=url):
+                api._data_url(url)
+
+    def test_data_urls_are_checked(self):
+        good = "data:image/png;base64," + base64.b64encode(png(3, 3)).decode()
+        self.assertTrue(api._data_url(good).startswith("data:image/png;base64,"))
+        for bad in ("data:image/png;base64,not*base64", "data:text/html;base64,PGgxPg==",
+                    "data:image/png;base64," + base64.b64encode(b"hello").decode()):
+            with self.assertRaises(api.ApiError, msg=bad[:40]):
+                api._data_url(bad)
+
+    def test_long_chats_keep_their_instructions(self):
+        msgs = [{"role": "system", "content": "speak like a pirate"}]
+        msgs += [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(80)]
+        msgs.append({"role": "user", "content": "last"})
+        out, _ = api.clean(msgs)
+        self.assertEqual(out[0], {"role": "system", "content": "speak like a pirate"})
+        self.assertEqual(out[-1]["content"], "last")
+
+    def test_only_user_pictures_count(self):
+        url = "data:image/png;base64," + base64.b64encode(png(2, 2)).decode()
+        _, has = api.clean([{"role": "assistant", "content": [{"type": "image_url", "image_url": {"url": url}}]},
+                            {"role": "user", "content": "describe it"}])
+        self.assertFalse(has)
+
+    def test_agx_prefixed_exact_models(self):
+        tier, prefer, label = api.route("agx/opencode/big-pickle", False)
+        self.assertEqual(prefer, ("opencode", "big-pickle"))
+
+
 class OpenCode(unittest.TestCase):
     def test_prompt_folds_the_chat(self):
         url = "data:image/png;base64," + base64.b64encode(png(2, 2)).decode()
