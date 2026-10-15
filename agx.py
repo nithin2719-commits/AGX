@@ -21,6 +21,16 @@
   agx api [--show-token]       the API address, token and examples
   agx web | up | down          open the dashboard, start it, stop it
 
+The assistant has tools: it searches the web, reads your files, runs code in a
+sandbox (after you say yes), remembers things and loads skills. Code blocks it
+writes are saved as artifacts: /artifacts, /run 1, /show 1, /write 1 file.
+Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
+
+  agx search "query"           search the web from the shell
+  agx sandbox prog.c [input]   compile and run a file in the sandbox
+  agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
+  agx memory · agx skills      what AGX remembers, and the skills it has
+
 Remote (another machine on your tailnet):
   AGX_URL=https://<machine>.<tailnet>.ts.net AGX_TOKEN=<token> agx
 """
@@ -97,6 +107,16 @@ class Local:
             yield from self.api.chat({"model": model, "messages": messages})
         except self.api.ApiError as e:
             yield "error", str(e)
+
+    def has_agent(self):
+        import agent
+        return bool(agent.tool_models())
+
+    def agent(self, messages, approve=None, cwd=None):
+        """The assistant with tools: web search, your files, sandboxed code,
+        memory and skills (agent.py)."""
+        import agent
+        yield from agent.run(messages, approve=approve, cwd=cwd)
 
     def image(self, prompt, engine="auto", aspect="1:1", seed=None, enhance=False):
         try:
@@ -200,6 +220,14 @@ class Remote:
             f.write(raw)
         meta.setdefault("engine_label", meta.get("engine", ""))
         return dict(meta, path=path)
+
+    def has_agent(self):
+        return True
+
+    def agent(self, messages, approve=None, cwd=None):
+        """On a remote AGX the tools run on that machine (web search, memory,
+        skills); your files and the sandbox stay local-only."""
+        yield from self.chat(messages, "agx/agent")
 
     def image(self, prompt, engine="auto", aspect="1:1", seed=None, enhance=False):
         d = self._json("/v1/images/generations", {"prompt": prompt, "model": engine, "aspect": aspect,
@@ -384,10 +412,32 @@ def _fit_tail(text, height, width):
     return tail
 
 
-def stream_reply(gen, label="AGX"):
+LIVE = {"live": None}        # the live region, paused while agx asks you something
+TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Reading", "list_files": "Looking",
+             "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill"}
+
+
+def show_run(result):
+    """The output of code the assistant ran, under its tool line."""
+    if not RICH or "exit" not in result:
+        return
+    out = (result.get("stdout") or "") + (("\n" + result["stderr"]) if result.get("stderr") else "")
+    lines = out.rstrip().splitlines() or ["(no output)"]
+    body = "\n".join(lines[:25]) + (f"\n… {len(lines) - 25} more lines" if len(lines) > 25 else "")
+    from rich.panel import Panel
+    from rich import box as rbox
+    con.print(Panel(Text(body, style="fg2"), box=rbox.ROUNDED, border_style="ok" if result["exit"] == 0 else "bad",
+                    title=f"[dim]{result.get('stage', 'run')} · exit {result['exit']}[/dim]", title_align="left",
+                    padding=(0, 1), width=min(con.size.width - 4, 100)), style="", justify="left")
+
+
+def stream_reply(gen, label="AGX", info=None):
     """Show a reply as it streams, then print it whole as Markdown.
-    Returns (text, model, error). Ctrl+C stops it."""
+    Returns (text, model, error); `info` collects the tools used. Ctrl+C stops it."""
     text, model, error, t0 = "", "", "", time.time()
+    used = []
+    if info is not None:
+        info["tools"] = used
     if not (RICH and con.is_terminal):
         try:
             for kind, val in gen:
@@ -397,6 +447,9 @@ def stream_reply(gen, label="AGX"):
                     sys.stdout.flush()
                 elif kind == "model":
                     model = val
+                elif kind == "tool_done":
+                    used.append(val["summary"])
+                    err.print(f"  ⎿ {val['summary']}")
                 elif kind == "error":
                     error = val
         except KeyboardInterrupt:
@@ -408,8 +461,11 @@ def stream_reply(gen, label="AGX"):
         return text, model, error
 
     sh = agxui.Shimmer(detail=lambda: short_model(model))
+    busy = {"tool": None}
 
     def view():
+        if busy["tool"]:
+            return sh
         if not text:
             return sh
         sh.verb = "Writing"
@@ -423,13 +479,26 @@ def stream_reply(gen, label="AGX"):
     stopped = False
     from rich.live import Live
     with Live(console=con, transient=True, refresh_per_second=24, vertical_overflow="crop",
-              get_renderable=view):
+              get_renderable=view) as live:
+        LIVE["live"] = live
         try:
             for kind, val in gen:
                 if kind == "model":
                     model = val
                 elif kind == "delta":
                     text += val
+                elif kind == "tool":
+                    busy["tool"] = val["name"]
+                    sh.verb = TOOL_VERB.get(val["name"], "Working")
+                    q = val["args"].get("query") or val["args"].get("url") or val["args"].get("path") or ""
+                    sh.detail = (lambda q=q: q[:60])
+                elif kind == "tool_done":
+                    busy["tool"] = None
+                    sh.verb, sh.detail = None, (lambda: short_model(model))
+                    used.append(val["summary"])
+                    live.console.print(Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
+                    if val["name"] == "run_code":
+                        show_run(val.get("result") or {})
                 elif kind == "error":
                     error = val
         except KeyboardInterrupt:
@@ -438,10 +507,13 @@ def stream_reply(gen, label="AGX"):
                 gen.close()
             except Exception:
                 pass
+        finally:
+            LIVE["live"] = None
     secs = time.time() - t0
     toks = max(1, len(text) // 4)
     foot = " · ".join(b for b in (short_model(model, full=True), f"{secs:.1f} s",
-                                  f"~{toks} tokens" if text else "") if b)
+                                  f"~{toks} tokens" if text else "",
+                                  f"{len(used)} tool{'s' if len(used) != 1 else ''}" if used else "") if b)
     if text:
         agxui.answer(con, text, foot)
     if stopped:
@@ -477,39 +549,85 @@ def spin(label, verbs=None):
 
 
 # ================================================================== chats on disk
-def chat_path(cid):
-    return os.path.join(CHATS, f"{cid}.json")
+def _store():
+    import agent
+    old = os.path.join(STATE, "cli-chats")       # before chats were shared with the web app
+    if os.path.isdir(old):
+        for name in os.listdir(old):
+            try:
+                with open(os.path.join(old, name), encoding="utf-8") as f:
+                    c = json.load(f)
+                agent.save_chat(dict(c, source="cli", at=int(os.path.getmtime(os.path.join(old, name)) * 1000)))
+            except (OSError, ValueError, KeyError):
+                continue
+        os.replace(old, old + ".moved")
+    return agent
 
 
 def save_chat(s):
+    """Save to state/chats, the store the web app shares: a chat started
+    here shows up in the dashboard's sidebar and the other way round."""
     if not any(m["role"] == "user" for m in s["log"]):
         return
-    os.makedirs(CHATS, exist_ok=True)
-    first = next((m["content"] for m in s["log"] if m["role"] == "user" and m.get("content")), "image chat")
-    s["title"] = re.sub(r"\s+", " ", first)[:70]
-    s["at"] = time.strftime("%Y-%m-%d %H:%M")
-    with open(chat_path(s["id"]) + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(s, f, indent=1)
-    os.replace(chat_path(s["id"]) + ".tmp", chat_path(s["id"]))
+    rec = _store().save_chat({"id": s["id"], "title": s.get("title"), "at": int(time.time() * 1000),
+                              "source": "cli", "model": s.get("model", ""), "system": s.get("system", ""),
+                              "log": s["log"]})
+    s["title"] = rec["title"]
 
 
 def list_chats(n=15):
-    try:
-        names = sorted((x for x in os.listdir(CHATS) if x.endswith(".json")), reverse=True)
-    except OSError:
-        return []
-    out = []
-    for x in names[:n]:
-        try:
-            out.append(json.load(open(os.path.join(CHATS, x), encoding="utf-8")))
-        except (OSError, ValueError):
-            pass
-    return out
+    return _store().list_chats(n)
 
 
 def new_chat(model="auto"):
     return {"id": time.strftime("%Y%m%d-%H%M%S"), "model": model, "system": "", "log": [],
             "attach": None, "last_image": None}
+
+
+def approver(s):
+    """Ask before the assistant runs code. The sandbox has no network and no
+    access to your files, but you still see the code and say yes first."""
+    def approve(kind, args):
+        if s.get("autorun"):
+            return True
+        if not sys.stdin.isatty():
+            return False
+        live = LIVE["live"]
+        if live:
+            live.stop()
+        try:
+            lang = (args.get("language") or "").lower()
+            if RICH:
+                from rich.syntax import Syntax
+                con.print(Syntax(args.get("code", ""), lang or "text", theme="monokai", line_numbers=True,
+                                 word_wrap=True))
+            else:
+                print(args.get("code", ""))
+            ans = input(f"  Run this {lang} in the sandbox (no network, 20 s)? [Y/n/a=always] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            ans = "n"
+        finally:
+            if live:
+                live.start()
+        if ans in ("a", "always"):
+            s["autorun"] = True
+            return True
+        return ans in ("", "y", "yes")
+    return approve
+
+
+def uses_tools(be, s):
+    return s.get("tools", True) and s.get("model", "auto") in ("auto", "agx/auto") and be.has_agent()
+
+
+def note_artifacts(s, reply):
+    arts = _store().save_artifacts(s["id"], reply)
+    if arts and RICH:
+        bits = " · ".join(f"#{a['n']} {a['language']}" for a in arts)
+        run = next((a["n"] for a in arts if a["runnable"]), None)
+        con.print(Text(f"  ⎿  saved {bits}" + (f"   /run {run} · /show {run} · /write {run} file" if run else ""),
+                       style="dim"))
+        con.print()
 
 
 def messages_for(s, attach=None):
@@ -755,8 +873,20 @@ COMMANDS = {
     "/retry": "ask the last question again",
     "/copy": "copy the last answer (or /copy img for the last picture's path)",
     "/save": "save this chat as Markdown: /save [file.md]",
-    "/history": "your recent chats",
+    "/history": "your recent chats, from here and the web app",
     "/load": "reopen a chat from /history: /load 2",
+    "/artifacts": "code saved from this chat's answers",
+    "/run": "run an artifact in the sandbox: /run 1 [input]",
+    "/show": "print an artifact: /show 1",
+    "/write": "copy an artifact to a file: /write 1 main.py",
+    "/tools": "the assistant's tools on or off: /tools off",
+    "/autorun": "run code without asking each time: /autorun on",
+    "/memory": "what AGX remembers about you",
+    "/remember": "add to memory: /remember I use Arch and kitty",
+    "/forget": "remove a memory: /forget 2",
+    "/skills": "skills the assistant can load",
+    "/skill": "use a skill in this chat: /skill code-review",
+    "/search": "which web search is set up, and how to add one",
     "/gallery": "recent images",
     "/status": "providers, sizes and image engines",
     "/crew": "projects and agents",
@@ -784,6 +914,12 @@ def make_completer(be):
                 for c, d in list(COMMANDS.items()):
                     if c.startswith(text):
                         yield Completion(c, -len(text), display_meta=d)
+                try:
+                    for name, sk in _store().skills().items():
+                        if ("/" + name).startswith(text) and "/" + name not in COMMANDS:
+                            yield Completion("/" + name, -len(text), display_meta="skill: " + sk["description"])
+                except Exception:
+                    pass
                 return
             m = re.match(r"^/(model|m)\s+(\S*)$", text)
             if m:
@@ -901,7 +1037,7 @@ def banner(be, s):
     con.print("  [dim]/img to draw · /see a picture · /model to switch · /help · Ctrl+D to leave[/dim]\n")
 
 
-def ask(be, s, text, attach=None):
+def ask(be, s, text, attach=None, skill=None):
     s["log"].append({"role": "user", "content": text, "kind": "text",
                      "image": attach, "at": time.strftime("%H:%M")})
     try:
@@ -910,10 +1046,17 @@ def ask(be, s, text, attach=None):
         con.print(f"[bad]{e}[/bad]")
         s["log"].pop()
         return
-    reply, model, error = stream_reply(be.chat(msgs, s["model"]))
+    if skill:                                   # /plan, /research ... for this message
+        body = _store().skills().get(skill, {}).get("body", "")
+        msgs.insert(0, {"role": "system", "content": f"Follow the '{skill}' skill for this request:\n{body}"})
+    info = {}
+    gen = (be.agent(msgs, approver(s), os.getcwd()) if uses_tools(be, s) else be.chat(msgs, s["model"]))
+    reply, model, error = stream_reply(gen, info=info)
     s["log"].append({"role": "assistant", "content": reply or error, "kind": "text", "model": model,
-                     "err": bool(error and not reply)})
+                     "err": bool(error and not reply), "tools": info.get("tools") or None})
     save_chat(s)
+    if reply and not be.remote:
+        note_artifacts(s, reply)
 
 
 def repl(be, s):
@@ -957,6 +1100,54 @@ def repl(be, s):
         ask(be, s, line, attach)
 
 
+def artifact_cmd(s, cmd, arg):
+    A = _store()
+    arts = A.artifacts(s["id"])
+    if cmd == "/artifacts" or not arts:
+        if not arts:
+            con.print("[mute]no artifacts in this chat yet: code blocks in answers are saved here[/mute]")
+        for a in arts:
+            con.print(f"  [acc]#{a['n']}[/acc] {a['language']:10} [dim]{a['path']}[/dim]"
+                      + ("  [ok]runnable[/ok]" if a["runnable"] else ""))
+        return
+    words = arg.split(" ", 2) if cmd == "/write" else arg.split(" ", 1)
+    if not words or not words[0].lstrip("#").isdigit():
+        con.print(f"[warn]{cmd} <number>[/warn]  [dim]/artifacts lists them[/dim]")
+        return
+    a = next((x for x in arts if x["n"] == int(words[0].lstrip("#"))), None)
+    if not a:
+        con.print("[warn]no artifact with that number[/warn]")
+        return
+    code = open(a["path"], encoding="utf-8").read()
+    if cmd == "/show":
+        if RICH:
+            from rich.syntax import Syntax
+            con.print(Syntax(code, a["language"], theme="monokai", line_numbers=True, word_wrap=True))
+        else:
+            print(code)
+    elif cmd == "/write":
+        if len(words) < 2:
+            con.print("[warn]/write <number> <file>[/warn]")
+            return
+        dest = os.path.abspath(os.path.expanduser(words[1]))
+        if os.path.exists(dest) and input(f"  {dest} exists. Overwrite? [y/N] ").strip().lower() != "y":
+            return
+        shutil.copy(a["path"], dest)
+        con.print(f"[mute]wrote[/mute] {dest}")
+    else:
+        if not a["runnable"]:
+            con.print(f"[warn]{a['language']} cannot run here (python, javascript, bash, c, cpp, java, go, rust can)[/warn]")
+            return
+        stdin = words[1] if len(words) > 1 else ""
+        with spin(f"#{a['n']} {a['language']}", ["Compiling", "Running"] if RICH else None):
+            r = A.run_code(a["language"], code, stdin)
+        if r.get("error"):
+            con.print(f"[bad]{r['error']}[/bad]")
+        else:
+            show_run(r)
+            con.print(Text(f"  ⎿  {r['stage']} · exit {r['exit']} · {r['seconds']} s · sandboxed", style="dim"))
+
+
 def handle(be, s, line):
     cmd, _, arg = line.partition(" ")
     cmd = ALIASES.get(cmd.lower(), cmd.lower())
@@ -970,6 +1161,12 @@ def handle(be, s, line):
                 t.add_row(Text(c, style="acc"), Text(d, style="mute"))
             else:
                 print(f"{c:10} {d}")
+        try:
+            for name, sk in _store().skills().items():
+                if t is not None:
+                    t.add_row(Text("/" + name, style="acc"), Text("skill: " + sk["description"], style="mute"))
+        except Exception:
+            pass
         if t is not None:
             con.print(t)
         con.print("[dim]Drop a picture into the terminal to attach it. Alt+Enter adds a line.[/dim]\n")
@@ -1071,23 +1268,25 @@ def handle(be, s, line):
                 f.write(f"### {who}\n\n{body}\n\n")
         con.print(f"[mute]saved[/mute] {os.path.abspath(path)}")
     elif cmd == "/history":
-        chats = list_chats()
+        chats = list_chats(20)
         if not chats:
             con.print("[mute]no saved chats yet[/mute]")
         for i, c in enumerate(chats, 1):
-            con.print(f"  [acc]{i:>2}[/acc]  [fg]{c.get('title', '')[:70]}[/fg]  [dim]{c.get('at', '')} · "
-                      f"{sum(m['role'] == 'user' for m in c.get('log', []))} messages[/dim]")
+            when = time.strftime("%d %b %H:%M", time.localtime((c.get("at") or 0) / 1000))
+            con.print(f"  [acc]{i:>2}[/acc]  [fg]{(c.get('title') or '')[:64]}[/fg]  [dim]{when} · "
+                      f"{c.get('messages', 0)} messages · {c.get('source') or 'web'}[/dim]")
         if chats:
-            con.print("[dim]  /load <number> to reopen one[/dim]")
+            con.print("[dim]  /load <number> to reopen one; chats from the web app are here too[/dim]")
     elif cmd == "/load":
-        chats = list_chats()
+        chats = list_chats(20)
         if not arg.isdigit() or not 1 <= int(arg) <= len(chats):
             con.print("[warn]/load <number from /history>[/warn]")
             return
-        c = chats[int(arg) - 1]
+        c = _store().get_chat(chats[int(arg) - 1]["id"]) or {}
         s.clear()
         s.update(new_chat())
-        s.update(c)
+        s.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
+        s["model"] = s.get("model") or "auto"
         s["attach"] = None
         for m in s["log"][-6:]:
             if m["role"] == "user":
@@ -1097,6 +1296,44 @@ def handle(be, s, line):
             else:
                 con.print(Markdown(m.get("content") or "", code_theme="monokai") if RICH else m.get("content"))
         con.print(f"\n[mute]reopened: {c.get('title', '')}[/mute]\n")
+    elif cmd in ("/artifacts", "/run", "/show", "/write"):
+        artifact_cmd(s, cmd, arg)
+    elif cmd == "/tools":
+        s["tools"] = arg.lower() not in ("off", "no", "0")
+        con.print(f"[mute]tools {'on: search, files, code, memory, skills' if s['tools'] else 'off: plain chat'}[/mute]")
+    elif cmd == "/autorun":
+        s["autorun"] = arg.lower() in ("on", "yes", "1")
+        con.print(f"[mute]{'code runs without asking (still sandboxed)' if s['autorun'] else 'agx asks before running code'}[/mute]")
+    elif cmd in ("/memory", "/remember", "/forget"):
+        A = _store()
+        if cmd == "/remember" and arg:
+            A.remember(arg)
+        elif cmd == "/forget" and arg.isdigit():
+            if not A.forget(int(arg)):
+                con.print("[warn]no memory with that number[/warn]")
+        items = A.memory()
+        if not items:
+            con.print("[mute]no memories yet. Tell the assistant something to remember, or /remember it.[/mute]")
+        for i, m in enumerate(items, 1):
+            con.print(f"  [acc]{i:>2}[/acc]  {m}")
+    elif cmd in ("/skills", "/skill"):
+        A = _store()
+        sk = A.skills()
+        if cmd == "/skill" and arg:
+            if arg not in sk:
+                con.print(f"[warn]no skill {arg!r}[/warn]")
+                return
+            s["system"] = (s.get("system", "") + f"\n\nFollow the '{arg}' skill:\n" + sk[arg]["body"]).strip()
+            con.print(f"[mute]using the {arg} skill in this chat[/mute]")
+            return
+        for k, v in sk.items():
+            con.print(f"  [acc]{k:16}[/acc] [mute]{v['description']}[/mute]")
+        con.print("[dim]  /skill <name> to use one; add your own in ~/.agx/skills/<name>/SKILL.md[/dim]")
+    elif cmd == "/search":
+        A = _store()
+        con.print(f"  [mute]web search now uses[/mute] [acc]{A.search_backend()}[/acc]")
+        con.print("  [dim]free keys: tavily.com or brave.com/search/api, then: agx key tavily <key> · "
+                  "agx key brave <key> · agx key searxng https://your.instance[/dim]")
     elif cmd == "/gallery":
         cmd_gallery(be, int(arg) if arg.isdigit() else 6)
     elif cmd == "/status":
@@ -1117,6 +1354,14 @@ def handle(be, s, line):
                         env=dict(os.environ, OPENCODE_CONFIG=providers.opencode_config()))
         banner(be, s)
     else:
+        sk = _store().skills()
+        if cmd[1:] in sk:
+            if not arg:
+                con.print(f"[mute]{cmd} {sk[cmd[1:]]['description'][0].lower()}{sk[cmd[1:]]['description'][1:]}[/mute]"
+                          f"  [dim]usage: {cmd} <what you want>[/dim]")
+                return
+            ask(be, s, arg, skill=cmd[1:])
+            return
         con.print(f"[warn]unknown command {cmd}[/warn] [dim]- /help lists them[/dim]")
 
 
@@ -1135,7 +1380,8 @@ def one_shot(be, model, question, attach=None):
         die(str(e))
     if attach and con.is_terminal:
         show_image(attach, cols=28)
-    text, _, error = stream_reply(be.chat(msgs, model))
+    gen = be.agent(msgs, approver(s), os.getcwd()) if uses_tools(be, s) else be.chat(msgs, model)
+    text, _, error = stream_reply(gen)
     if error and not text:
         sys.exit(1)
 
@@ -1185,6 +1431,36 @@ def main(argv):
         return
     if cmd == "code":
         cmd_code(sub[0] if sub else "")
+        return
+    if cmd == "key":
+        if len(sub) < 2:
+            die("agx key tavily|brave|searxng <key or URL>")
+        con.print(_store().save_setting(sub[0], sub[1]))
+        return
+    if cmd == "sandbox":
+        if not sub or not os.path.isfile(sub[0]):
+            die("agx sandbox <file.py|.js|.sh|.c|.cpp|.java|.go|.rs> [input]")
+        ext = os.path.splitext(sub[0])[1].lstrip(".").lower()
+        lang = {"py": "python", "js": "javascript", "sh": "bash", "c": "c", "cpp": "cpp", "cc": "cpp",
+                "java": "java", "go": "go", "rs": "rust"}.get(ext)
+        if not lang:
+            die(f"cannot run .{ext} files")
+        r = _store().run_code(lang, open(sub[0], encoding="utf-8").read(), " ".join(sub[1:]))
+        if r.get("error"):
+            die(r["error"])
+        sys.stdout.write(r.get("stdout", ""))
+        sys.stderr.write(r.get("stderr", ""))
+        sys.exit(r.get("exit", 1))
+    if cmd in ("memory", "skills"):
+        handle(None, new_chat(), "/" + cmd)
+        return
+    if cmd == "search" and sub:
+        r = _store().web_search(" ".join(sub))
+        if r.get("error"):
+            die(r["error"])
+        con.print(f"[mute]{r['engine']}[/mute]")
+        for x in r["results"]:
+            con.print(f"  [fg]{x['title']}[/fg]\n  [acc]{x['url']}[/acc]\n  [dim]{x['snippet'][:200]}[/dim]\n")
         return
 
     be = backend(args)
@@ -1236,8 +1512,10 @@ def main(argv):
         s = new_chat(args.model)
         if args.cont:
             chats = list_chats(1)
-            if chats:
-                s.update(chats[0])
+            c = _store().get_chat(chats[0]["id"]) if chats else None
+            if c:
+                s.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
+                s["model"] = s.get("model") or "auto"
                 s["attach"] = None
         if args.model != "auto":
             s["model"] = args.model
