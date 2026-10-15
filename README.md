@@ -29,7 +29,7 @@ is busy, slow or out of quota. You reach it three ways:
 
 | | |
 |---|---|
-| **`agx`** in your terminal | An assistant that searches the web, reads your files, runs code in a sandbox and remembers you; images drawn inline (kitty, Ghostty, WezTerm); 26 skills as slash commands. |
+| **`agx`** in your terminal | An assistant that searches the web, reads and creates your files, runs code in a sandbox, keeps projects and remembers you; images drawn inline (kitty, Ghostty, WezTerm); 28 skills as slash commands. |
 | **The dashboard** at `localhost:8765` | A chat app with image mode, a gallery, model and key management — and the control room for your agent crew. |
 | **`/v1`** | An OpenAI-compatible API. Point any OpenAI SDK, opencode, or your own scripts at it and every free model is one `base_url` away. |
 
@@ -73,10 +73,13 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
 - **Artifacts**: every code block it writes is saved; `/run 1` compiles and
   runs it, `/show 1` prints it, `/write 1 main.c` puts it in your folder.
 - **Memory**: it remembers what you tell it about yourself across chats.
-- **26 skills**, each also a command: `/plan`, `/research`, `/debug`,
+- **28 skills**, each also a command: `/plan`, `/research`, `/debug`, `/mcq`,
   `/code-review`, `/write-tests`, `/diagram` (drawn as a Mermaid diagram in the
   web app), `/webapp`, `/learn`, `/study`, `/sql`, `/git` … and your own in
   `~/.agx/skills`.
+- **Creates files and folders** in your working folder (or a project's), after you approve each one.
+- **Projects** that keep a goal, notes, files and chats together:
+  `agx project lab-records` picks up where you stopped, any day.
 - **Saved conversations** shared by the terminal and the web app.
 
 Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).

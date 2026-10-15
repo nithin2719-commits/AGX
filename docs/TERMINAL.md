@@ -509,7 +509,11 @@ All slash commands can be typed directly into the input box. Typing `/` at the s
 | `/model [name]` | `/m` | Displays the current model, or switches to a new model (e.g., `/model code`, `/model opencode/big-pickle`). |
 | `/models [filter]` | *(none)* | Lists available models and image engines with an optional search filter. |
 | `/system [prompt]` | *(none)* | Sets system instructions for the active chat session. Omitting the prompt clears instructions. |
-| `/new` | `/clear` | Clears conversation state, starting a new session. |
+| `/new` | `/clear` | Clears conversation state, starting a new session (in the open project, if any). |
+| `/project [name]` | *(none)* | Opens or starts a project (`name: goal` sets its goal), shows the open one, `close` leaves it. |
+| `/projects` | *(none)* | Lists projects with their goals. |
+| `/goal [text]` | *(none)* | Sets or shows the open project's goal. |
+| `/note [text]` | *(none)* | Adds a note to the open project, or lists its notes. |
 | `/retry` | *(none)* | Retries the previous user prompt, discarding the previous assistant response. |
 | `/copy [img]` | *(none)* | Copies the last assistant text reply to the system clipboard (`wl-copy`, `xclip`, or `pbcopy`). `/copy img` copies the file path of the last generated image. |
 | `/save [file.md]` | *(none)* | Exports the current chat history to a Markdown file. Defaults to `agx-chat-<id>.md` if no filename is specified. |

@@ -18,9 +18,12 @@ a plain chat with that model instead.
 | `read_url` | Reads a public web page as text | To check a search result properly before relying on it |
 | `list_files` | Lists the folder you started `agx` in (two levels deep) | Questions about "this project", "my code" |
 | `read_file` | Reads a text, code or PDF file from that folder | Reviewing, explaining or fixing your files |
+| `write_file` | Creates or replaces a file in that folder, after you approve | Building things for you: code, notes, pages |
+| `make_dir` | Creates a folder there, after you approve | Setting up a project's structure |
 | `run_code` | Compiles and runs code in a sandbox, after you approve | Testing code before presenting it, checking maths, analysing data |
 | `remember` | Saves a lasting fact to long-term memory | When you tell it something about yourself or your work |
 | `use_skill` | Loads a skill's instructions | Before a kind of task a skill covers |
+| `project_note` | Adds a note to the open project | After a decision or a finished piece of work |
 
 Every tool step shows as a line under the answer — in `agx` as
 `⎿ searched Wikipedia for "…" · 6 results`, in the web app as a chip — and
@@ -76,6 +79,47 @@ In `agx`, when the assistant wants to run code it shows the code and asks
 `Run this python in the sandbox (no network, 20 s)? [Y/n/a=always]`. `a` (or
 `/autorun on`) stops it asking for the rest of the chat; it still runs in the
 sandbox.
+
+## Creating files and folders
+
+In `agx` the assistant can create and change files and folders, but only
+inside the folder you started it in (or the open project's folder): paths
+with `../`, absolute paths and symlinks that lead outside are refused. Before
+every write you see the file, highlighted, and where it goes:
+
+```text
+? Create site/index.html in ~/my-site (21 lines)?   y yes  n no  a always
+```
+
+`a` stops asking about files for the rest of the chat (code has its own
+`a`). The web app and the API cannot write files.
+
+## Projects
+
+A project keeps its context so you can come back to it any day:
+
+```bash
+agx project lab-records "finish the DSA and OOP lab records"   # start or open one
+agx projects                                                   # list them
+```
+
+Each project has a **goal**, running **notes**, its own **folder of files**
+(`state/projects/<name>/files`) and its own **chats**. Opening it shows a card
+with all of that, carries on its latest chat, and tells the assistant the
+goal, the notes and the files, so it picks up where you stopped. The
+assistant adds notes itself (`project_note`) when something is decided or
+done; its file tools work in the project's folder.
+
+| Command | Does |
+|---|---|
+| `/project name` | opens a project, creating it if new (`/project name: goal` sets the goal too) |
+| `/project` | shows the open project's card |
+| `/project close` | leaves it (notes and files are kept) |
+| `/project delete name` | deletes a project with its notes and files, after asking |
+| `/projects` | lists them, newest first |
+| `/goal text` | sets the goal |
+| `/note text` | adds a note; `/note` alone lists them |
+| `agx -p name` | starts agx in a project |
 
 ## Artifacts
 
@@ -138,6 +182,8 @@ loads one when it fits, and every skill is also a command:
 | `explain` | code, errors or concepts at your level |
 | `learn` | a lesson with runnable examples and a quiz |
 | `study` | revision sheets with practice questions |
+| `mcq` | multiple-choice questions: works each out, rules out the wrong options, gives an answer key |
+| `project` | how to work inside a project and keep its notes current |
 | `math` | step by step, checked numerically |
 | `data` | analyse a CSV or JSON file with Python |
 | `sql` · `regex` · `shell` · `git` · `docker` · `api-design` | each tool done properly |
