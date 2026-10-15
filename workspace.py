@@ -50,7 +50,7 @@ def state():
         })
     tiers = {}
     for t in TIERS:
-        p, m = providers.pick(t)
+        p, m = providers.pick(t, fast=True)
         tiers[t] = {"provider": p or "", "model": m or ""}
     tasks = []
     for task, spec in RECOMMEND.items():
