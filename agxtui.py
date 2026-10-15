@@ -33,7 +33,9 @@ from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UICo
 from prompt_toolkit.layout.dimension import Dimension
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
-from prompt_toolkit.mouse_events import MouseEventType
+from prompt_toolkit.layout.utils import explode_text_fragments
+from prompt_toolkit.mouse_events import MouseButton, MouseEventType
+from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.styles import Style
 from prompt_toolkit.widgets import TextArea
 from rich.color import ColorType
@@ -344,12 +346,97 @@ class Capture(io.TextIOBase):
 
 
 # ------------------------------------------------------------------ the view
+PLACEHOLDER = "\U0010eeee"                     # a cell of a kitty picture
+SELECTED = " bg:#2b4f8a"
+
+
+def cells(line):
+    """(style, char, column, width) for each character of a fragment line."""
+    out, col = [], 0
+    for frag in explode_text_fragments(line):
+        style, ch = frag[0], frag[1]
+        w = get_cwidth(ch)
+        out.append((style, ch, col, w))
+        col += w
+    return out
+
+
 class ChatView(UIControl):
     """The scrolling conversation. `ui.top` is None while following the
-    newest line, or the first line shown once you scroll up."""
+    newest line, or the first line shown once you scroll up.
+
+    The app takes the mouse (for the wheel), so the terminal cannot select
+    text itself; this does it instead: drag to select, double-click for a
+    word, triple-click for a line, and the text is copied on release."""
 
     def __init__(self, ui):
         self.ui = ui
+        self.sel = None                          # [anchor, head], each (line, column) in the whole conversation
+        self.dragging = False
+        self.clicks = (0.0, None, 0)             # time, place and count of the last click
+        self.lines = []
+
+    def _range(self):
+        a, b = self.sel
+        return (a, b) if a <= b else (b, a)
+
+    def _mark(self, n, line):
+        lo, hi = self._range()
+        return [(st + SELECTED if lo <= (n, col) <= hi else st, ch) for st, ch, col, w in cells(line)]
+
+    def selected_text(self):
+        lo, hi = self._range()
+        out = []
+        for n in range(lo[0], min(hi[0], len(self.lines) - 1) + 1):
+            text, after_pic = "", False
+            for st, ch, col, w in cells(self.lines[n]):
+                if ch == PLACEHOLDER:
+                    after_pic = True
+                    continue
+                if after_pic and w == 0:         # the picture's row and column marks
+                    continue
+                after_pic = False
+                if lo <= (n, col) <= hi:
+                    text += ch
+            start_col = lo[1] if n == lo[0] else 0
+            if start_col <= MARGIN + 3:          # the line's start: drop the reply gutter and the code rule
+                text = re.sub(r"^ ?(?:● |  )?(?:│ ?)?", "", text)
+            out.append(text.rstrip())
+        return "\n".join(out).strip("\n")
+
+    def _word(self, n, col):
+        row = cells(self.lines[n]) if 0 <= n < len(self.lines) else []
+        idx = next((i for i, c in enumerate(row) if c[2] <= col < c[2] + max(1, c[3])), None)
+        if idx is None:
+            return None
+        word = lambda c: c[1].isalnum() or c[1] in "_-./:~@#%+="
+        if not word(row[idx]):
+            return [(n, row[idx][2]), (n, row[idx][2])]
+        i = j = idx
+        while i > 0 and word(row[i - 1]):
+            i -= 1
+        while j < len(row) - 1 and word(row[j + 1]):
+            j += 1
+        return [(n, row[i][2]), (n, row[j][2])]
+
+    def copy(self):
+        text = self.selected_text()
+        if not text.strip():
+            return
+        ui = self.ui
+
+        def run():
+            ok = False
+            try:
+                ok = ui.agx.copy_text(text)
+            except Exception:
+                pass
+            if not ok:                           # no clipboard tool: ask the terminal to copy it (OSC 52)
+                import base64
+                ui.app.output.write_raw("\x1b]52;c;" + base64.b64encode(text.encode()).decode() + "\x07")
+                ui.app.output.flush()
+            ui.toast(f"copied {len(text)} character{'s' if len(text) != 1 else ''}")
+        threading.Thread(target=run, daemon=True).start()
 
     def is_focusable(self):
         return False
@@ -364,16 +451,51 @@ class ChatView(UIControl):
         if ui.top is not None and top >= total - height:
             ui.top = None                       # back at the bottom: follow again
         ui.home_shown = top < ui.home_rows
+        ui.view_top, self.lines = top, lines
         shown = lines[top:top + height]
+        if self.sel:
+            lo, hi = self._range()
+            shown = [self._mark(top + i, ln) if lo[0] <= top + i <= hi[0] else ln for i, ln in enumerate(shown)]
         return UIContent(get_line=lambda i: shown[i], line_count=len(shown), show_cursor=False)
 
     def mouse_handler(self, ev):
-        if ev.event_type == MouseEventType.SCROLL_UP:
-            self.ui.scroll(-3)
-        elif ev.event_type == MouseEventType.SCROLL_DOWN:
-            self.ui.scroll(3)
+        ui, kind = self.ui, ev.event_type
+        if kind == MouseEventType.SCROLL_UP:
+            ui.scroll(-3)
+            return None
+        if kind == MouseEventType.SCROLL_DOWN:
+            ui.scroll(3)
+            return None
+        y = max(0, min(ev.position.y, ui.view_h - 1))
+        here = (min(ui.view_top + y, max(0, len(self.lines) - 1)), max(0, ev.position.x))
+        if kind == MouseEventType.MOUSE_DOWN and ev.button == MouseButton.LEFT:
+            t, where, count = self.clicks
+            count = count + 1 if time.time() - t < 0.45 and where == here else 1
+            self.clicks = (time.time(), here, count)
+            if count == 2:                       # a word
+                self.sel, self.dragging = self._word(*here), False
+                self.copy()
+            elif count >= 3:                     # the whole line
+                self.sel, self.dragging = [(here[0], 0), (here[0], 10 ** 6)], False
+                self.copy()
+            else:
+                self.sel, self.dragging = [here, here], True
+        elif kind == MouseEventType.MOUSE_MOVE and self.dragging and self.sel:
+            if ev.position.y <= 0:               # dragging past the edge scrolls
+                ui.scroll(-1)
+            elif ev.position.y >= ui.view_h - 1:
+                ui.scroll(1)
+            self.sel[1] = here
+        elif kind == MouseEventType.MOUSE_UP:
+            if self.dragging:
+                self.dragging = False
+                if self.sel and self.sel[0] != self.sel[1]:
+                    self.copy()
+                else:
+                    self.sel = None              # a plain click clears the selection
         else:
             return NotImplemented
+        ui.refresh()
         return None
 
 
@@ -387,6 +509,7 @@ class TUI:
         self.reply = None                        # the reply streaming in now
         self.home_rows, self.home_shown = 0, True    # the home card's height, and whether any of it is on screen
         self.kitty, self.images, self.width = kitty_images(), [], 100
+        self.toast_msg, self.view_top = None, 0
         self.stop_ev = threading.Event()
         self.last_cc = 0.0
         self.note_text = ""
@@ -436,6 +559,15 @@ class TUI:
         if self.top >= self.total - self.view_h:
             self.top = None
         self.app.invalidate()
+
+    def toast(self, text, secs=2.0):
+        """A short note in the status line, e.g. after copying."""
+        self.toast_msg = (text, time.time() + secs)
+        self.refresh()
+        try:
+            self.app.loop.call_soon_threadsafe(self.app.loop.call_later, secs + 0.1, self.refresh)
+        except Exception:
+            pass
 
     def refresh(self):
         try:
@@ -742,6 +874,8 @@ class TUI:
                 self.stop()
             elif self.ta.buffer.complete_state:
                 self.ta.buffer.cancel_completion()
+            elif self.view.sel:
+                self.view.sel = None
 
         @kb.add("c-c")
         def _(e):
@@ -803,6 +937,8 @@ class TUI:
                 if self.queue:
                     out.append(("class:warn", f"  · {len(self.queue)} queued"))
                 return out
+            if self.toast_msg and time.time() < self.toast_msg[1]:
+                return [("class:ok", " ✓ " + self.toast_msg[0])]
             if self.queue:
                 return [("class:hint", f" {len(self.queue)} message{'s' if len(self.queue) != 1 else ''} queued · esc to drop")]
             if self.top is not None:
@@ -826,7 +962,7 @@ class TUI:
 
         def hints_right():
             pairs = ([("esc", "stop"), ("pgup", "scroll"), ("enter", "queue")] if self.busy else
-                     [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("pgup", "scroll")])
+                     [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("drag", "copy"), ("pgup", "scroll")])
             out = []
             for k, v in pairs:
                 out += [("class:key", k), ("class:hint", f" {v}  ")]
@@ -840,6 +976,8 @@ class TUI:
             VSplit([Window(width=MARGIN), side(), Window(width=1), self.ta, Window(width=1), side(), Window(width=1)]),
             VSplit([Window(width=MARGIN), line("╰", width=1), line("─"), line("╯", width=1), Window(width=1)]),
         ])
+        self.view = ChatView(self)
+
         def header():
             # ✕ AGX at the top left once the big logo has scrolled away; the
             # X morphs while a reply is coming, like the spinner
@@ -857,7 +995,7 @@ class TUI:
         body = HSplit([
             ConditionalContainer(VSplit([fixed(header), Window(height=1), fixed(header_right)]),
                                  filter=Condition(lambda: not self.home_shown)),
-            Window(ChatView(self), wrap_lines=False, always_hide_cursor=True),
+            Window(self.view, wrap_lines=False, always_hide_cursor=True),
             Window(FormattedTextControl(status_line), height=1),
             ConditionalContainer(box, filter=~asking),
             VSplit([fixed(hints_left), Window(height=1), fixed(hints_right), Window(width=1)], style="class:bar"),
@@ -868,7 +1006,7 @@ class TUI:
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2, "fg": FG,
             "brand": f"bold {FG}", "brandx": f"bold {BLUE}",
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
-            "warn": "#fbbf24 bold", "auto-suggestion": DIM,
+            "warn": "#fbbf24 bold", "ok": "#4ade80", "auto-suggestion": DIM,
             "completion-menu": "bg:#0e1219", "completion-menu.completion": f"bg:#0e1219 {FG2}",
             "completion-menu.completion.current": "bg:#1b2a45 #ffffff bold",
             "completion-menu.meta.completion": f"bg:#0e1219 {DIM}",
