@@ -5,6 +5,22 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# Run straight from the web (curl -fsSL …/install.sh | bash): fetch AGX first,
+# then carry on from the copy. AGX_HOME picks the folder (default ~/agx),
+# AGX_REPO another source (a fork, or a local copy).
+if [ ! -f "$DIR/agx.py" ]; then
+  DEST="${AGX_HOME:-$HOME/agx}"
+  command -v git >/dev/null 2>&1 || { echo "  git is required to fetch AGX"; exit 1; }
+  if [ -d "$DEST/.git" ]; then
+    echo "  updating AGX in $DEST"
+    git -C "$DEST" pull --ff-only -q
+  else
+    echo "  fetching AGX into $DEST"
+    git clone -q --depth 1 "${AGX_REPO:-https://github.com/nithin2719-commits/AGX.git}" "$DEST"
+  fi
+  exec bash "$DEST/install.sh"
+fi
+
 blue() { printf '\033[1;38;2;79;140;255m%s\033[0m' "$1"; }
 ok()   { printf '  \033[38;2;74;222;128m✓\033[0m %s\n' "$1"; }
 warn() { printf '  \033[38;2;251;191;36m!\033[0m %s\n' "$1"; }
@@ -39,7 +55,9 @@ esac
 
 # ---------------------------------------------------------------- dashboard
 UNIT="$HOME/.config/systemd/user/agent-dashboard.service"
-if [ -f "$UNIT" ]; then
+if [ -n "${AGX_NO_SERVICE:-}" ]; then
+  ok "no service (AGX_NO_SERVICE): start the dashboard with  python3 $DIR/dashboard.py"
+elif [ -f "$UNIT" ]; then
   ok "dashboard service already installed"
 elif command -v systemctl >/dev/null 2>&1; then
   PYD="$DIR/.venv/bin/python"; [ -x "$PYD" ] || PYD="$PY"
