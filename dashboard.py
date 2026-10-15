@@ -1080,6 +1080,11 @@ if __name__ == "__main__":
             print(f"Restart with:  pkill -f dashboard.py && python3 {__file__}")
             raise SystemExit(0)
         raise
+    try:                                         # routines run here: this service is always on
+        import routines
+        routines.start_scheduler()
+    except Exception as e:
+        print(f"routines are off: {e}")
     with srv as s:
         print(f"Agent Team dashboard -> http://localhost:{PORT}  (Ctrl+C to stop)")
         try:
