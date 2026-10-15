@@ -549,7 +549,7 @@ body.side-closed .menu{display:inline-grid}
 .gcap small{font:500 11.5px/1 var(--code);color:var(--mute)}
 @media (hover:hover){.gtile:hover img{transform:scale(1.03)}.gtile:hover .gcap{opacity:1}}
 .gtile:focus-visible .gcap{opacity:1}
-@media (hover:none){.gcap{opacity:1}}
+@media (hover:none){.gcap{opacity:1;padding:22px 9px 7px;gap:0}.gcap span{font-size:11.5px;line-height:1.35;-webkit-line-clamp:2}.gcap small{display:none}}
 .gempty{max-width:440px;margin:12vh auto 0;text-align:center;display:grid;justify-items:center;gap:12px}
 .gempty>.i{width:40px;height:40px;color:var(--accent)}
 .gempty h2{font:700 30px/1 var(--sign);letter-spacing:.01em}
