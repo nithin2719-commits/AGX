@@ -525,7 +525,7 @@ AGX supports four image engines across NVIDIA NIM, Pollinations, and Hugging Fac
 |---|---|---|---|---|
 | `flux-fast` | `black-forest-labs/flux.2-klein-4b` | NVIDIA NIM | `NVIDIA_API_KEY` | Fast (2–5 seconds). Max 1,062,400 pixels. |
 | `pollinations` | `default` | Pollinations | None (anonymous) | Fast (few seconds). Lower detail. |
-| `hf-flux` | `black-forest-labs/FLUX.1-schnell` | Hugging Face | `HF_TOKEN` | Moderate. |
+| `hf-flux` | `black-forest-labs/FLUX.1-schnell` | Hugging Face Space | None (`HF_TOKEN` raises the daily ZeroGPU quota) | About 6 seconds. Returns WebP. |
 | `flux-dev` | `black-forest-labs/flux.1-dev` | NVIDIA NIM | `NVIDIA_API_KEY` | High detail (28 steps, ~45 seconds). |
 
 ### Automatic engine fallback
@@ -533,8 +533,8 @@ AGX supports four image engines across NVIDIA NIM, Pollinations, and Hugging Fac
 When `model: "auto"` is specified, engines are attempted in the following sequence:
 
 1. `flux-fast`
-2. `pollinations`
-3. `hf-flux`
+2. `hf-flux`
+3. `pollinations`
 4. `flux-dev`
 
 If a specific engine is requested, that engine is attempted first; if it fails or is resting, AGX falls back through the remaining engines in the auto list.
