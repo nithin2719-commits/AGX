@@ -12,7 +12,7 @@
 
 **One router over every free model tier, with FLUX images, vision and a crew of coding agents.<br>No per-token bills: free tiers and your own machine only.**
 
-[Install](#install) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [Images](#images) · [The crew](#the-crew) · [Docs](docs/)
+[Install](#install) · [Assistant](#the-assistant) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [Images](#images) · [The crew](#the-crew) · [Docs](docs/)
 
 <br>
 
@@ -29,7 +29,7 @@ is busy, slow or out of quota. You reach it three ways:
 
 | | |
 |---|---|
-| **`agx`** in your terminal | Chat with Markdown and syntax highlighting, draw images inline (kitty, Ghostty, WezTerm), ask about screenshots, pipe files in. |
+| **`agx`** in your terminal | An assistant that searches the web, reads your files, runs code in a sandbox and remembers you; images drawn inline (kitty, Ghostty, WezTerm); 26 skills as slash commands. |
 | **The dashboard** at `localhost:8765` | A chat app with image mode, a gallery, model and key management — and the control room for your agent crew. |
 | **`/v1`** | An OpenAI-compatible API. Point any OpenAI SDK, opencode, or your own scripts at it and every free model is one `base_url` away. |
 
@@ -59,6 +59,27 @@ FLUX), [Ollama](https://ollama.com) (private local models). Keys go in through
 the dashboard's **Models & keys** panel and are stored in `config.env` (mode 600).
 
 ---
+
+## The assistant
+
+On Auto, AGX is not just a chat model: it has **tools** and uses them.
+
+- **Web search and reading pages**, with the sources listed under the answer
+  (Tavily, Brave or your SearXNG with a free key; Wikipedia with none).
+- **Your files**: it lists and reads the folder you started `agx` in, PDFs too.
+- **A code sandbox**: Python, JavaScript, Bash, C, C++, Java, Go and Rust run
+  in bubblewrap with no network and no access to your home folder, only after
+  you say yes (`agx`) or press **Run** (web).
+- **Artifacts**: every code block it writes is saved; `/run 1` compiles and
+  runs it, `/show 1` prints it, `/write 1 main.c` puts it in your folder.
+- **Memory**: it remembers what you tell it about yourself across chats.
+- **26 skills**, each also a command: `/plan`, `/research`, `/debug`,
+  `/code-review`, `/write-tests`, `/diagram` (drawn as a Mermaid diagram in the
+  web app), `/webapp`, `/learn`, `/study`, `/sql`, `/git` … and your own in
+  `~/.agx/skills`.
+- **Saved conversations** shared by the terminal and the web app.
+
+Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
 
 ## The terminal
 
