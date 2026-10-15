@@ -50,7 +50,9 @@ def _now():
 # ------------------------------------------------------------------ models
 def models():
     out = [{"id": "agx/auto", "object": "model", "created": 0, "owned_by": "agx",
-            "description": "best free model for the job, with automatic fallback"}]
+            "description": "best free model for the job, with automatic fallback"},
+           {"id": "agx/agent", "object": "model", "created": 0, "owned_by": "agx",
+            "description": "the assistant with tools: web search, page reading, memory and skills"}]
     out += [{"id": f"agx/{t}", "object": "model", "created": 0, "owned_by": "agx",
              "description": f"the {t} tier"} for t in TIERS]
     out += [{"id": f"agx/{k}", "object": "model", "created": 0, "owned_by": "agx",
@@ -71,6 +73,8 @@ def route(model, has_image):
     name = model[4:] if model.startswith("agx/") else model
     if name in ("", "auto", "default"):
         return ("vision" if has_image else "big"), None, "agx/auto"
+    if name == "agent" and not has_image:      # the assistant with web search, memory and skills
+        return "big", None, "agx/agent"
     if name in TIERS:
         return ("vision" if has_image else name), None, f"agx/{name}"
     if name in RECOMMEND and not has_image:
@@ -222,6 +226,12 @@ def chat(body):
         temp = 0.3
     yield "label", label
     yield "prompt_tokens", sum(_tokens(m["content"]) for m in msgs)
+    if label == "agx/agent":
+        import agent
+        for kind, val in agent.run(msgs, tools=("web_search", "read_url", "remember", "use_skill")):
+            if kind in ("model", "delta", "done", "error"):
+                yield kind, val
+        return
     yield from providers.chat_stream(msgs, tier=tier, prefer=prefer, temperature=temp)
 
 
