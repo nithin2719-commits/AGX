@@ -415,7 +415,9 @@ def do_action(body):
     name = body.get("project", "")
     proj = proj_by_name(name) if name else None
 
-    if act.startswith("ws_"):
+    # The chat, image and assistant actions live in workspace.py.
+    if act.startswith("ws_") or act in ("chat_list", "chat_get", "chat_save", "chat_delete", "run_code",
+                                        "assistant", "memory_edit"):
         # The Workspace tab: free-model chat, vision, keys, image generation.
         import workspace
         fn = workspace.ACTIONS.get(act)
