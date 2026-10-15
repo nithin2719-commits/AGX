@@ -1,0 +1,787 @@
+"""The full-screen agx: the conversation fills the terminal window and
+scrolls inside it, the input box stays at the bottom, and the whole screen is
+redrawn from the conversation itself on every change, so resizing the window,
+switching tabs or a reply longer than the screen never leaves anything
+behind.
+
+    ┌──────────────────────────────────────────────────────────┐
+    │ welcome card · messages · replies · tool steps · output  │  scrolls: wheel, PgUp/PgDn
+    │                                                          │
+    │ ✕ Writing…  model · 3s · esc to stop                     │  status
+    │ ╭─ ✕ auto ───────────────────────────────────────────╮   │
+    │ │ › message                                          │   │  input
+    │ ╰────────────────────────────────────────────────────╯   │
+    │  agx  2 messages · local          enter send · / cmds    │  hints
+    └──────────────────────────────────────────────────────────┘
+
+agx.py stays in charge of what happens; this module only draws it. Output
+that agx prints with Rich while the app runs is captured into the
+conversation, and the work for each message runs in a thread so the screen
+keeps drawing, scrolling and taking input (a message typed while a reply is
+still coming is queued).
+"""
+import asyncio, io, os, queue, re, sys, threading, time
+
+from prompt_toolkit.application import Application
+from prompt_toolkit.data_structures import Point
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.formatted_text import ANSI, to_formatted_text
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import ConditionalContainer, Float, FloatContainer, HSplit, Layout, VSplit, Window
+from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
+from prompt_toolkit.layout.dimension import Dimension
+from prompt_toolkit.layout.menus import CompletionsMenu
+from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
+from prompt_toolkit.mouse_events import MouseEventType
+from prompt_toolkit.styles import Style
+from prompt_toolkit.widgets import TextArea
+from rich.color import ColorType
+from rich.console import Console, Group
+from rich.padding import Padding
+from rich.syntax import Syntax
+from rich.text import Text
+from rich.theme import Theme
+
+import agxui
+from agxui import BLUE, DIM, FG, FG2, LINE, MUTE
+
+MARGIN = 1                       # columns left of everything in the conversation
+_STYLES = {}
+
+
+def pt_style(st):
+    """A Rich style as a prompt_toolkit style string (cached)."""
+    if st is None:
+        return ""
+    got = _STYLES.get(st)
+    if got is not None:
+        return got
+    parts = []
+    if st.color is not None and st.color.type != ColorType.DEFAULT:
+        parts.append("fg:" + st.color.get_truecolor().hex)
+    if st.bgcolor is not None and st.bgcolor.type != ColorType.DEFAULT:
+        parts.append("bg:" + st.bgcolor.get_truecolor(foreground=False).hex)
+    for flag in ("bold", "italic", "underline", "strike", "reverse"):
+        if getattr(st, flag):
+            parts.append(flag)
+    _STYLES[st] = out = " ".join(parts)
+    return out
+
+
+# ------------------------------------------------------------------ items
+class Item:
+    """One thing in the conversation. lines(ui, width) returns fragment lines;
+    most items cache them per width, so only what changed is re-rendered."""
+    gap = True                   # a blank line after it
+
+    def __init__(self):
+        self.cache = {}
+
+    def lines(self, ui, width):
+        got = self.cache.get(width)
+        if got is None:
+            got = self.cache[width] = self.build(ui, width)
+        return got
+
+    def build(self, ui, width):
+        return []
+
+
+class Card(Item):
+    """The welcome card; the logo dances for its first 1.7 s."""
+
+    def __init__(self, info):
+        super().__init__()
+        self.info, self.t0 = info, time.time()
+
+    def animating(self):
+        return agxui.animate() and (time.time() - self.t0) * agxui.SPEED < agxui.Logo.DURATION
+
+    def lines(self, ui, width):
+        if self.animating() or self.info.get("pending"):
+            t = (time.time() - self.t0) * agxui.SPEED
+            return ui.render(agxui.welcome_card(None, self.info, t if t < agxui.Logo.DURATION else None, width=width), width)
+        return super().lines(ui, width)
+
+    def build(self, ui, width):
+        return ui.render(agxui.welcome_card(None, self.info, width=width), width)
+
+
+class User(Item):
+    """What you sent: a soft band across the width with a blue ›."""
+
+    def __init__(self, text, attach=None):
+        super().__init__()
+        self.text, self.attach = text, attach
+
+    def build(self, ui, width):
+        t = Text.assemble(("› ", f"bold {BLUE}"), (self.text, FG))
+        if self.attach:
+            t.append(f"  📎 {os.path.basename(self.attach)}", style=MUTE)
+        return ui.render(Padding(t, (0, 1), style="on #141b27", expand=True), width)
+
+
+class Ansi(Item):
+    """Output agx printed (a table, a list, a message), kept as it was drawn."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+
+    def add(self, text):
+        text = re.sub(r"\x1b\][^\x07\x1b]*(\x07|\x1b\\)", "", text)        # links
+        text = re.sub(r"\x1b\[\?[0-9;]*[hl]|\x1b\[[0-9;]*[ABCDJKH]", "", text)  # cursor moves
+        line = []
+        for style, frag in to_formatted_text(ANSI(text)):
+            parts = frag.split("\n")
+            for i, p in enumerate(parts):
+                if i:
+                    self.rows.append(line)
+                    line = []
+                if p:
+                    line.append((style, p))
+        if line:
+            self.rows.append(line)
+        self.cache.clear()
+
+    def build(self, ui, width):
+        return list(self.rows)
+
+
+class Picture(Item):
+    """A picture drawn with half blocks, scaled to the window."""
+
+    def __init__(self, path, cols=None):
+        super().__init__()
+        self.path, self.cols = path, cols
+
+    def build(self, ui, width):
+        try:
+            from PIL import Image
+            im = Image.open(self.path).convert("RGB")
+        except Exception:
+            return [[("fg:" + DIM, f"  [picture: {self.path}]")]]
+        w = max(8, min(self.cols or 80, width - 4))
+        h = max(2, int(im.height * w / im.width / 2) * 2)
+        im = im.resize((w, h))
+        px = im.load()
+        rows = []
+        for y in range(0, h, 2):
+            line = [("", "  ")]
+            for x in range(w):
+                a, b = px[x, y], px[x, y + 1]
+                line.append((f"fg:#{a[0]:02x}{a[1]:02x}{a[2]:02x} bg:#{b[0]:02x}{b[1]:02x}{b[2]:02x}", "▀"))
+            rows.append(line)
+        return rows
+
+
+class Reply(Item):
+    """An answer as it streams: text, tool steps and program output in the
+    order they happened. Finished Markdown blocks are rendered once."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []          # ["md", text] or ["note", renderable]
+        self.footer = None
+        self.blocks = {}         # (source, width) -> lines
+
+    def write(self, delta):
+        if self.parts and self.parts[-1][0] == "md":
+            self.parts[-1][1] += delta
+        else:
+            self.parts.append(["md", delta])
+
+    def note(self, renderable):
+        self.parts.append(["note", renderable])
+
+    def _md(self, ui, text, width, first):
+        out, lines = [], text.split("\n")
+        found = agxui.blocks(text) if text.strip() else []
+        for i, (a, b, kind, _) in enumerate(found):
+            src = "\n".join(lines[a:b if i < len(found) - 1 else len(lines)])
+            key = (src, width)
+            got = self.blocks.get(key) if i < len(found) - 1 else None
+            if got is None:
+                got = ui.render(agxui.MD(src, code_theme="monokai"), width - 2)
+                if i < len(found) - 1:
+                    self.blocks[key] = got
+            if out:
+                out.append([])
+            out += got
+        dot = [("fg:" + BLUE + " bold", "● ")]
+        return [(dot if (first and j == 0) else [("", "  ")]) + ln for j, ln in enumerate(out)]
+
+    def lines(self, ui, width):
+        out, first = [], True
+        for kind, val in self.parts:
+            if kind == "md":
+                got = self._md(ui, val, width, first)
+                if got:
+                    if out:
+                        out.append([])
+                    out += got
+                    first = False
+            else:
+                out += ui.render(val, width)
+        if self.footer:
+            out.append([("fg:" + DIM, "  ⎿  " + self.footer)])
+        return out
+
+
+# ------------------------------------------------------------------ captured output
+class Capture(io.TextIOBase):
+    """Stands in for stdout/stderr while the app runs: whole lines become
+    an Ansi item in the conversation instead of being written over it."""
+
+    def __init__(self, ui):
+        self.ui, self.buf = ui, ""
+
+    def writable(self):
+        return True
+
+    def isatty(self):
+        return False
+
+    def write(self, s):
+        self.buf += s
+        if "\n" in self.buf:
+            done, _, self.buf = self.buf.rpartition("\n")
+            self.ui.add_output(done + "\n")
+        return len(s)
+
+    def flush(self):
+        if self.buf:
+            self.ui.add_output(self.buf + "\n")
+            self.buf = ""
+
+    def fileno(self):
+        raise io.UnsupportedOperation("captured")
+
+
+# ------------------------------------------------------------------ the view
+class ChatView(UIControl):
+    """The scrolling conversation. `ui.top` is None while following the
+    newest line, or the first line shown once you scroll up."""
+
+    def __init__(self, ui):
+        self.ui = ui
+
+    def is_focusable(self):
+        return False
+
+    def create_content(self, width, height):
+        ui = self.ui
+        lines = ui.all_lines(width)
+        total = len(lines)
+        ui.view_h, ui.total = height, total
+        top = max(0, total - height) if ui.top is None else max(0, min(ui.top, max(0, total - height)))
+        if ui.top is not None and top >= total - height:
+            ui.top = None                       # back at the bottom: follow again
+        shown = lines[top:top + height]
+        return UIContent(get_line=lambda i: shown[i], line_count=len(shown), show_cursor=False)
+
+    def mouse_handler(self, ev):
+        if ev.event_type == MouseEventType.SCROLL_UP:
+            self.ui.scroll(-3)
+        elif ev.event_type == MouseEventType.SCROLL_DOWN:
+            self.ui.scroll(3)
+        else:
+            return NotImplemented
+        return None
+
+
+class TUI:
+    def __init__(self, agx, be, s):
+        self.agx, self.be, self.s = agx, be, s
+        self.items, self.lock = [], threading.RLock()
+        self.top, self.view_h, self.total = None, 20, 0
+        self.busy, self.status, self.queue = False, None, []
+        self.ask_state = None                    # a question waiting for y/n/a
+        self.stop_ev = threading.Event()
+        self.last_cc = 0.0
+        self.note_text = ""
+        self.out_item = None                     # the Ansi item output is going into
+        self.rcon = Console(file=io.StringIO(), force_terminal=True, color_system="truecolor",
+                            theme=Theme(agx.THEME), highlight=False, width=100)
+        self.app = self._build()
+
+    # -- drawing helpers
+    def render(self, renderable, width):
+        opts = self.rcon.options.update(width=max(10, width), height=None)
+        out = []
+        for ln in self.rcon.render_lines(renderable, opts, pad=False):
+            frags = [(pt_style(x.style), x.text) for x in ln if not x.control]
+            while frags and not frags[-1][1].strip() and "bg:" not in frags[-1][0]:
+                frags.pop()
+            out.append(frags)
+        return out
+
+    def all_lines(self, width):
+        inner = max(20, width - MARGIN - 1)
+        self.agx.con.width = self.agx.err.width = inner
+        pad = [("", " " * MARGIN)]
+        out = []
+        with self.lock:
+            items = list(self.items)
+        for it in items:
+            try:
+                got = it.lines(self, inner)
+            except Exception as e:                # never let one item break the screen
+                got = [[("fg:#f87171", f"  (could not draw this: {e})")]]
+            out += [pad + ln for ln in got]
+            if it.gap and got:
+                out.append([])
+        return out
+
+    def scroll(self, n):
+        if self.top is None:
+            if n >= 0:
+                return
+            self.top = max(0, self.total - self.view_h)
+        self.top = max(0, self.top + n)
+        if self.top >= self.total - self.view_h:
+            self.top = None
+        self.app.invalidate()
+
+    def refresh(self):
+        try:
+            self.app.invalidate()
+        except Exception:
+            pass
+
+    # -- the conversation
+    def add(self, item):
+        with self.lock:
+            self.items.append(item)
+            self.out_item = None
+        self.refresh()
+        return item
+
+    def add_output(self, text):
+        with self.lock:
+            if self.out_item is None or not self.items or self.items[-1] is not self.out_item:
+                self.out_item = Ansi()
+                self.items.append(self.out_item)
+            self.out_item.add(text)
+        self.refresh()
+
+    def add_user(self, text, attach=None):
+        self.add(User(text, attach))
+
+    def add_picture(self, path, cols=None):
+        self.add(Picture(path, cols))
+
+    def add_card(self, info, fetch=None):
+        card = self.add(Card(info))
+        if fetch:
+            info["pending"] = True
+
+            def run():
+                try:
+                    info.update(fetch())
+                except Exception as e:
+                    info["error"] = str(e)
+                info.pop("pending", None)
+                card.cache.clear()
+                self.refresh()
+            threading.Thread(target=run, daemon=True).start()
+
+    def clear(self):
+        with self.lock:
+            self.items, self.out_item, self.top = [], None, None
+        self.refresh()
+
+    def replay(self, log, n=8):
+        """Show the end of a reopened chat."""
+        for m in log[-n:]:
+            if m["role"] == "user":
+                self.add_user(m.get("content", ""), m.get("image"))
+            elif m.get("kind") == "image" and m.get("image") and os.path.exists(m["image"]):
+                self.add_picture(m["image"], 40)
+            else:
+                r = Reply()
+                r.write(m.get("content") or "")
+                r.footer = m.get("model") or None
+                self.add(r)
+
+    # -- questions from the worker
+    def confirm(self, question, keys="yna"):
+        """Ask a y/n(/a) question at the bottom and wait for the key."""
+        ev = threading.Event()
+        self.ask_state = {"q": question, "ev": ev, "ans": "n", "keys": keys}
+        self.refresh()
+        ev.wait()
+        ans = self.ask_state["ans"]
+        self.ask_state = None
+        self.refresh()
+        return ans
+
+    def answer(self, key):
+        st = self.ask_state
+        if st:
+            st["ans"] = key
+            st["ev"].set()
+
+    # -- a reply streaming in (called from agx.stream_reply in the worker)
+    def stream(self, gen, info=None):
+        agx = self.agx
+        text, model, error, t0, used = "", "", "", time.time(), []
+        if info is not None:
+            info["tools"] = used
+        reply = self.add(Reply())
+        sh = agxui.Shimmer(detail=lambda: agx.short_model(model), hint="esc to stop")
+        self.status = sh
+        q = queue.Queue()
+        self.stop_ev.clear()
+        dropped = threading.Event()
+
+        def pump():                               # read the stream next to us, so esc stops at once
+            try:
+                for ev in gen:
+                    if dropped.is_set():
+                        break
+                    q.put(ev)
+            except Exception as e:
+                q.put(("error", str(e)))
+            finally:
+                q.put(None)
+                if dropped.is_set():
+                    try:
+                        gen.close()
+                    except Exception:
+                        pass
+        threading.Thread(target=pump, daemon=True).start()
+        stopped = False
+        while True:
+            if self.stop_ev.is_set():
+                stopped = True
+                dropped.set()
+                break
+            try:
+                ev = q.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if ev is None:
+                break
+            kind, val = ev
+            if kind == "model":
+                model = val
+            elif kind == "delta":
+                text += val
+                sh.verb = "Writing"
+                with self.lock:
+                    reply.write(val)
+            elif kind == "tool":
+                sh.verb = agx.TOOL_VERB.get(val["name"], "Working")
+                arg = val["args"].get("query") or val["args"].get("url") or val["args"].get("path") or ""
+                sh.detail = (lambda a=arg: a[:60])
+            elif kind == "tool_done":
+                sh.verb, sh.detail = None, (lambda: agx.short_model(model))
+                used.append(val["summary"])
+                with self.lock:
+                    reply.note(Text("  ⎿  " + val["summary"], style="#f87171" if val.get("error") else DIM))
+                    if val["name"] == "run_code":
+                        panel = agx.run_panel(val.get("result") or {})
+                        if panel is not None:
+                            reply.note(panel)
+            elif kind == "error":
+                error = val
+            self.refresh()
+        self.status = None
+        secs = time.time() - t0
+        bits = [agx.short_model(model, full=True), f"{secs:.1f} s", f"~{max(1, len(text) // 4)} tokens" if text else "",
+                f"{len(used)} tool{'s' if len(used) != 1 else ''}" if used else ""]
+        with self.lock:
+            if text:
+                reply.footer = " · ".join(b for b in bits if b)
+            if stopped:
+                reply.note(Text("  ⎿  stopped", style="#fbbf24"))
+                error = error or "stopped"
+            elif error:
+                reply.note(Text(f"  ⎿  {'cut off: ' if text else ''}{error}", style="#f87171"))
+        self.refresh()
+        return text, model, error
+
+    def spinning(self, label, verbs):
+        ui = self
+
+        class _Spin:
+            def __enter__(self):
+                ui.status = agxui.Shimmer(verbs=verbs or ["Working"], detail=label, hint="")
+                ui.refresh()
+
+            def __exit__(self, *a):
+                ui.status = None
+                ui.refresh()
+        return _Spin()
+
+    def external(self, fn):
+        """Run something that needs the real terminal (opencode), then come back."""
+        from prompt_toolkit.application import in_terminal
+
+        async def run():
+            async with in_terminal():
+                fn()
+        asyncio.run_coroutine_threadsafe(run(), self.app.loop).result()
+
+    # -- sending
+    def submit(self, line):
+        if self.busy:
+            self.queue.append(line)
+            self.refresh()
+            return
+        self.busy = True
+        threading.Thread(target=self._work, args=(line,), daemon=True).start()
+
+    def _work(self, line):
+        agx = self.agx
+        try:
+            while True:
+                try:
+                    if agx.process(self.be, self.s, line) == "exit":
+                        self.app.exit()
+                        return
+                except Exception as e:
+                    self.add_output(f"\x1b[38;2;248;113;113magx: {e}\x1b[0m\n")
+                finally:
+                    sys.stdout.flush()
+                    self.status = None
+                if not self.queue:
+                    break
+                line = self.queue.pop(0)
+        finally:
+            self.busy = False
+            self.refresh()
+
+    # -- the application
+    def _build(self):
+        agx, s = self.agx, self.s
+        asking = Condition(lambda: self.ask_state is not None)
+        empty = Condition(lambda: not self.ta.text)
+        self.ta = TextArea(
+            multiline=True, wrap_lines=True, completer=agx.make_completer(self.be), complete_while_typing=True,
+            history=FileHistory(os.path.join(agx.STATE, "agx-history")),
+            height=Dimension(min=1, max=10), dont_extend_height=True, prompt=[("class:arrow", "› ")],
+            input_processors=[ConditionalProcessor(
+                AfterInput("Ask anything · /img to draw · / for commands", style="class:placeholder"), empty)],
+            style="class:input")
+        try:
+            from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+            self.ta.buffer.auto_suggest = AutoSuggestFromHistory()
+        except Exception:
+            pass
+        kb = KeyBindings()
+        no_args = {"/help", "/new", "/models", "/status", "/history", "/crew", "/web", "/exit", "/retry",
+                   "/copy", "/drop", "/gallery", "/code", "/clear", "/quit", "/artifacts", "/memory", "/skills",
+                   "/search", "/tools"}
+
+        @kb.add("enter", filter=~asking)
+        def _(e):
+            buf = self.ta.buffer
+            cs = buf.complete_state
+            if cs and cs.completions:
+                comp = cs.current_completion or cs.completions[0]
+                buf.apply_completion(comp)
+                word = buf.text.strip()
+                if not (word.startswith("/") and word in no_args):
+                    if not buf.text.endswith(" ") and word.startswith("/") and " " not in word:
+                        buf.insert_text(" ")
+                    return
+            text = buf.text
+            if not text.strip():
+                return
+            buf.append_to_history()
+            buf.reset()
+            self.top = None
+            self.submit(text)
+
+        @kb.add("escape", "enter", filter=~asking)
+        @kb.add("c-j", filter=~asking)
+        def _(e):
+            self.ta.buffer.insert_text("\n")
+
+        for key in ("y", "n", "a"):
+            @kb.add(key, filter=asking)
+            def _(e, key=key):
+                if key in self.ask_state["keys"]:
+                    self.answer(key)
+
+        @kb.add("enter", filter=asking)
+        def _(e):
+            self.answer("y")
+
+        @kb.add("escape", filter=asking, eager=True)
+        def _(e):
+            self.answer("n")
+
+        @kb.add("escape", filter=~asking)
+        def _(e):
+            if self.busy:
+                self.stop_ev.set()
+                self.queue.clear()
+            elif self.ta.buffer.complete_state:
+                self.ta.buffer.cancel_completion()
+
+        @kb.add("c-c")
+        def _(e):
+            if self.ask_state:
+                self.answer("n")
+                return
+            if self.busy:
+                self.stop_ev.set()
+                self.queue.clear()
+                return
+            if self.ta.text:
+                self.ta.buffer.reset()
+                return
+            if time.time() - self.last_cc < 2.0:
+                e.app.exit()
+            else:
+                self.last_cc = time.time()
+                self.note_text = "press ctrl+c again to quit"
+                e.app.loop.call_later(2.1, self.refresh)
+
+        @kb.add("c-d")
+        def _(e):
+            if not self.ta.text and not self.busy:
+                e.app.exit()
+
+        @kb.add("pageup")
+        def _(e):
+            self.scroll(-max(3, self.view_h - 3))
+
+        @kb.add("pagedown")
+        def _(e):
+            self.scroll(max(3, self.view_h - 3))
+
+        @kb.add("c-home")
+        def _(e):
+            self.top = 0
+            self.refresh()
+
+        @kb.add("c-end")
+        def _(e):
+            self.top = None
+            self.refresh()
+
+        @kb.add("c-l")
+        def _(e):
+            e.app.renderer.clear()
+
+        def status_line():
+            if self.ask_state:
+                q = self.ask_state["q"]
+                keys = self.ask_state["keys"]
+                opts = [("y", "yes"), ("n", "no")] + ([("a", "always")] if "a" in keys else [])
+                out = [("class:warn", " ? "), ("class:fg", q + "  ")]
+                for k, v in opts:
+                    out += [("class:key", f" {k} "), ("class:hint", f"{v} ")]
+                return out
+            if self.status is not None:
+                return [("", " ")] + [(pt_style(x.style), x.text)
+                                      for x in self.rcon.render(self.status.line()) if not x.control and x.text != "\n"]
+            if self.queue:
+                return [("class:hint", f" {len(self.queue)} message{'s' if len(self.queue) != 1 else ''} queued · esc to drop")]
+            if self.top is not None:
+                below = max(0, self.total - self.view_h - self.top)
+                return [("class:hint", f" ↓ {below} more line{'s' if below != 1 else ''} below · PgDn or ctrl+end to follow")]
+            return []
+
+        def label():
+            g = agxui.GLYPHS[int(time.time() / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
+            att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
+            return [("class:border", "╭─"), ("class:glyph", f" {g}"),
+                    ("class:label", f" {s['model']}{att}{' · instructions set' if s.get('system') else ''} ")]
+
+        def hints_left():
+            if self.note_text and time.time() - self.last_cc < 2.0:
+                return [("class:warn", "  " + self.note_text)]
+            self.note_text = ""
+            n = sum(1 for m in s["log"] if m["role"] == "user")
+            where = "remote " + self.be.where if self.be.remote else "local"
+            return [("class:label", "  agx"), ("class:hint", f"  {n} message{'s' if n != 1 else ''} · {where}")]
+
+        def hints_right():
+            pairs = ([("esc", "stop"), ("pgup", "scroll"), ("enter", "queue")] if self.busy else
+                     [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("pgup", "scroll")])
+            out = []
+            for k, v in pairs:
+                out += [("class:key", k), ("class:hint", f" {v}  ")]
+            return out
+
+        line = lambda ch, **k: Window(char=ch, height=1, style="class:border", **k)
+        fixed = lambda fn: Window(FormattedTextControl(fn), height=1, dont_extend_width=True)
+        side = lambda: Window(char="│", width=1, style="class:border")
+        box = HSplit([
+            VSplit([Window(width=MARGIN), fixed(label), line("─"), line("╮", width=1), Window(width=1)]),
+            VSplit([Window(width=MARGIN), side(), Window(width=1), self.ta, Window(width=1), side(), Window(width=1)]),
+            VSplit([Window(width=MARGIN), line("╰", width=1), line("─"), line("╯", width=1), Window(width=1)]),
+        ])
+        body = HSplit([
+            Window(ChatView(self), wrap_lines=False, always_hide_cursor=True),
+            Window(FormattedTextControl(status_line), height=1),
+            ConditionalContainer(box, filter=~asking),
+            VSplit([fixed(hints_left), Window(height=1), fixed(hints_right), Window(width=1)], style="class:bar"),
+        ])
+        root = FloatContainer(content=body, floats=[
+            Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=12, scroll_offset=1))])
+        style = Style.from_dict({
+            "border": LINE, "glyph": f"bold {BLUE}", "label": FG2, "fg": FG,
+            "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
+            "warn": "#fbbf24 bold", "auto-suggestion": DIM,
+            "completion-menu": "bg:#0e1219", "completion-menu.completion": f"bg:#0e1219 {FG2}",
+            "completion-menu.completion.current": "bg:#1b2a45 #ffffff bold",
+            "completion-menu.meta.completion": f"bg:#0e1219 {DIM}",
+            "completion-menu.meta.completion.current": f"bg:#1b2a45 {FG2}",
+            "scrollbar.background": "bg:#141922", "scrollbar.button": "bg:#334257",
+        })
+        from prompt_toolkit.output.defaults import create_output
+        app = Application(layout=Layout(root, focused_element=self.ta), key_bindings=kb, style=style,
+                          full_screen=True, mouse_support=True, output=create_output(stdout=sys.__stdout__))
+        app.ttimeoutlen = 0.05                  # esc acts at once
+        return app
+
+    def _ticker(self):
+        """Redraw for animation only while something moves."""
+        was = True
+        while not self.done:
+            moving = self.busy or self.status is not None or any(
+                isinstance(it, Card) and (it.animating() or it.info.get("pending")) for it in self.items[:2])
+            if moving or was:                    # and once more after it stops, to draw the still frame
+                self.refresh()
+            was = moving
+            time.sleep(1 / 24 if moving else 0.25)
+
+    def run(self):
+        agx = self.agx
+        old = sys.stdout, sys.stderr, agx.con, agx.err, getattr(agx, "input", None)
+        cap = Capture(self)
+        mk = lambda: Console(file=cap, force_terminal=True, color_system="truecolor", theme=Theme(agx.THEME),
+                             highlight=False, width=100)
+        agx.con, agx.err = mk(), mk()
+        sys.stdout = sys.stderr = cap
+        agx.input = lambda q="": {"y": "y"}.get(self.confirm(q.strip(), keys="yn"), "n")
+        self.done = False
+        threading.Thread(target=self._ticker, daemon=True).start()
+        try:
+            self.app.run()
+        finally:
+            self.done = True
+            sys.stdout, sys.stderr, agx.con, agx.err = old[:4]
+            if old[4] is None:
+                agx.__dict__.pop("input", None)
+            else:
+                agx.input = old[4]
+
+
+def run(agx, be, s):
+    ui = TUI(agx, be, s)
+    agx.TUI = ui
+    try:
+        agx.banner(be, s)
+        if s["log"]:
+            ui.replay(s["log"])
+        ui.run()
+    finally:
+        agx.TUI = None
