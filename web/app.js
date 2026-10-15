@@ -594,6 +594,7 @@ async function addProject(path) {
 // ask about an image, manage API keys, and make images where a provider has
 // proved it can. Chats are kept in this browser only.
 const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null,
+  tools: STORE.get('agx.tools', true),
   rows: new Map(), id: null, mode: STORE.get('agx.mode', 'chat') === 'image' ? 'image' : 'chat'};
 // Image mode: which engine draws, the shape, and whether a fast model first
 // adds detail to the prompt. Kept per browser.
@@ -603,6 +604,39 @@ const IDEAS = ['A neon ramen stall on a rainy night, cinematic', 'Minimal logo f
   'Isometric tiny hacker room, soft light, 3D render', 'Watercolour mountains at dawn',
   'Product photo of matte black headphones on slate'];
 let GALLERY = null;          // the server's images, newest first, once loaded
+let ASSIST = {skills: [], memory: []};   // skills, memory and search, from agent.py
+async function loadAssistant() {
+  try { const j = await post({action: 'assistant'}); if (j.ok) { ASSIST = j; renderAssistant(); } } catch (e) { /* later */ }
+}
+function renderAssistant() {
+  const box = $('#assist');
+  if (!box) return;
+  setHTML(box, `<p class="hint">On Auto the assistant can search the web (${esc(ASSIST.search || 'Wikipedia')}), read pages,
+      remember things and load skills. Code blocks get <b>Run</b>, sandboxed with no network.
+      ${ASSIST.sandbox ? '' : '<span class="is-warn">Install bubblewrap to run code.</span>'}</p>
+    <h4 class="as-h">Memory</h4>
+    ${(ASSIST.memory || []).length ? `<ol class="mem">${ASSIST.memory.map((m, k) => `<li><span>${esc(m)}</span>
+      <button class="ibtn xs" data-do="memForget" data-k="${k + 1}" aria-label="Forget this">${ic('x')}</button></li>`).join('')}</ol>`
+      : '<p class="hint">Nothing yet. Tell the assistant "remember that…" or add a line here.</p>'}
+    <div class="row"><input type="text" id="memadd" placeholder="I prefer Python and use Arch with kitty"><button data-do="memAdd">Remember</button></div>
+    <h4 class="as-h">Skills <small>type / in the chat</small></h4>
+    <div class="skills">${(ASSIST.skills || []).map(k => `<button class="skill" data-do="useSkill" data-skill="${esc(k.name)}">
+      <b>/${esc(k.name)}</b><span>${esc(k.description)}</span></button>`).join('')}</div>`);
+}
+// Typing / at the start of the box lists the skills and /img.
+function slashItems(q) {
+  const items = [{name: 'img', description: 'draw a picture'}].concat(ASSIST.skills || []);
+  return items.filter(x => ('/' + x.name).startsWith(q)).slice(0, 9);
+}
+function renderSlash() {
+  const v = $('#wsq').value, m = $('#slashmenu');
+  const show = /^\/[\w-]*$/.test(v) && WS.mode === 'chat';
+  const items = show ? slashItems(v) : [];
+  m.hidden = !items.length;
+  if (items.length) setHTML(m, items.map(x => `<button class="mm-item" data-do="slashPick" data-name="${esc(x.name)}">
+    <span>/${esc(x.name)}</span><small>${esc(x.description)}</small></button>`).join(''));
+}
+function closeSlash() { const m = $('#slashmenu'); if (m) m.hidden = true; }
 // What a reply says while the model works; rotated every few seconds.
 const VERB = ['Thinking', 'Routing', 'Reasoning', 'Weaving', 'Distilling', 'Untangling', 'Cross-checking',
   'Composing', 'Decoding', 'Synthesizing', 'Mulling', 'Calibrating', 'Sketching', 'Connecting dots'];
@@ -821,11 +855,15 @@ function setMode(mode) {
 // preview), headings, links, tables, quotes, rules, nested and task lists,
 // inline code, bold, italic and strikethrough. Everything is escaped first.
 function mdInline(src) {
+  src = String(src).replace(/【\s*(https?:\/\/[^\s】]+)\s*】/g, (_, u) => {
+    let h = u; try { h = new URL(u).hostname.replace(/^www\./, ''); } catch (e) { /* keep the URL */ }
+    return `[${h}](${u})`;
+  });
   const codes = [], lit = [];
   // \* \_ \` and friends are literal characters, not formatting
   let h = esc(String(src).replace(/\\([\\`*_{}\[\]()#+\-.!|~>])/g, (_, c) => { lit.push(c); return `\u0001${lit.length - 1}\u0001`; }))
     .replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-  h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+  h = h.replace(/\[([^\]]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
     .replace(/(^|[^*\w])\*([^*\n<]+)\*(?!\w)/g, '$1<em>$2</em>')
@@ -900,6 +938,33 @@ function mdBlocks(chunk) {
   flush();
   return out;
 }
+// Languages the sandbox can compile or run (agent.py LANGS), by fence name.
+const RUNNABLE = {python: 'python', py: 'python', python3: 'python', javascript: 'javascript', js: 'javascript',
+  node: 'javascript', bash: 'bash', sh: 'bash', shell: 'bash', c: 'c', cpp: 'cpp', 'c++': 'cpp', cc: 'cpp',
+  java: 'java', go: 'go', golang: 'go', rust: 'rust', rs: 'rust'};
+const decode64 = b => { try { return decodeURIComponent(escape(atob(b || ''))); } catch (e) { return ''; } };
+// Mermaid blocks become diagrams once the reply is complete (loaded on first use).
+let MERMAID = null;
+async function renderMermaid() {
+  const arts = $$('#wslog .artifact[data-lang="mermaid"]:not([data-drawn])');
+  if (!arts.length) return;
+  if (!MERMAID) {
+    try {
+      MERMAID = (await import('https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs')).default;
+      MERMAID.initialize({startOnLoad: false, theme: 'dark', securityLevel: 'strict', fontFamily: 'inherit'});
+    } catch (e) { return; }                  // offline: the code stays readable
+  }
+  for (const art of arts) {
+    art.dataset.drawn = '1';
+    try {
+      const {svg} = await MERMAID.render('mmd' + Math.random().toString(36).slice(2), decode64(art.dataset.code));
+      const v = document.createElement('div');
+      v.className = 'art-diagram'; v.innerHTML = svg;
+      $('.art-view', art).before(v);
+      art.classList.add('has-diagram');
+    } catch (e) { /* not valid Mermaid: leave the code */ }
+  }
+}
 function mdLite(src) {
   const blocks = String(src).split(/```/);
   let out = '';
@@ -912,9 +977,12 @@ function mdLite(src) {
         (!lang && /<(!doctype|html|svg|body|div|canvas|script|style|h[1-6]|p|ul|table)[\s>]/i.test(code));
       const label = lang ? lang.toUpperCase() : (runnable ? 'HTML' : 'CODE');
       let b64 = ''; try { b64 = btoa(unescape(encodeURIComponent(code))); } catch (e) { b64 = ''; }
-      out += `<div class="artifact" data-code="${b64}" data-run="${runnable ? 1 : 0}">
+      const exec = RUNNABLE[lang];
+      out += `<div class="artifact" data-code="${b64}" data-run="${runnable ? 1 : 0}" data-lang="${esc(exec || lang)}">
         <div class="art-bar"><span class="art-lang">${esc(label)}</span>
           ${runnable && b64 ? '<button class="art-btn" data-do="artRun">Preview</button>' : ''}
+          ${exec && b64 ? `<button class="art-btn run" data-do="artExec" title="Run in the sandbox: no network, 20 s">${ic('play')}Run</button>` : ''}
+          ${lang === 'mermaid' ? '<button class="art-btn" data-do="artToggle">Code</button>' : ''}
           <button class="art-btn" data-do="artCopy">${ic('copy')}Copy</button></div>
         <div class="art-view"><pre><code>${esc(code)}</code></pre></div></div>`;
       return;
@@ -955,13 +1023,31 @@ function thinkHTML(m) {
   return `<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim" data-verb>${esc(VERB[0])}…</span>
     <small>${m.model ? esc(viaRef(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
 }
+const TOOL_ICON = {web_search: 'globe', read_url: 'ext', remember: 'ai', use_skill: 'file', run_code: 'play'};
+function toolLabel(t) {
+  const a = t.args || {};
+  if (t.name === 'web_search') return `Searching “${short(a.query || '', 60)}”…`;
+  if (t.name === 'read_url') { try { return `Reading ${new URL(a.url).hostname}…`; } catch (e) { return 'Reading a page…'; } }
+  if (t.name === 'remember') return 'Remembering…';
+  if (t.name === 'use_skill') return `Loading the ${a.name || ''} skill…`;
+  return t.name + '…';
+}
+function toolsHTML(m) {
+  const tools = m.tools || [], srcs = [], seen = new Set();
+  tools.forEach(t => (t.sources || []).forEach(x => { if (x.url && !seen.has(x.url)) { seen.add(x.url); srcs.push(x); } }));
+  const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
+  return `<div class="tools">${tools.map(t => `<span class="tchip${t.running ? ' run' : ''}${t.err ? ' bad' : ''}">
+      ${ic(TOOL_ICON[t.name] || 'ai')}<span>${esc(t.label)}</span></span>`).join('')}</div>`
+    + (srcs.length && !m.streaming ? `<div class="srcs"><span>Sources</span>${srcs.slice(0, 6).map(x =>
+      `<a href="${esc(x.url)}" target="_blank" rel="noopener" title="${esc(x.title)}">${esc(host(x.url))}</a>`).join('')}</div>` : '');
+}
 const lastOf = role => { for (let k = WS.log.length - 1; k >= 0; k--) if (WS.log[k].role === role) return k; return -1; };
 function msgHTML(m, i) {
   if (m.role === 'assistant' && m.kind === 'gen') return genHTML(m, i);
   if (m.role === 'user') {
     const edit = m.kind === 'text' && i === lastOf('user') && !WS.busy
       ? `<div class="wacts you-acts"><button data-do="editMsg" data-i="${i}">${ic('pen')}Edit</button></div>` : '';
-    return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
+    return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : m.skill ? `<span class="ytag">${ic('file')}${esc(m.skill)} skill</span>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
       ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>${edit ? edit + '</div>' : ''}`;
   }
   const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
@@ -971,6 +1057,7 @@ function msgHTML(m, i) {
   const meta = [m.model ? esc(viaRef(m.model)) : '', m.tier ? esc(m.tier) : '', m.secs ? m.secs + ' s' : ''].filter(Boolean).join(' · ');
   return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx${m.streaming ? ' busy' : ''}" aria-hidden="true">${ic('ai')}</span><div>
     <div class="by">${m.err ? 'Error' : 'AGX'}${meta && !(m.streaming && !m.content) ? `<small>${meta}</small>` : ''}</div>
+    ${m.tools && m.tools.length ? toolsHTML(m) : ''}
     ${body ? `<div class="body${m.streaming && !m.content ? ' thinking' : ''}">${body}</div>` : ''}
     ${m.stopped ? '<p class="note">Stopped.</p>' : ''}
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
@@ -991,6 +1078,7 @@ function renderWsLog() {
   setText($('#chattitle'), c ? c.title : 'New chat');
   renderTok();
   stickBottom();
+  renderMermaid();
 }
 // While a reply streams, only its own message is redrawn, so a preview open
 // higher up the chat keeps running.
@@ -999,6 +1087,7 @@ function renderWsMsg(i) {
   if (!old) { renderWsLog(); return; }
   old.outerHTML = msgHTML(WS.log[i], i);
   stickBottom();
+  if (!WS.log[i].streaming) renderMermaid();
 }
 function stickBottom() { if (WS.stick) { const s = $('#chatscroll'); s.scrollTop = s.scrollHeight; } syncToBottom(); }
 function syncToBottom() {
@@ -1011,11 +1100,31 @@ function renderTok() {
     .reduce((n, m) => n + m.content.length, 0) + $('#wsq').value.length;
   setText($('#tokline'), chars ? `~${Math.ceil(chars / 4)} tokens` : '');
 }
-// Saved chats live in this browser only; images are dropped to stay small.
+// Chats are saved on the AGX machine (state/chats), shared with the agx
+// terminal client; this browser keeps a copy for speed.
+let CHATS_LOADED = false;
+async function loadChats() {
+  try {
+    const j = await post({action: 'chat_list'});
+    if (!j.ok) return;
+    const server = j.chats || [], ids = new Set(server.map(c => c.id));
+    for (const c of CHATS) {                   // chats only this browser had: keep them
+      if (!ids.has(c.id) && c.log && c.log.length) {
+        post({action: 'chat_save', chat: {id: c.id, title: c.title, at: c.at, log: c.log, source: 'web'}});
+        server.push({id: c.id, title: c.title, at: c.at, source: 'web'});
+      }
+    }
+    CHATS = server.map(x => Object.assign({}, CHATS.find(c => c.id === x.id) || {}, x)).sort((a, b) => (b.at || 0) - (a.at || 0));
+    CHATS_LOADED = true;
+    renderSideChats();
+    if (location.hash.startsWith('#/c/') && !WS.id) route();
+  } catch (e) { /* offline: the browser's copy still works */ }
+}
 function saveChat() {
   const kept = u => typeof u === 'string' && u.startsWith('/media/');
   const log = WS.log.filter(m => !m.streaming && !m.pending).map(m => ({role: m.role, content: m.content, model: m.model,
-    tier: m.tier, kind: m.kind, err: m.err, prompt: m.prompt, aspect: m.aspect, meta: m.meta,
+    tier: m.tier, kind: m.kind, err: m.err, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill,
+    tools: m.tools && m.tools.map(t => ({name: t.name, label: t.label, err: t.err, sources: t.sources})),
     image: kept(m.image) ? m.image : undefined, imgGone: !!((m.image && !kept(m.image)) || m.imgGone)}));
   if (!log.length) return;
   if (!WS.id) {
@@ -1030,20 +1139,34 @@ function saveChat() {
   }
   c.log = log; c.at = Date.now();
   CHATS.sort((a, b) => b.at - a.at);
-  CHATS = CHATS.slice(0, 40);
-  STORE.set('agx.chats', CHATS);
+  STORE.set('agx.chats', CHATS.slice(0, 40));
+  post({action: 'chat_save', chat: {id: c.id, title: c.title, at: c.at, log, source: c.source || 'web'}}).catch(() => {});
   renderSideChats();
   setText($('#chattitle'), c.title);
+}
+// A chat from agx: its pictures are files in state/images, served as /media/.
+function fromStore(m) {
+  m = Object.assign({}, m);
+  if (m.image && !/^(\/media\/|data:)/.test(m.image)) {
+    const f = m.image.split('/').pop();
+    m.image = /^\d{8}-\d{6}-[0-9a-f]{6}\.(png|jpg|webp)$/.test(f) ? '/media/' + f : undefined;
+  }
+  if (m.kind === 'image') m.kind = m.role === 'assistant' ? 'gen' : 'text';
+  if (Array.isArray(m.tools) && m.tools.length && typeof m.tools[0] === 'string') m.tools = m.tools.map(t => ({name: '', label: t}));
+  return m;
 }
 function openChat(id) {
   if (WS.id === id) return;
   const c = CHATS.find(x => x.id === id);
+  if (!c && !CHATS_LOADED) return;              // the list is still loading
   if (!c || WS.busy) { history.replaceState(null, '', WS.id ? '#/c/' + WS.id : '#/'); return; }
   WS.id = id;
-  WS.log = c.log.map(m => Object.assign({}, m));
-  WS.stick = true;
-  WS.rendered = WS.log.length;
-  renderWsLog();
+  const show = log => { WS.log = log.map(fromStore); WS.stick = true; WS.rendered = WS.log.length; renderWsLog(); };
+  if (c.log) { show(c.log); return; }
+  WS.log = []; renderWsLog();
+  post({action: 'chat_get', id}).then(j => {
+    if (j.ok && WS.id === id) { c.log = (j.chat && j.chat.log) || []; show(c.log); }
+  });
 }
 function dayLabel(t) {
   const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
@@ -1057,7 +1180,7 @@ function renderSideChats() {
     group = g;
     return head + `<div class="chatrow">
       <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
-        ${(c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : ''}<span class="nm">${esc(c.title)}</span></a>
+        ${c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : ''}<span class="nm">${esc(c.title)}</span></a>
       <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
   }).join('') : '<p class="side-empty">Your chats show up here.</p>');
 }
@@ -1078,11 +1201,14 @@ async function wsSend() {
   if (!text && !image) { ta.focus(); return; }
   const cmd = text.match(/^\/(img|image|imagine|draw)\b\s*([\s\S]*)$/i);
   if (WS.mode === 'image' || cmd) { imgSend(cmd ? cmd[2].trim() : text); return; }
-  closeMenu();
+  let ask = text, skill = '';
+  const sm = text.match(/^\/([\w-]+)\s+([\s\S]+)$/);
+  if (sm && (ASSIST.skills || []).some(x => x.name === sm[1])) { skill = sm[1]; ask = sm[2].trim(); }
+  closeMenu(); closeSlash();
   const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && m.content)
     .slice(-14).map(m => ({role: m.role, content: m.content}));
   const pending = {role: 'assistant', content: '', kind: 'text', streaming: true, t0: Date.now()};
-  WS.log.push({role: 'user', content: text, image, kind: 'text'}, pending);
+  WS.log.push({role: 'user', content: ask, image, kind: 'text', skill: skill || undefined}, pending);
   const at = WS.log.length - 1;
   ta.value = '';
   grow(ta);
@@ -1092,7 +1218,7 @@ async function wsSend() {
   WS.busy = true; WS.stopped = false;
   WS.ctrl = new AbortController();
   syncSend();
-  const msgs = history.concat([{role: 'user', content: text}]);
+  const msgs = history.concat([{role: 'user', content: ask}]);
   // Stream one attempt; return true if any text arrived. A model that answers
   // nothing or a dropped connection is not a dead end — we fall back to Auto.
   const once = async body => {
@@ -1114,12 +1240,20 @@ async function wsSend() {
           let j; try { j = JSON.parse(line); } catch (e) { continue; }
           if (j.model) { pending.model = j.model; renderWsMsg(at); }
           else if (j.delta) { pending.content += j.delta; got = true; paint(at); }
+          else if (j.tool) {
+            (pending.tools = pending.tools || []).push({name: j.tool.name, label: toolLabel(j.tool), running: true});
+            renderWsMsg(at);
+          } else if (j.tool_done) {
+            const t = (pending.tools || []).find(x => x.running && x.name === j.tool_done.name);
+            if (t) Object.assign(t, {running: false, label: j.tool_done.summary, err: !!j.tool_done.error, sources: j.tool_done.sources});
+            renderWsMsg(at);
+          }
         }
       }
     } catch (e) { /* network drop — handled by the retry below */ }
     return got;
   };
-  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs});
+  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools});
   if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
     renderWsMsg(at);
     got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs});
@@ -1133,6 +1267,7 @@ async function wsSend() {
   }
   pending.streaming = false;
   pending.secs = ((Date.now() - pending.t0) / 1000).toFixed(1);
+  if (paint.q) { cancelAnimationFrame(paint.q); paint.q = 0; }   // a late repaint would undo the final one
   WS.busy = false; WS.ctrl = null;
   syncSend();
   renderWsLog();
@@ -1433,7 +1568,7 @@ function toggleKeys() {
   $('#keyspanel').hidden = !open;
   $('#keysscrim').hidden = !open;
   closeMenu();
-  if (open) wsRefresh();
+  if (open) { wsRefresh(); loadAssistant(); }
 }
 function grow(t) { if (!t || t.tagName !== 'TEXTAREA') return; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
 
@@ -1519,6 +1654,7 @@ const DO = {
   newChat,
   delChat(btn) {
     const id = btn.dataset.id;
+    post({action: 'chat_delete', id}).catch(() => {});
     CHATS = CHATS.filter(c => c.id !== id);
     STORE.set('agx.chats', CHATS);
     if (WS.id === id) newChat(); else renderSideChats();
@@ -1556,6 +1692,47 @@ const DO = {
   },
   keyTest(btn) { wsCall(btn, {action: 'ws_key_test', provider: btn.closest('.prov').dataset.prov}); },
   setMode(btn) { setMode(btn.dataset.mode); $('#wsq').focus(); },
+  async artExec(btn) {
+    const art = btn.closest('.artifact'), lang = art.dataset.lang, code = decode64(art.dataset.code);
+    let out = $('.art-out', art);
+    if (!out) { out = document.createElement('div'); out.className = 'art-out'; art.appendChild(out); }
+    out.innerHTML = '<div class="art-out-h"><span class="xspin"></span>Running in the sandbox…</div>';
+    btn.disabled = true;
+    let j;
+    try { j = await post({action: 'run_code', language: lang, code}); } catch (e) { j = {ok: false, msg: String(e)}; }
+    btn.disabled = false;
+    if (!j.ok) { out.innerHTML = `<div class="art-out-h bad">${esc(j.msg || 'Could not run it')}</div>`; return; }
+    const text = ((j.stdout || '') + (j.stderr ? (j.stdout ? '\n' : '') + j.stderr : '')).trimEnd();
+    out.innerHTML = `<div class="art-out-h ${j.exit === 0 ? 'ok' : 'bad'}">${esc(j.stage)} · exit ${j.exit} · ${j.seconds} s · sandboxed, no network</div>
+      <pre>${esc(text || '(no output)')}</pre>`;
+  },
+  artToggle(btn) {
+    const art = btn.closest('.artifact'), on = art.classList.toggle('show-code');
+    btn.textContent = on ? 'Diagram' : 'Code';
+  },
+  async memAdd() {
+    const i = $('#memadd'), v = i.value.trim();
+    if (!v) { i.focus(); return; }
+    const j = await post({action: 'memory_edit', add: v});
+    if (j.ok) { ASSIST = j; renderAssistant(); toast('Remembered'); }
+  },
+  async memForget(btn) {
+    const j = await post({action: 'memory_edit', forget: +btn.dataset.k});
+    if (j.ok) { ASSIST = j; renderAssistant(); }
+  },
+  useSkill(btn) {
+    if (!$('#keyspanel').hidden) toggleKeys();
+    go(WS.id ? '#/c/' + WS.id : '#/'); setMode('chat');
+    const t = $('#wsq'); t.value = '/' + btn.dataset.skill + ' '; grow(t); syncSend(); t.focus();
+  },
+  slashPick(btn) {
+    const t = $('#wsq'); t.value = '/' + btn.dataset.name + ' '; closeSlash(); grow(t); syncSend(); t.focus();
+  },
+  toolsToggle(btn) {
+    WS.tools = !WS.tools; STORE.set('agx.tools', WS.tools);
+    btn.setAttribute('aria-checked', String(WS.tools));
+    toast(WS.tools ? 'Tools on: web search, memory and skills' : 'Tools off: plain chat');
+  },
   toBottom() { WS.stick = true; const sc = $('#chatscroll'); sc.scrollTo({top: sc.scrollHeight, behavior: 'smooth'}); },
   retryMsg(btn) {
     const i = +btn.dataset.i, u = WS.log[i - 1];
@@ -1655,6 +1832,9 @@ document.addEventListener('keydown', e => {
     return;
   }
   const t = e.target, holder = t.closest && t.closest('[data-p]');
+  if (t.id === 'wsq' && e.key === 'Tab' && !$('#slashmenu').hidden) {       // complete the first match
+    e.preventDefault(); const b = $('#slashmenu .mm-item'); if (b) DO.slashPick(b); return;
+  }
   const send = e.key === 'Enter' && !e.shiftKey && !e.isComposing;
   if (t.id === 'wsq' && send) { e.preventDefault(); wsSend(); }
   else if (t.classList.contains('chat-in') && send) { e.preventDefault(); pSend(holder.dataset.p); }
@@ -1678,7 +1858,7 @@ $('#wsmodel').addEventListener('change', e => {
   renderTasks();
   renderWhy();
 });
-$('#wsq').addEventListener('input', e => { grow(e.target); syncSend(); renderTok(); });
+$('#wsq').addEventListener('input', e => { grow(e.target); syncSend(); renderTok(); renderSlash(); });
 $('#imenhance').addEventListener('change', e => { IMG.enhance = e.target.checked; saveImg(); });
 // Stop auto-scrolling once the reader scrolls up, resume when back at the bottom.
 $('#chatscroll').addEventListener('scroll', e => {
@@ -1735,5 +1915,8 @@ setTimeout(bootDone, 4500);               // never hold the page hostage
   setMode(WS.mode);
   route();
   tick();
+  loadChats();
+  loadAssistant();
+  $('#toolsw').setAttribute('aria-checked', String(WS.tools));
   setInterval(tick, 4000);
 })();
