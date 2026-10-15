@@ -117,11 +117,11 @@ class Local:
         import agent
         return bool(agent.tool_models())
 
-    def agent(self, messages, approve=None, cwd=None):
+    def agent(self, messages, approve=None, cwd=None, project=None):
         """The assistant with tools: web search, your files, sandboxed code,
-        memory and skills (agent.py)."""
+        memory, skills and projects (agent.py)."""
         import agent
-        yield from agent.run(messages, approve=approve, cwd=cwd)
+        yield from agent.run(messages, approve=approve, cwd=cwd, project=project)
 
     def image(self, prompt, engine="auto", aspect="1:1", seed=None, enhance=False):
         try:
@@ -229,9 +229,9 @@ class Remote:
     def has_agent(self):
         return True
 
-    def agent(self, messages, approve=None, cwd=None):
+    def agent(self, messages, approve=None, cwd=None, project=None):
         """On a remote AGX the tools run on that machine (web search, memory,
-        skills); your files and the sandbox stay local-only."""
+        skills); your files, projects and the sandbox stay local-only."""
         yield from self.chat(messages, "agx/agent")
 
     def image(self, prompt, engine="auto", aspect="1:1", seed=None, enhance=False):
@@ -588,7 +588,7 @@ def save_chat(s):
         return
     rec = _store().save_chat({"id": s["id"], "title": s.get("title"), "at": int(time.time() * 1000),
                               "source": "cli", "model": s.get("model", ""), "system": s.get("system", ""),
-                              "log": s["log"]})
+                              "log": s["log"], "project": s.get("project")})
     s["title"] = rec["title"]
 
 
@@ -596,25 +596,65 @@ def list_chats(n=15):
     return _store().list_chats(n)
 
 
-def new_chat(model="auto"):
+def new_chat(model="auto", project=None):
     return {"id": time.strftime("%Y%m%d-%H%M%S"), "model": model, "system": "", "log": [],
-            "attach": None, "last_image": None}
+            "attach": None, "last_image": None, "project": project}
+
+
+def work_root(s):
+    """Where the assistant's file tools work: the open project's folder, or
+    the folder agx was started in."""
+    if s.get("project"):
+        rec = _store().get_project(s["project"])
+        if rec:
+            return rec["files"]
+    return os.getcwd()
+
+
+def _approval(s, kind, args):
+    """(preview renderable or text, question, the "always" switch) for a tool
+    that would change something."""
+    if kind == "run_code":
+        lang = (args.get("language") or "").lower()
+        code = args.get("code", "")
+        return (code, lang or "text"), f"Run this {lang} in the sandbox (no network, 20 s)?", "autorun"
+    root = work_root(s)
+    path = args.get("path", "")
+    where = root.replace(os.path.expanduser("~"), "~", 1)
+    if kind == "make_dir":
+        return None, f"Create the folder {path} in {where}?", "autowrite"
+    content = args.get("content", "")
+    lines = content.splitlines()
+    exists = os.path.exists(os.path.join(root, os.path.expanduser(path)))
+    shown = "\n".join(lines[:80]) + (f"\n… {len(lines) - 80} more lines" if len(lines) > 80 else "")
+    lexer = "text"
+    try:
+        from rich.syntax import Syntax
+        lexer = Syntax.guess_lexer(path, content[:4000]) or "text"
+    except Exception:
+        pass
+    what = "Replace" if exists else "Create"
+    return (shown, lexer), f"{what} {path} in {where} ({len(lines)} line{'s' if len(lines) != 1 else ''})?", "autowrite"
 
 
 def approver(s):
-    """Ask before the assistant runs code. The sandbox has no network and no
-    access to your files, but you still see the code and say yes first."""
+    """Ask before the assistant runs code, or creates or changes a file or a
+    folder. The sandbox has no network and no access to your files, and file
+    tools cannot leave the working folder, but you still see what it wants to
+    do and say yes first. "a" stops asking for that kind for this chat."""
     def approve(kind, args):
-        if s.get("autorun"):
+        preview, question, switch = _approval(s, kind, args)
+        if s.get(switch):
             return True
         if TUI:
-            from rich.syntax import Syntax
-            from rich.padding import Padding
-            TUI.note(Padding(Syntax(args.get("code", ""), (args.get("language") or "text").lower(), theme="monokai",
-                                    line_numbers=True, word_wrap=True, background_color="default"), (0, 0, 0, 2)))
-            ans = TUI.confirm(f"Run this {(args.get('language') or '').lower()} in the sandbox (no network, 20 s)?")
+            if preview is not None:
+                from rich.syntax import Syntax
+                from rich.padding import Padding
+                TUI.note(Padding(Syntax(preview[0], preview[1], theme="monokai", line_numbers=True, word_wrap=True,
+                                        background_color="default"), (0, 0, 0, 2)))
+            ans = TUI.confirm(question)
             if ans == "a":
-                s["autorun"] = True
+                s[switch] = True
             return ans in ("y", "a")
         if not sys.stdin.isatty():
             return False
@@ -622,24 +662,92 @@ def approver(s):
         if live:
             live.stop()
         try:
-            lang = (args.get("language") or "").lower()
-            if RICH:
-                from rich.syntax import Syntax
-                con.print(Syntax(args.get("code", ""), lang or "text", theme="monokai", line_numbers=True,
-                                 word_wrap=True))
-            else:
-                print(args.get("code", ""))
-            ans = input(f"  Run this {lang} in the sandbox (no network, 20 s)? [Y/n/a=always] ").strip().lower()
+            if preview is not None:
+                if RICH:
+                    from rich.syntax import Syntax
+                    con.print(Syntax(preview[0], preview[1], theme="monokai", line_numbers=True, word_wrap=True))
+                else:
+                    print(preview[0])
+            ans = input(f"  {question} [Y/n/a=always] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "n"
         finally:
             if live:
                 live.start()
         if ans in ("a", "always"):
-            s["autorun"] = True
+            s[switch] = True
             return True
         return ans in ("", "y", "yes")
     return approve
+
+
+def project_card(rec, resumed=None):
+    """What you see when a project opens: its goal, latest notes and files."""
+    A = _store()
+    notes = A.project_notes(rec["slug"])
+    files = A.list_files(".", rec["files"]).get("files", [])
+    if not RICH:
+        return f"project {rec['name']}: {rec.get('goal') or 'no goal yet'}"
+    from rich.panel import Panel
+    from rich import box as rbox
+    g = Table.grid(padding=(0, 2))
+    g.add_column(style="mute", no_wrap=True)
+    g.add_column(style="fg2")
+    g.add_row("goal", Text(rec.get("goal") or "not set yet · /goal …", style="fg" if rec.get("goal") else "dim"))
+    g.add_row("notes", "\n".join(f"· {n}" for n in notes[-5:]) if notes else Text("none yet · /note …", style="dim"))
+    g.add_row("files", (", ".join(f.split("  (")[0] for f in files[:8]) + (f" … {len(files) - 8} more" if len(files) > 8 else ""))
+              if files else Text("empty · the assistant can create files here", style="dim"))
+    g.add_row("folder", rec["files"].replace(os.path.expanduser("~"), "~", 1))
+    g.add_row("chat", Text(f"carrying on: {resumed}" if resumed else "a new chat", style="dim"))
+    return Panel(g, box=rbox.ROUNDED, border_style="accent", padding=(0, 1),
+                 title=Text.assemble(("◆ ", "acc"), (rec["name"], "bold fg"), (" project", "mute")), title_align="left")
+
+
+def load_project(s, name, goal="", resume=True):
+    """Make `s` the project's session (creating the project if new) and carry
+    on its latest chat, so its context is there whatever day you come back.
+    Returns (record, what was resumed or None)."""
+    A = _store()
+    rec = A.create_project(name, goal)
+    fresh = new_chat(s.get("model") or "auto", rec["slug"])
+    resumed = None
+    if resume:
+        last = A.list_chats(1, project=rec["slug"])
+        c = A.get_chat(last[0]["id"]) if last else None
+        if c:
+            fresh.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
+            fresh["model"] = fresh.get("model") or "auto"
+            resumed = f"{c.get('title', '')} ({sum(1 for m in c.get('log', []) if m.get('role') == 'user')} messages)"
+    for k in ("tools", "autorun", "autowrite"):           # keep this session's switches
+        if k in s:
+            fresh[k] = s[k]
+    s.clear()
+    s.update(fresh)
+    s["resumed"] = resumed
+    return rec, resumed
+
+
+def open_project(be, s, name, goal="", resume=True):
+    """Open a project from inside agx and show it."""
+    try:
+        rec, resumed = load_project(s, name, goal, resume)
+    except ValueError as e:
+        con.print(f"[warn]{e}[/warn]")
+        return None
+    if TUI:
+        TUI.clear()
+        banner(be, s)
+        con.print(project_card(rec, resumed))
+        if s["log"]:
+            TUI.replay(s["log"])
+    else:
+        con.print(project_card(rec, resumed))
+        for m in s["log"][-4:]:
+            if m["role"] == "user":
+                con.print(f"[you]› {m.get('content', '')}[/you]")
+            elif m.get("kind") == "text":
+                agxui.answer(con, m.get("content") or "", m.get("model") or "")
+    return rec
 
 
 def uses_tools(be, s):
@@ -895,7 +1003,11 @@ COMMANDS = {
     "/model": "switch model: auto, code, reason, quick, small, opencode/big-pickle …",
     "/models": "list every model",
     "/system": "set this chat's instructions (empty clears)",
-    "/new": "start a new chat",
+    "/new": "start a new chat (in the open project, if any)",
+    "/project": "open or start a project: /project lab-records · /project close",
+    "/projects": "your projects, newest first",
+    "/goal": "set the open project's goal: /goal finish the DSA lab record",
+    "/note": "add to the open project's notes (or list them): /note chose pandoc for the PDF",
     "/retry": "ask the last question again",
     "/copy": "copy the last answer (or /copy img for the last picture's path)",
     "/save": "save this chat as Markdown: /save [file.md]",
@@ -1088,7 +1200,8 @@ def ask(be, s, text, attach=None, skill=None):
         body = _store().skills().get(skill, {}).get("body", "")
         msgs.insert(0, {"role": "system", "content": f"Follow the '{skill}' skill for this request:\n{body}"})
     info = {}
-    gen = (be.agent(msgs, approver(s), os.getcwd()) if uses_tools(be, s) else be.chat(msgs, s["model"]))
+    gen = (be.agent(msgs, approver(s), os.getcwd(), project=s.get("project")) if uses_tools(be, s)
+           else be.chat(msgs, s["model"]))
     reply, model, error = stream_reply(gen, info=info)
     s["log"].append({"role": "assistant", "content": reply or error, "kind": "text", "model": model,
                      "err": bool(error and not reply), "tools": info.get("tools") or None})
@@ -1118,6 +1231,10 @@ def repl(be, s, inline=False):
     box = make_box(be, s)
     session = None if box else make_session(be, s)
     banner(be, s)
+    if s.get("project"):
+        rec = _store().get_project(s["project"])
+        if rec:
+            con.print(project_card(rec, s.get("resumed")))
     if s["log"]:
         con.print(f"[mute]carrying on: {s.get('title', '')} ({sum(m['role'] == 'user' for m in s['log'])} messages)[/mute]\n")
     while True:
@@ -1299,8 +1416,10 @@ def handle(be, s, line):
         s["system"] = arg
         con.print("[mute]instructions " + ("set" if arg else "cleared") + "[/mute]")
     elif cmd == "/new":
+        keep = {k: s[k] for k in ("tools", "autorun", "autowrite") if k in s}
+        fresh = new_chat(s.get("model") or "auto", s.get("project"))
         s.clear()
-        s.update(new_chat(s.get("model") or "auto"))
+        s.update(fresh | keep)
         if TUI:
             TUI.clear()
         elif RICH and con.is_terminal:
@@ -1335,7 +1454,7 @@ def handle(be, s, line):
                 f.write(f"### {who}\n\n{body}\n\n")
         con.print(f"[mute]saved[/mute] {os.path.abspath(path)}")
     elif cmd == "/history":
-        chats = list_chats(20)
+        chats = _store().list_chats(20, project=s.get("project")) if s.get("project") else list_chats(20)
         if not chats:
             con.print("[mute]no saved chats yet[/mute]")
         for i, c in enumerate(chats, 1):
@@ -1345,7 +1464,7 @@ def handle(be, s, line):
         if chats:
             con.print("[dim]  /load <number> to reopen one; chats from the web app are here too[/dim]")
     elif cmd == "/load":
-        chats = list_chats(20)
+        chats = _store().list_chats(20, project=s.get("project")) if s.get("project") else list_chats(20)
         if not arg.isdigit() or not 1 <= int(arg) <= len(chats):
             con.print("[warn]/load <number from /history>[/warn]")
             return
@@ -1354,7 +1473,7 @@ def handle(be, s, line):
         s.update(new_chat())
         s.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
         s["model"] = s.get("model") or "auto"
-        s["attach"] = None
+        s["attach"], s["project"] = None, c.get("project")
         if TUI:
             TUI.replay(s["log"])
             con.print(f"[mute]reopened: {c.get('title', '')}[/mute]")
@@ -1367,6 +1486,65 @@ def handle(be, s, line):
             else:
                 con.print(Markdown(m.get("content") or "", code_theme="monokai") if RICH else m.get("content"))
         con.print(f"\n[mute]reopened: {c.get('title', '')}[/mute]\n")
+    elif cmd == "/project":
+        A = _store()
+        if not arg:
+            rec = A.get_project(s["project"]) if s.get("project") else None
+            if rec:
+                con.print(project_card(rec))
+            else:
+                con.print("[mute]no project open · /project <name> opens or starts one · /projects lists them[/mute]")
+            return
+        word, _, rest = arg.partition(" ")
+        if word in ("close", "leave", "off"):
+            if s.get("project"):
+                con.print(f"[mute]left the project · its notes and files are kept[/mute]")
+            s["project"] = None
+            return
+        if word == "delete" and rest.strip():
+            rec = A.get_project(rest.strip())
+            if not rec:
+                con.print("[warn]no such project[/warn]")
+            elif input(f"  Delete the project {rec['name']} with its notes and files? [y/N] ").strip().lower() == "y":
+                A.delete_project(rec["slug"])
+                if s.get("project") == rec["slug"]:
+                    s["project"] = None
+                con.print(f"[mute]deleted {rec['name']}[/mute]")
+            return
+        name, _, goal = arg.partition(":")               # /project lab-records: finish the DSA record
+        open_project(be, s, name.strip(), goal.strip())
+    elif cmd == "/projects":
+        recs = _store().list_projects()
+        if not recs:
+            con.print("[mute]no projects yet · /project <name> starts one; its goal, notes, files and chats "
+                      "stay together for next time[/mute]")
+        for r in recs:
+            when = time.strftime("%d %b %H:%M", time.localtime((r.get("updated") or 0) / 1000))
+            n = len(_store().project_notes(r["slug"]))
+            mark = "◆" if r["slug"] == s.get("project") else "·"
+            con.print(f"  [acc]{mark} {r['name']}[/acc]  [fg2]{(r.get('goal') or '')[:70]}[/fg2]  "
+                      f"[dim]{when} · {n} note{'s' if n != 1 else ''}[/dim]")
+    elif cmd in ("/goal", "/note"):
+        A = _store()
+        rec = A.get_project(s["project"]) if s.get("project") else None
+        if not rec:
+            con.print("[warn]open a project first: /project <name>[/warn]")
+            return
+        if cmd == "/goal":
+            if arg:
+                A.set_project_goal(rec["slug"], arg)
+                con.print(f"[mute]goal set for {rec['name']}[/mute]")
+            else:
+                con.print(f"[mute]goal:[/mute] {rec.get('goal') or 'not set yet'}")
+        elif arg:
+            A.add_project_note(rec["slug"], arg)
+            con.print("[mute]noted[/mute]")
+        else:
+            notes = A.project_notes(rec["slug"])
+            for i, n in enumerate(notes[-20:], max(1, len(notes) - 19)):
+                con.print(f"  [acc]{i:>2}[/acc]  {n}")
+            if not notes:
+                con.print("[mute]no notes yet · /note … or the assistant adds them as you work[/mute]")
     elif cmd in ("/artifacts", "/run", "/show", "/write"):
         artifact_cmd(s, cmd, arg)
     elif cmd == "/tools":
@@ -1466,6 +1644,7 @@ def main(argv):
     g.add_argument("-m", "--model", default=os.environ.get("AGX_MODEL", "auto"))
     g.add_argument("-c", "--continue", dest="cont", action="store_true")
     g.add_argument("--inline", action="store_true")
+    g.add_argument("-p", "--project")
     g.add_argument("--remote")
     g.add_argument("--token")
     g.add_argument("-h", "--help", action="store_true")
@@ -1587,6 +1766,26 @@ def main(argv):
         if not pic:
             die('agx see <picture> ["question"]')
         one_shot(be, args.model, " ".join(sub[1:]) or "Describe this picture in detail.", pic)
+    elif cmd == "projects":
+        recs = _store().list_projects()
+        if not recs:
+            con.print("[mute]no projects yet · agx project <name> starts one[/mute]")
+        for r in recs:
+            when = time.strftime("%d %b %H:%M", time.localtime((r.get("updated") or 0) / 1000))
+            con.print(f"  [acc]◆ {r['name']}[/acc]  [fg2]{(r.get('goal') or '')[:70]}[/fg2]  [dim]{when}[/dim]")
+    elif cmd == "project" or (args.project and not cmd):
+        name = args.project or (sub[0] if sub else "")
+        goal = " ".join(sub[1:] if cmd == "project" else sub)
+        if not name:
+            die('agx project <name> ["goal"]   (agx projects lists them)')
+        s = new_chat(args.model)
+        try:
+            load_project(s, name, goal)
+        except ValueError as e:
+            die(str(e))
+        if args.model != "auto":
+            s["model"] = args.model
+        repl(be, s, inline=args.inline)
     elif cmd == "chat" or (not cmd and sys.stdin.isatty()):
         s = new_chat(args.model)
         if args.cont:
