@@ -86,20 +86,23 @@ PROVIDERS = {
         "env": "NVIDIA_API_KEY", "prefix": "nvapi-",
         "signup": "https://build.nvidia.com",
         "blurb": "GLM-5.x, Kimi K3, Qwen3 Coder 480B on free credits",
+        # Ordered by what answers on the free tier (benchmarked 2026-10-15:
+        # Nemotron 3 Ultra starts in ~1.4 s and Super in ~0.7 s, while GLM-5.3,
+        # Kimi K3 and DeepSeek V4.1 often never start). Slow starters are also
+        # skipped at run time once they are measured, see slow().
         "tiers": {
-            "big": [r"^z-ai/glm-5(\.\d+)?$", r"^moonshotai/kimi-k\d",
-                    r"^nvidia/nemotron-3-ultra-", r"^qwen/qwen3-coder-480b",
-                    r"^qwen/qwen3\.5-397b", r"^deepseek-ai/deepseek-v4-pro-\d+$",
-                    r"^minimaxai/minimax-m\d", r"^mistralai/mistral-large-3",
-                    r"^nvidia/nemotron-3-super-"],
-            "small": [r"^z-ai/glm-5(\.\d+)?-flash$", r"^nvidia/nemotron-3-super-",
-                      r"^deepseek-ai/deepseek-v4(\.\d+)?-flash$",
-                      r"^nvidia/nemotron-3\.5-lightning", r"^qwen/qwen3-next-80b",
-                      r"^qwen/qwen2\.5-coder-32b", r"^openai/gpt-oss-20b$"],
-            "vision": [r"^z-ai/glm-5(\.\d+)?-flash$", r"^moonshotai/kimi-k3",
-                       r"^qwen/qwen3\.5-397b", r"^deepseek-ai/deepseek-v4\.1-flash$",
-                       r"^minimaxai/minimax-m3$", r"^google/gemma-4-31b-it$",
-                       r"^nvidia/nemotron-nano-12b-v2-vl$"],
+            "big": [r"^nvidia/nemotron-3-ultra-", r"^qwen/qwen3-coder-480b",
+                    r"^qwen/qwen3\.5-397b", r"^z-ai/glm-5(\.\d+)?$", r"^moonshotai/kimi-k\d",
+                    r"^deepseek-ai/deepseek-v4-pro-\d+$", r"^minimaxai/minimax-m\d",
+                    r"^mistralai/mistral-large-3", r"^nvidia/nemotron-3-super-"],
+            "small": [r"^nvidia/nemotron-3-super-", r"^openai/gpt-oss-20b$",
+                      r"^qwen/qwen3-next-80b", r"^qwen/qwen2\.5-coder-32b",
+                      r"^nvidia/nemotron-3\.5-lightning", r"^z-ai/glm-5(\.\d+)?-flash$",
+                      r"^deepseek-ai/deepseek-v4(\.\d+)?-flash$"],
+            "vision": [r"^google/gemma-4-31b-it$", r"^nvidia/nemotron-nano-12b-v2-vl$",
+                       r"^qwen/qwen3\.5-397b", r"^minimaxai/minimax-m3$",
+                       r"^z-ai/glm-5(\.\d+)?-flash$", r"^moonshotai/kimi-k3",
+                       r"^deepseek-ai/deepseek-v4\.1-flash$"],
         },
     },
     "openrouter": {
@@ -302,9 +305,9 @@ RECOMMEND = {
     "code": {
         "label": "Code", "tier": "big",
         "blurb": "Writing, refactoring and fixing code",
-        "prefer": [r"qwen3?-?coder(?!.*fast)", r"north-mini-code", r"devstral",
-                   r"glm-5(?!.*flash)", r"gpt-4\.1$", r"laguna-s", r"kimi-k\d",
-                   r"nemotron-3-ultra", r"llama-4-maverick", r"gpt-oss", r"agx-coder(?!-fast)"],
+        "prefer": [r"qwen3?-coder-480b", r"north-mini-code", r"devstral", r"nemotron-3-ultra",
+                   r"gpt-4\.1$", r"glm-5(?!.*flash)", r"laguna-s", r"kimi-k\d",
+                   r"llama-4-maverick", r"gpt-oss", r"qwen3?-?coder(?!.*fast)", r"agx-coder(?!-fast)"],
     },
     "reason": {
         "label": "Reasoning", "tier": "big",
@@ -432,6 +435,37 @@ def rest_model(prov, model, seconds):
             _save("model-rest.json", d)
         except OSError:
             pass              # another process is writing it; the next failure retries
+
+
+# How fast each model starts answering, learned from real use. A chat skips a
+# model that took longer than SLOW_TTFT to say its first word in the last few
+# hours, unless nothing quicker is free; the record fades so it is retried.
+SLOW_TTFT = 20.0
+LAT_KEEP = 4 * 3600
+_LAT_LOCK = threading.Lock()
+
+
+def latency(prov, model):
+    rec = _load("latency.json", {}).get(f"{prov}/{model}") or {}
+    return rec if rec.get("t", 0) > time.time() - LAT_KEEP else {}
+
+
+def note_latency(prov, model, ttft):
+    with _LAT_LOCK:
+        d = _load("latency.json", {})
+        key, now = f"{prov}/{model}", time.time()
+        old = d.get(key) or {}
+        prev = old.get("ttft") if old.get("t", 0) > now - LAT_KEEP else None
+        d[key] = {"ttft": round(ttft if prev is None else 0.5 * prev + 0.5 * ttft, 2),
+                  "n": int(old.get("n", 0)) + 1, "t": now}
+        try:
+            _save("latency.json", {k: v for k, v in d.items() if v.get("t", 0) > now - 7 * 86400})
+        except OSError:
+            pass
+
+
+def slow(prov, model):
+    return latency(prov, model).get("ttft", 0) > SLOW_TTFT
 
 
 def natkey(s):
@@ -641,40 +675,53 @@ def models(prov, refresh=False):
     return ids
 
 
-def resolve(prov, tier, avail=None):
-    """The best model of one provider for a tier, or None."""
+def candidates(prov, tier, avail=None):
+    """A provider's models for a tier that are not resting, best first."""
     if avail is None:
         try:
             avail = models(prov)
         except ProviderError:
-            return None
+            return []
     caps = ollama_models() if PROVIDERS[prov].get("local") else None
+    out = []
     for pat in PROVIDERS[prov]["tiers"][tier]:
         hits = [m for m in avail if re.search(pat, m, re.I)]
         if caps is not None:
             need = "vision" if tier == "vision" else "completion"
             hits = [m for m in hits if need in caps.get(m, [])]
-        hits = [m for m in hits if not resting(prov, m)]
+        hits = [m for m in hits if not resting(prov, m) and m not in out]
         if hits:
-            return sorted(hits, key=natkey, reverse=True)[0]
-    return None
+            out.append(sorted(hits, key=natkey, reverse=True)[0])
+    return out
 
 
-def pick(tier, exclude=()):
-    """(provider, model) for a tier: first ready provider that can serve it."""
+def resolve(prov, tier, avail=None):
+    """The best model of one provider for a tier, or None."""
+    c = candidates(prov, tier, avail)
+    return c[0] if c else None
+
+
+def pick(tier, exclude=(), fast=False):
+    """(provider, model) for a tier: first ready provider that can serve it.
+    fast skips models known to start slowly while a quicker one is free."""
     forced_p = os.environ.get("ROUTER_PROVIDER", "").strip().lower()
     forced_m = os.environ.get("ROUTER_MODEL", "").strip()
     if forced_p in PROVIDERS and forced_m and forced_p not in exclude:
         return forced_p, forced_m
+    fallback = (None, None)
     for prov in ORDER[tier]:
         if prov in exclude or (forced_p and prov != forced_p):
             continue
         if not ready(prov) or cooling(prov):
             continue
-        m = resolve(prov, tier)
-        if m:
-            return prov, m
-    return None, None
+        for m in candidates(prov, tier):
+            if not (fast and slow(prov, m)):
+                return prov, m
+            if not fallback[0]:
+                fallback = (prov, m)
+            if not fast:
+                break
+    return fallback
 
 
 def _where(prov):
@@ -704,11 +751,12 @@ def recommend(task):
         for pat in spec["prefer"]:
             hits = [m for m in avail if re.search(pat, m, re.I)
                     and not resting(prov, m)
-                    and (caps is None or need in caps.get(m, []))]
+                    and (caps is None or need in caps.get(m, []))
+                    and (task == "reason" or not slow(prov, m))]
             if hits:
                 model = sorted(hits, key=natkey, reverse=True)[0]
                 return prov, model, f"{spec['blurb']}. Runs {_where(prov)}."
-    prov, model = pick(tier)
+    prov, model = pick(tier, fast=task != "reason")
     if not prov:
         return None, None, f"No model is free for {spec['label'].lower()} right now."
     return prov, model, f"{spec['blurb']}. Runs {_where(prov)}."
@@ -840,6 +888,9 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
         raise
 
 
+FIRST_WORD = 45        # seconds an interactive chat waits for a model to start
+
+
 def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
     """Stream a reply from the best free model. Yields ('model', 'prov/model')
     once the answer starts, then ('delta', text) pieces, then ('done', '') or
@@ -852,15 +903,16 @@ def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
         if seq:
             prov, model = seq.pop(0)
         else:
-            prov, model = pick(tier, exclude=tried)
+            prov, model = pick(tier, exclude=tried, fast=True)
             if not prov:
                 break
             tried.append(prov)
-        started = False
+        started, t0 = False, time.time()
         try:
-            for piece in call_stream(prov, model, messages, temperature):
+            for piece in call_stream(prov, model, messages, temperature, FIRST_WORD):
                 if not started:
                     started = True
+                    note_latency(prov, model, time.time() - t0)
                     yield "model", f"{prov}/{model}"
                 yield "delta", piece
             if started:
@@ -877,6 +929,8 @@ def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
             if started:                       # already streaming: stop here
                 yield "error", f"the reply was cut off: {str(e)[:120]}"
                 return
+            if "timed out" in str(e):
+                note_latency(prov, model, max(FIRST_WORD, time.time() - t0))
             errors.append(f"{prov}/{model}: {str(e)[:100]}")
             if re.search(r"HTTP 40[123]\b", str(e)):
                 cool(prov, 3600)
