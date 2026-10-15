@@ -37,7 +37,8 @@ def load_config():
     the registry loads it itself. Variables already in the environment win.
     """
     try:
-        lines = open(CONFIG, encoding="utf-8").read().splitlines()
+        with open(CONFIG, encoding="utf-8") as f:
+            lines = f.read().splitlines()
     except OSError:
         return
     for line in lines:
