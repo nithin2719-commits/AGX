@@ -213,13 +213,13 @@ OpenCode Zen models (`opencode/*`) are accessed without API keys via the `openco
 
 Four image engines are configured in `ENGINES`:
 1. `flux-fast`: FLUX.2 klein 4B on NVIDIA NIM (`black-forest-labs/flux.2-klein-4b`). Generates images in 2-5 seconds. Requires `NVIDIA_API_KEY`.
-2. `pollinations`: Pollinations.ai default model. Requires no API key.
-3. `hf-flux`: FLUX.1 schnell on Hugging Face router (`black-forest-labs/FLUX.1-schnell`). Requires `HF_TOKEN`.
+2. `hf-flux`: FLUX.1 schnell through Black Forest Labs' Hugging Face Space (its Gradio API: queue the job, read the event stream, fetch the file). Needs no key; `HF_TOKEN` counts runs against your own daily ZeroGPU quota. Hugging Face's own inference API retired this model and bills the rest from monthly credit.
+3. `pollinations`: Pollinations.ai default model. Requires no API key.
 4. `flux-dev`: FLUX.1 dev on NVIDIA NIM (`black-forest-labs/flux.1-dev`). 28 inference steps, higher detail, ~45 seconds latency. Requires `NVIDIA_API_KEY`.
 
 `AUTO` defines the fallback sequence:
 ```python
-AUTO = ["flux-fast", "pollinations", "hf-flux", "flux-dev"]
+AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev"]
 ```
 When `engine="auto"` is requested, AGX tests each engine in `AUTO` order, skipping unconfigured or resting engines.
 
@@ -551,7 +551,7 @@ Browser (app.js)         dashboard.py          workspace.py            images.py
 5. **Generation logic**:
    - `workspace.make_image()` notes that `remix` is null and invokes `images.py:generate(prompt="a red lighthouse at dawn", engine="auto", aspect="16:9", improve=False, source="web")`.
    - `images.generate()` resolves dimensions for `16:9` from `ASPECTS` (`1344x768`) and generates a random seed.
-   - With `engine="auto"`, it consults `AUTO = ["flux-fast", "pollinations", "hf-flux", "flux-dev"]`.
+   - With `engine="auto"`, it consults `AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev"]`.
    - It checks `ready("flux-fast")` (verifying `NVIDIA_API_KEY` is present) and confirms the engine is not resting in `state/model-rest.json`.
    - It calls `_draw("flux-fast", ...)` which invokes `_nvidia()`.
 6. **Inference call**:
