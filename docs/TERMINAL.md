@@ -1,6 +1,6 @@
 # AGX terminal client user guide
 
-The `agx` program is a command-line client for AGX. It provides interactive chat with local and free-tier cloud models, terminal image generation and editing, vision-based image inspection, agent crew status and task dispatch, and dashboard service control.
+The `agx` program is a command-line client for AGX. It provides a full-screen chat interface with local and free-tier cloud models, terminal image generation and editing, vision-based image inspection, agent crew status and task dispatch, and dashboard service control.
 
 <img src="../assets/terminal-commands.png" alt="The agx input box with the slash-command menu open, listing /img, /remix, /see, /attach and more with what each does" width="720">
 
@@ -57,6 +57,7 @@ agx [options] [subcommand] [arguments...]
 | `-c`, `--continue` | Resumes the most recent saved chat session from disk. |
 | `--remote <url>` | Connects to a remote AGX instance at the specified HTTP or HTTPS URL. |
 | `--token <token>` | Specifies the authentication token for remote use. If omitted, reads `AGX_TOKEN` or `state/token`. |
+| `--inline` | Uses the older inline prompt that prints into your shell scrollback instead of the full-screen interface. |
 | `-h`, `--help` | Displays usage summary text and exits. Also triggered by the `help` or `--help` subcommands. |
 
 ### Model selection values
@@ -88,6 +89,8 @@ When passed a question argument without a subcommand name, `agx` runs in one-sho
 agx "Explain the difference between TCP and UDP."
 ```
 
+When standard input or standard output is not a terminal (for example, in a pipeline or a script), `agx` answers once and exits without entering the full-screen interface.
+
 ### Piping standard input
 
 When `agx` detects that standard input is not a terminal, it reads stdin and appends it to the prompt inside a fenced code block:
@@ -111,6 +114,154 @@ agx see screenshot.png "What does this error message mean?"
 ```
 
 
+## Full-screen chat mode
+
+Running `agx` with no arguments opens a full-screen application. The entire terminal window belongs to agx until you quit; your shell scrollback is left untouched.
+
+```bash
+agx
+# or
+agx chat
+# or resume the previous session
+agx -c
+```
+
+### Home screen
+
+When agx starts, it shows the home screen:
+
+- **Logo**: The AGX logo sits at the top left. The letters jump in one after another, bob in a wave, and a light sweeps across them. While nothing else is on screen the wave and light repeat every six seconds.
+- **Welcome line**: Below the logo: "Welcome to AGX".
+- **Info card**: A full-width card with three sections:
+  - **Start here** -- common commands.
+  - **Ready** -- model providers and image engines that have keys configured.
+  - **Recent** -- your last three chats from agx or the web app.
+
+### Layout sketch
+
+```
+ HOME SCREEN                         DURING A CHAT
++----------------------------------+ +------------------------------------+
+| [AGX logo]                       | | x AGX   chat title   model  12:34 |
+|                                  | |------------------------------------|
+| Welcome to AGX                   | |                                    |
+|                                  | | User: ...                          |
+| +------------------------------+| | Assistant: ...                     |
+| | Start here | Ready | Recent  || |   > tool step                      |
+| |            |       |         || |   +-- output card --+               |
+| +------------------------------+| |                                    |
+|                                  | |          (scrollable area)         |
+|                                  | |                                    |
+|                                  | |-- 14 lines below ------------------|
+|                                  | |                                    |
+|  spinner / status line           | |  spinner / status line             |
+| [input box                     ] | | [input box                       ] |
++----------------------------------+ +------------------------------------+
+```
+
+### Scrolling
+
+The conversation fills the space between the top of the screen and the input box. It scrolls inside the app:
+
+- Mouse wheel scrolls up and down.
+- PgUp / PgDn pages through the conversation.
+- Ctrl+Home jumps to the top.
+- Ctrl+End returns to following new text.
+- When you have scrolled up, a line shows how many lines are below the current view.
+
+### Header
+
+Once the large logo scrolls out of view, a one-line header appears at the top. It shows a small "x AGX" at the top left, the chat title, the active model, and the current time. The X in the header morphs while a reply is being generated.
+
+### Status line
+
+Above the input box, a status line appears while agx is working. It shows:
+
+- A spinner (a morphing X and a verb with light running through it), the model name, and the elapsed seconds.
+- The number of messages currently queued.
+
+### Input box
+
+The input box is pinned at the bottom of the screen.
+
+### Streaming replies
+
+While a reply is being generated, you can continue typing. Pressing Enter queues the message; it is sent automatically when the current reply finishes. Pressing Esc (or Ctrl+C) stops the reply in progress. Anything that was queued goes back into the input box so nothing is lost.
+
+### Code execution approval
+
+When the assistant wants to run code, the code appears inside the reply and the bottom line prompts for approval:
+
+| Key | Action |
+|---|---|
+| `y` | Runs the code once. |
+| `n` | Refuses to run the code. |
+| `a` | Runs code without asking for the rest of the chat session. |
+
+Code still runs in the sandbox (no network access, no home folder, 20-second timeout).
+
+### Markdown rendering
+
+Replies stream in as Markdown at the full width of the terminal window. Rendered elements include:
+
+- Headings, lists, and tables.
+- Code blocks with syntax colours behind a thin rule.
+- Tool steps (searches, pages read, code runs) displayed as lines prefixed with a vertical bracket character.
+- Program output displayed as a green or red card.
+
+### Image display
+
+Images from `/img`, `/see`, and attached pictures appear inside the app:
+
+- **kitty**: images are drawn at full resolution through kitty's Unicode placeholders (using its `kitten` helper), inline with the text so they scroll with it.
+- **Other terminals** (including Ghostty and WezTerm in full-screen mode): images are drawn with coloured half blocks. In `--inline` mode, Ghostty and WezTerm also get full-resolution pictures through the kitty graphics protocol.
+
+### Window resizing
+
+Resizing the terminal window, switching tabs, or switching splits causes a full redraw. Nothing is left behind from the previous layout.
+
+
+## Key bindings
+
+| Key | Action |
+|---|---|
+| Enter | Sends the current message. If the completion menu is open, applies the highlighted completion. |
+| Alt+Enter | Inserts a newline (multiline editing). |
+| Ctrl+J | Inserts a newline. |
+| `/` | Opens the slash-command and skill menu when typed at the start of a line. Tab or Enter completes the selection. |
+| Up / Down | Walks backward and forward through prompt history. |
+| Tab | Triggers or cycles through completion items. |
+| Ctrl+C | Clears the input box. Pressing Ctrl+C twice on an empty box quits. While a reply is streaming, stops the reply. |
+| Ctrl+D | Quits when the input box is empty. |
+| Esc | Stops a reply in progress. |
+| Mouse wheel | Scrolls the conversation. |
+| PgUp / PgDn | Pages through the conversation. |
+| Ctrl+Home | Jumps to the top of the conversation. |
+| Ctrl+End | Returns to following new text at the bottom. |
+| Shift+drag (kitty) | Selects text with the mouse. Required in kitty because the app uses the mouse wheel. |
+
+`/copy` copies the last assistant answer to the clipboard.
+
+
+## Colour and animation
+
+- True colour (24-bit) is used where the terminal supports it. This is detected via `COLORTERM=truecolor` or by terminal identity (kitty, Ghostty, WezTerm, Alacritty, foot).
+- `AGX_NO_ANIM=1` disables all animations (the logo sequence, spinners, morphing glyphs).
+
+
+## Inline mode
+
+The older inline prompt, which prints into your shell scrollback instead of taking over the screen, is still available:
+
+```bash
+agx --inline
+# or
+AGX_INLINE=1 agx
+```
+
+When standard input or standard output is not a terminal, agx behaves as one-shot mode regardless of this setting.
+
+
 ## Subcommands
 
 ### chat
@@ -119,7 +270,7 @@ agx see screenshot.png "What does this error message mean?"
 agx chat [-m <model>] [-c]
 ```
 
-Opens the interactive terminal chat interface. If invoked with no arguments and standard input is a terminal, `agx` defaults to `chat`.
+Opens the full-screen chat interface. If invoked with no arguments and standard input is a terminal, `agx` defaults to `chat`.
 
 - `-c` or `--continue`: Loads the most recent chat session from `state/cli-chats`.
 - `-m <model>`: Overrides the model for the session.
@@ -164,7 +315,7 @@ If no engine flag is passed, the engine defaults to `auto`, which tries engines 
 - `--enhance`, `--better`, `-E`: Requests prompt enhancement via an LLM prior to generation. If the prompt was modified, the enhanced prompt is printed below the image.
 - `-o <path>`, `--out <path>`: Copies generated images to the target file path. If multiple images are generated (`-n > 1`), `-1`, `-2`, etc. are inserted before the file extension.
 
-When run in an interactive terminal, `agx img` displays the generated images inline, prints generation metadata (engine, dimensions, elapsed time, and seed), and displays the local path. When stdout is not a terminal, it suppresses graphics and prints the path to each image file.
+When run inside the full-screen interface or a terminal, `agx img` displays the generated images inline and prints generation metadata (engine, dimensions, elapsed time, and seed). When stdout is not a terminal, it suppresses graphics and prints the path to each image file.
 
 ```bash
 agx img "a lighthouse on a stormy cliff" --wide --dev -n 2 --enhance -o lighthouse.png
@@ -311,7 +462,7 @@ agx api [--show-token]
 Displays API connection details for external OpenAI-compatible clients:
 
 - Base URL: `http://127.0.0.1:<port>/v1` (or the Tailscale remote URL from `state/tailnet-host` if present).
-- API token: Masked by default (`tok…ken`); pass `--show-token` to print the full token.
+- API token: Masked by default (`tok...ken`); pass `--show-token` to print the full token.
 - Supported model aliases and image engine names.
 - Copy-pasteable integration examples using `curl` and the Python `openai` SDK.
 
@@ -328,45 +479,9 @@ agx down
 - `agx down`: Stops the dashboard service via `systemctl --user stop agent-dashboard`.
 
 
-## Interactive chat mode
+## Slash commands and aliases
 
-### Launching and UI structure
-
-Start an interactive chat session with:
-
-```bash
-agx
-# or
-agx chat
-# or resume the previous session
-agx -c
-```
-
-When running in an interactive terminal with `rich` and `prompt_toolkit` available, `agx` renders:
-
-1. An introductory banner displaying available model providers, image engines, active model, and working directory.
-2. Formatted user prompts and streamed markdown assistant replies with syntax-highlighted code blocks.
-3. A bordered input box at the bottom of the screen with a model indicator, attachment status, and completion support.
-
-### Input box key bindings
-
-The bordered input box (`agxui.InputBox`) handles user input with the following key bindings:
-
-| Key binding | Action |
-|---|---|
-| `Enter` | Sends the current message. If the completion menu is open, applies the highlighted completion. If the completed command expects arguments, a trailing space is appended; if it requires no arguments, pressing `Enter` executes it. |
-| `Alt+Enter` | Inserts a newline character without submitting the text (multiline editing). |
-| `Escape` followed by `Enter` | Equivalent to `Alt+Enter`; inserts a newline. |
-| `Ctrl+J` | Inserts a newline character. |
-| `Ctrl+C` | If text is present in the input box, clears the text. If the input box is already empty, displays `press ctrl+c again to quit`. Pressing `Ctrl+C` a second time within 2.0 seconds exits the client. |
-| `Ctrl+D` | Exits the chat session when the input buffer is empty. |
-| `Tab` | Triggers or cycles through completion items in the popup menu. |
-| `/` | Opens the slash command completion menu when typed at the start of a line. |
-| `Up` / `Down` | Walks backward and forward through prompt history. |
-
-### Slash commands and aliases
-
-All slash commands can be typed directly into the prompt. The table below lists every command defined in `COMMANDS` along with aliases defined in `ALIASES`.
+All slash commands can be typed directly into the input box. Typing `/` at the start of a line opens a menu of commands and skills; Tab or Enter completes the selection.
 
 | Command | Aliases | Description |
 |---|---|---|
@@ -378,13 +493,13 @@ All slash commands can be typed directly into the prompt. The table below lists 
 | `/model [name]` | `/m` | Displays the current model, or switches to a new model (e.g., `/model code`, `/model opencode/big-pickle`). |
 | `/models [filter]` | *(none)* | Lists available models and image engines with an optional search filter. |
 | `/system [prompt]` | *(none)* | Sets system instructions for the active chat session. Omitting the prompt clears instructions. |
-| `/new` | `/clear` | Clears conversation state and terminal screen, starting a new session. |
+| `/new` | `/clear` | Clears conversation state, starting a new session. |
 | `/retry` | *(none)* | Retries the previous user prompt, discarding the previous assistant response. |
 | `/copy [img]` | *(none)* | Copies the last assistant text reply to the system clipboard (`wl-copy`, `xclip`, or `pbcopy`). `/copy img` copies the file path of the last generated image. |
 | `/save [file.md]` | *(none)* | Exports the current chat history to a Markdown file. Defaults to `agx-chat-<id>.md` if no filename is specified. |
 | `/history` | *(none)* | Lists recent chat sessions stored in `state/cli-chats`. |
 | `/load <number>` | *(none)* | Reopens a past chat session by its index from `/history`. Displays recent turns. |
-| `/gallery [n]` | *(none)* | Displays recent generated images in the terminal (defaults to 6 images). |
+| `/gallery [n]` | *(none)* | Displays recent generated images (defaults to 6 images). |
 | `/status` | *(none)* | Displays system health, providers, tier mappings, and dashboard state. |
 | `/crew` | *(none)* | Queries and displays current agent team projects, task counts, and agent states. |
 | `/web` | *(none)* | Launches the AGX web dashboard in the default browser. |
@@ -392,48 +507,48 @@ All slash commands can be typed directly into the prompt. The table below lists 
 | `/help` | `/h`, `/?` | Displays the command list and usage hints. |
 | `/exit` | `/quit`, `/q` | Leaves the chat session. |
 
-### Attaching images
+
+## Attaching images
 
 Images can be attached to messages using multiple methods:
 
 1. Drag-and-drop into the terminal:
-   - Dropping an image file path (or a `file://` URI generated by terminals such as Kitty) onto the prompt sets the file as the active attachment.
+   - Dropping an image file path (or a `file://` URI generated by terminals such as Kitty) onto the input box sets the file as the active attachment.
    - If dropped as the only text on the line, the file is staged: `attached <name> - ask about it`. The next message submitted includes the image.
    - If dropped followed by text (e.g., `~/shot.png what is wrong here?`), the message is submitted immediately with the image attached.
    - Supported file extensions are `.png`, `.jpg`, `.jpeg`, `.webp`, and `.gif`.
 2. `/attach <path>`:
-   - Validates the image path, displays a 28-column terminal preview thumbnail, and stages the attachment for the next prompt.
+   - Validates the image path, displays a terminal preview thumbnail, and stages the attachment for the next prompt.
 3. `/see <path> <question>`:
    - Immediately submits the question with the image attached.
 4. `/drop`:
    - Removes the staged image attachment without sending a message.
 
-When an image is attached, the top border of the input box shows `📎 <filename>` next to the model. Messages with attached images automatically route to the `vision` tier unless an explicit model is specified.
+When an image is attached, the input box border shows the filename next to the model. Messages with attached images automatically route to the `vision` tier unless an explicit model is specified.
 
 
 ## Image rendering in the terminal
 
-The `agx` client can render graphics directly inside modern terminal emulators using two rendering strategies implemented in `show_image()`:
+The `agx` client renders graphics directly inside the full-screen interface using two strategies:
 
 ### Kitty graphics protocol
 
-When available, `agx` uses the Kitty Graphics Protocol to display images at full resolution:
+When available, `agx` uses the Kitty Graphics Protocol with Unicode placeholders to display images at full resolution, drawn inline with the text so they scroll with the conversation:
 
 - Detection criteria: Standard output must be a TTY, `AGX_NO_IMAGES` must not be set, `TMUX` must not be set, and the terminal must be Kitty, Ghostty, or WezTerm (checked via `KITTY_WINDOW_ID`, `TERM`, or `TERM_PROGRAM`).
 - Image processing: The image is converted to PNG format, scaled down to a maximum bounding box of 1400x1400 pixels using Pillow (or `magick`/`convert` if Pillow is unavailable), and base64 encoded.
 - Transmission: Chunks of up to 4096 bytes are transmitted via terminal escape sequences:
   `\x1b_Ga=T,f=100,q=2,c=<cols>,m=<more>;<chunk>\x1b\`
-- Quiet mode (`q=2`) is enabled to suppress terminal acknowledgment responses, preventing escape replies from appearing in the user input prompt.
+- Quiet mode (`q=2`) is enabled to suppress terminal acknowledgment responses.
 
 ### Half-block fallback
 
-If the Kitty graphics protocol is not supported or falls through, `agx` falls back to 24-bit true-colour half-block characters:
+If the Kitty graphics protocol is not supported, `agx` falls back to 24-bit true-colour half-block characters:
 
 - Requires the Python `Pillow` (`PIL`) library.
 - The image is scaled to fit within the terminal width (up to 100 columns), with height scaled to an even number of rows.
-- Two vertical pixels `(x, y)` and `(x, y + 1)` are mapped to a single character cell using the upper half block `▀` (`\u2580`).
-- The upper pixel colour is assigned to the ANSI 24-bit foreground (`\x1b[38;2;R;G;Bm`) and the lower pixel colour is assigned to the ANSI 24-bit background (`\x1b[48;2;R;G;Bm`).
-- Colour attributes are reset at the end of each line (`\x1b[0m`).
+- Two vertical pixels `(x, y)` and `(x, y + 1)` are mapped to a single character cell using the upper half block `U+2580`.
+- The upper pixel colour is assigned to the ANSI 24-bit foreground and the lower pixel colour is assigned to the ANSI 24-bit background.
 
 If standard output is not a terminal, if `AGX_NO_IMAGES` is set, or if neither protocol nor Pillow is available, graphic rendering is disabled and file paths are printed instead.
 
@@ -467,7 +582,7 @@ agx api --show-token
 When connected to a remote instance, `agx` switches from the direct Python module backend (`Local`) to the HTTP client backend (`Remote`):
 
 - Chat completions are sent to `POST /v1/chat/completions` with streaming Server-Sent Events (SSE).
-- Image generation calls `POST /v1/images/generations`. Returned base64 images are written to a local cache directory at `~/.cache/agx/images/` and rendered in the local terminal.
+- Image generation calls `POST /v1/images/generations`. Returned base64 images are written to a local cache directory at `~/.cache/agx/images/` and rendered in the terminal.
 - Image remix calls `POST /v1/images/edits`.
 - Image gallery queries `GET /v1/images` and downloads image files on demand to `~/.cache/agx/images/`.
 - Model availability is queried from `GET /v1/models`.
@@ -477,14 +592,13 @@ When connected to a remote instance, `agx` switches from the direct Python modul
 
 ## Environment variables
 
-The behavior of `agx` and `agxui` can be customized using the following environment variables:
-
 | Variable | Description | Default |
 |---|---|---|
 | `AGX_MODEL` | Default model used when `-m` or `--model` is omitted. | `auto` |
-| `AGX_NO_ANIM` | When set to any non-empty value, disables all terminal animations, including the animated introductory logo, shimmering spinners, and pulsing glyphs. | Unset |
+| `AGX_INLINE` | When set to `1`, uses the older inline prompt that prints into your shell scrollback instead of the full-screen interface. | Unset |
+| `AGX_NO_ANIM` | When set to any non-empty value, disables all terminal animations, including the animated logo, spinners, and morphing glyphs. | Unset |
 | `AGX_NO_IMAGES` | When set to any non-empty value, disables image rendering in the terminal (both Kitty protocol and half blocks). | Unset |
-| `AGX_SIMPLE` | When set to any non-empty value, disables the bordered `InputBox` and falls back to a basic prompt. | Unset |
+| `AGX_SIMPLE` | When set to any non-empty value, disables the bordered input box and falls back to a basic prompt. | Unset |
 | `AGX_DASH` | Base URL used to connect to the AGX dashboard for web and crew actions. | `http://127.0.0.1:<AGX_PORT>` |
 | `AGX_PORT` | Port number used to construct the default dashboard URL when `AGX_DASH` is not explicitly set. | `8765` |
 | `AGX_URL` | Base URL of a remote AGX server. When set, enables remote mode. | Unset |
