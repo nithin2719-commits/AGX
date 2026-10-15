@@ -601,6 +601,86 @@ body.side-closed .menu{display:inline-grid}
 .alias>:nth-child(3){grid-column:2;font:500 12px/1.35 var(--code);color:var(--mute);overflow-wrap:anywhere}
 .alias .none{color:var(--warn)}
 
+/* ---------- motion: boot, thinking, entrances ---------- */
+.mark .x{background:linear-gradient(100deg,#8ab6ff 0%,#4f8cff 40%,#dfe9ff 50%,#4f8cff 60%,#3d74e6 100%) 0 0/250% 100%;
+  -webkit-background-clip:text;background-clip:text;color:transparent;animation:sweep 6s ease-in-out infinite}
+@keyframes sweep{0%,70%{background-position:100% 0}100%{background-position:-60% 0}}
+.boot{position:fixed;inset:0;z-index:100;display:grid;place-content:center;justify-items:center;gap:22px;
+  background:radial-gradient(60% 50% at 50% 42%,rgba(79,140,255,.13),transparent 70%),var(--bg);transition:opacity .5s ease,visibility .5s}
+.boot.out{opacity:0;visibility:hidden}
+.boot-mark{display:flex;gap:.06em;font:800 clamp(72px,12vw,128px)/1 var(--sign);letter-spacing:.04em;color:var(--fg)}
+.boot-mark span{display:inline-block;animation:hop 1.15s cubic-bezier(.3,.7,.3,1) infinite}
+.boot-mark span:nth-child(2){animation-delay:.12s}
+.boot-mark span:nth-child(3){animation-delay:.24s}
+.boot-mark .x{background:linear-gradient(160deg,#a9c8ff,#4f8cff 55%,#2f62d6);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 10px 30px rgba(79,140,255,.45))}
+@keyframes hop{0%,55%,100%{transform:translateY(0)}20%{transform:translateY(-18px) rotate(-3deg)}38%{transform:translateY(3px)}}
+.boot-bar{width:180px;height:3px;border-radius:3px;background:var(--s2);overflow:hidden}
+.boot-bar i{display:block;width:40%;height:100%;border-radius:3px;background:var(--grad);animation:slide 1.1s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+.boot p{font:500 13px/1 var(--code);color:var(--mute);letter-spacing:.04em}
+.boot p::after{content:"";animation:ell 1.4s steps(4) infinite}
+@keyframes ell{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
+
+.think{display:flex;align-items:center;gap:10px;min-height:28px;flex-wrap:wrap}
+.think small{font:500 12px/1 var(--code);color:var(--dim)}
+.xspin{width:16px;text-align:center;font:700 16px/1 var(--code);color:var(--accent)}
+.xspin::before{content:"·";animation:xmorph .72s steps(1) infinite,xglow 1.4s ease-in-out infinite}
+@keyframes xmorph{0%{content:"·"}12.5%{content:"∙"}25%{content:"×"}37.5%{content:"✕"}50%{content:"✖"}62.5%{content:"✕"}75%{content:"×"}87.5%{content:"∙"}}
+@keyframes xglow{0%,100%{color:#3d74e6}50%{color:#a9c8ff}}
+.shim{font-weight:600;background:linear-gradient(90deg,#5d7fc4 0%,#5d7fc4 35%,#e4eeff 50%,#5d7fc4 65%,#5d7fc4 100%) 0 0/250% 100%;
+  -webkit-background-clip:text;background-clip:text;color:transparent;animation:shim 1.6s linear infinite}
+@keyframes shim{from{background-position:120% 0}to{background-position:-120% 0}}
+.av.agx.busy::before{content:"";position:absolute;inset:-3px;border-radius:11px;padding:1.5px;
+  background:conic-gradient(from var(--a,0deg),transparent 0 60%,#8ab6ff 80%,transparent 100%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
+  mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);animation:spinring 1.1s linear infinite}
+@property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
+@keyframes spinring{to{--a:360deg}}
+.enter{animation:rise .32s cubic-bezier(.2,.8,.2,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.chat.is-empty .greet{animation:rise .5s cubic-bezier(.2,.8,.2,1) both}
+.chat.is-empty .cwrap{animation:rise .5s .08s cubic-bezier(.2,.8,.2,1) both}
+.chat.is-empty .starters{animation:rise .5s .16s cubic-bezier(.2,.8,.2,1) both}
+#toast{animation:toastin .25s cubic-bezier(.2,.8,.2,1)}
+@keyframes toastin{from{opacity:0;transform:translate(-50%,8px)}to{opacity:1;transform:translate(-50%,0)}}
+.c-send.stop{background:var(--s3);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line-2)}
+.c-send.stop .i{fill:currentColor;stroke:none;width:14px;height:14px}
+@media (hover:hover){.c-send.stop:hover{background:#2d3a50}}
+.chat{position:relative}
+.dock{position:relative}
+.tobottom{position:absolute;left:50%;transform:translateX(-50%);top:-52px;z-index:5;width:38px;height:38px;
+  min-height:38px;padding:0;border-radius:50%;background:var(--s2);border-color:var(--line-2);color:var(--fg);
+  box-shadow:0 10px 30px -10px #000;animation:rise .2s ease both}
+.youwrap{align-self:flex-end;display:grid;justify-items:end;max-width:min(80%,620px)}
+.youwrap .wmsg.you{max-width:100%}
+.you-acts{margin:4px -6px 0 0}
+.side-day{padding:10px 10px 4px;font:600 11px/1 var(--text);letter-spacing:.06em;color:var(--dim)}
+.side-day:first-child{padding-top:2px}
+.chat-ic{display:inline-grid;color:var(--dim)}
+.chat-ic .i{width:14px;height:14px}
+.gtile.skel{cursor:default;background:linear-gradient(110deg,var(--s1) 25%,#1a2333 45%,var(--s1) 65%) 0 0/250% 100%;
+  animation:sheen 1.4s linear infinite;border-color:var(--line)}
+
+/* richer Markdown in replies */
+.wmsg .body .mdh{font:700 1.08em/1.3 var(--text);margin:18px 0 8px;color:var(--fg)}
+.wmsg .body h2.mdh{font-size:1.18em}
+.wmsg .body .mdh:first-child{margin-top:0}
+.wmsg .body a,.tbody a{color:#9ec0ff;text-decoration:underline;text-decoration-color:rgba(158,192,255,.35)}
+.wmsg .body a:hover{text-decoration-color:currentColor}
+.wmsg .body blockquote{margin:0 0 12px;padding:2px 0 2px 14px;border-left:3px solid rgba(79,140,255,.45);color:var(--fg-2)}
+.wmsg .body hr{border:0;height:1px;background:var(--line);margin:16px 0}
+.wmsg .body li.task{list-style:none;margin-left:-20px}
+.tick{display:inline-block;width:14px;height:14px;border-radius:4px;border:1.5px solid var(--line-2);margin-right:8px;vertical-align:-2px}
+.tick.on{background:var(--accent);border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--bg)}
+.mdtable{overflow-x:auto;margin:0 0 12px;border:1px solid var(--line);border-radius:12px}
+.mdtable table{border-collapse:collapse;width:100%;font-size:14px}
+.mdtable th,.mdtable td{padding:8px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.mdtable th{background:var(--s1);font-weight:600;color:var(--fg)}
+.mdtable tr:last-child td{border-bottom:0}
+.mdtable tbody tr:nth-child(even) td{background:rgba(255,255,255,.015)}
+.art-btn .i{width:14px;height:14px}
+
 /* ---------- narrower screens ---------- */
 @media (max-width:1180px){
   .pgrid{grid-template-columns:minmax(0,1fr)}
