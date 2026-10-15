@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-10-15
+
+### Added
+- agx opens full screen (agxtui.py): the conversation scrolls inside the app with the mouse wheel, PgUp/PgDn, ctrl+home and ctrl+end; the input box is pinned at the bottom with the spinner above it; resizing or switching tabs redraws the whole screen.
+- A home screen with the AGX logo at the top left that jumps in and bobs in a wave, repeating every six seconds while the screen is empty, and a full-width card with commands, ready providers and recent chats.
+- A one-line header that keeps ✕ AGX at the top left once the logo scrolls away.
+- Messages typed while a reply is coming are queued; Esc stops a reply and puts queued messages back in the input box.
+- y/n/a approval for code the assistant wants to run, inside the app, with the code shown in its reply.
+- Full-resolution pictures inside the app in kitty (Unicode placeholders), half blocks elsewhere.
+- `agx --inline` (or AGX_INLINE=1) for the older inline prompt, and `agx --version`.
+- Tests for the full-screen app (tests/test_agxtui.py).
+
+### Changed
+- Replies render at the full width of the window; code blocks have no background box, so nothing turns into stripes when a window narrows.
+- In the inline prompt, finished paragraphs, code lines and list items go into the scrollback as they complete and only the unfinished part is redrawn, in synchronized frames.
+- True colour where the terminal supports it (prompt_toolkit assumed 256 colours).
+
+### Fixed
+- The spinner was cut off and text jumped while long replies streamed, and the whole reply was printed again at the end.
+- The logo animation never played in full screen.
+- Tool calls that a model writes as text (`<tool_call> <function=…>`) are run instead of shown.
+- Races between the worker thread and the screen (captured output, /new and /load, a pending question when the app closes).
+
 ## [0.3.0] - 2026-10-15
 
 ### Added
