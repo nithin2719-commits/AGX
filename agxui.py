@@ -32,6 +32,8 @@ VERBS = ["Thinking", "Routing", "Reasoning", "Weaving", "Distilling", "Untanglin
 DRAW_VERBS = ["Drawing", "Sketching", "Painting", "Lighting the scene", "Mixing colours", "Framing"]
 # The spinner: a dot that grows into the X of the logo and back.
 GLYPHS = ["·", "∙", "×", "✕", "✖", "✕", "×", "∙"]
+# Slows the intro for recording it (AGX_ANIM_SPEED=0.25 plays it at quarter speed).
+SPEED = max(0.05, float(os.environ.get("AGX_ANIM_SPEED", "1") or 1))
 
 
 def animate():
@@ -114,7 +116,7 @@ class Logo:
         return Text("\n").join(out)
 
     def __rich_console__(self, console, options):
-        t = None if self.t0 is None else time.time() - self.t0
+        t = None if self.t0 is None else (time.time() - self.t0) * SPEED
         yield self.render(t)
 
 
@@ -137,7 +139,7 @@ def intro(con):
     logo = Logo(time.time())
     try:
         with Live(logo, console=con, refresh_per_second=40, transient=False) as live:
-            while time.time() - logo.t0 < Logo.DURATION:
+            while (time.time() - logo.t0) * SPEED < Logo.DURATION:
                 time.sleep(0.02)
             logo.t0 = None                # settle on the still frame
             live.refresh()
@@ -317,9 +319,12 @@ class InputBox:
                 left = [("class:warn", "  " + self.note)]
             else:
                 self.note = ""
-            right = "⏎ send · ⌥⏎ newline · / commands  "
-            used = sum(len(x[1]) for x in left)
-            return FormattedText(left + [("", " " * max(1, w - used - len(right))), ("class:hint", right)])
+            keys = [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("ctrl+c", "clear")]
+            right = []
+            for k, v in keys:
+                right += [("class:key", k), ("class:hint", f" {v}   ")]
+            used = sum(len(x[1]) for x in left) + sum(len(x[1]) for x in right)
+            return FormattedText(left + [("", " " * max(1, w - used))] + right)
 
         def top():
             # ╭─ ✕ model ───────╮ with the X breathing while the box waits
@@ -348,7 +353,7 @@ class InputBox:
         ]), focused_element=self.ta)
         style = Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2,
-            "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM,
+            "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
             "warn": "#fbbf24", "auto-suggestion": DIM,
             "completion-menu": "bg:#0e1219", "completion-menu.completion": f"bg:#0e1219 {FG2}",
             "completion-menu.completion.current": "bg:#1b2a45 #ffffff bold",
