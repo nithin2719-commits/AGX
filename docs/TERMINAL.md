@@ -512,6 +512,8 @@ All slash commands can be typed directly into the input box. Typing `/` at the s
 | `/new` | `/clear` | Clears conversation state, starting a new session (in the open project, if any). |
 | `/project [name]` | *(none)* | Opens or starts a project (`name: goal` sets its goal), shows the open one, `close` leaves it. |
 | `/projects` | *(none)* | Lists projects with their goals. |
+| `/routines` | *(none)* | Lists routines: schedule, next run, last result. |
+| `/routine add name \| when \| what` | *(none)* | Adds a routine; `/routine run`, `log`, `on`, `off`, `delete name` manage it ([ROUTINES.md](ROUTINES.md)). |
 | `/goal [text]` | *(none)* | Sets or shows the open project's goal. |
 | `/note [text]` | *(none)* | Adds a note to the open project, or lists its notes. |
 | `/retry` | *(none)* | Retries the previous user prompt, discarding the previous assistant response. |

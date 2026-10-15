@@ -121,6 +121,11 @@ done; its file tools work in the project's folder.
 | `/note text` | adds a note; `/note` alone lists them |
 | `agx -p name` | starts agx in a project |
 
+## Routines
+
+The assistant can also work on a schedule, with nobody watching: see
+[ROUTINES.md](ROUTINES.md).
+
 ## Artifacts
 
 Every fenced code block in an answer is saved as an artifact under

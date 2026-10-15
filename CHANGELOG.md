@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-10-15
+
+### Added
+- Routines (routines.py): work the assistant does on its own on a schedule written in plain words ("every day at 8am", "weekdays at 9:30", "every 2 hours", "manual"). The dashboard service runs them, catching up once on a run missed while the machine was off; each run is saved as a Markdown report, adds a note to its project and sends a desktop notification. `agx routine add | run | log | on | off | delete`, `agx routines`, `/routines`, `/routine`.
+- Reading public Google Forms: a form link becomes numbered questions with lettered options, so `/mcq <link>` works through them.
+- `install.sh` runs straight from a URL (`curl … | bash`), with `AGX_HOME`, `AGX_REPO` and `AGX_NO_SERVICE`.
+- docs/ROUTINES.md; a Why AGX section and a roadmap in the README.
+
+### Fixed
+- On its last step the assistant no longer runs a tool call it wrote as text; it answers instead.
+
 ## [0.4.0] - 2026-10-15
 
 ### Added

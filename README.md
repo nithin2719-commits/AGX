@@ -12,7 +12,7 @@
 
 **One router over every free model tier, with FLUX images, vision and a crew of coding agents.<br>No per-token bills: free tiers and your own machine only.**
 
-[Install](#install) · [Assistant](#the-assistant) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [Images](#images) · [The crew](#the-crew) · [Docs](docs/)
+[Install](#install) · [Why AGX](#why-agx) · [Assistant](#the-assistant) · [Routines](#routines) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [Images](#images) · [The crew](#the-crew) · [Docs](docs/)
 
 <br>
 
@@ -37,15 +37,39 @@ Nothing here spends money: providers are used on their free tiers only, and
 AGX already works with no keys at all (OpenCode Zen for chat, Pollinations for
 images). A free NVIDIA key adds the fastest models and FLUX image generation.
 
+## Why AGX
+
+- **It costs nothing.** Every model and image comes from a free tier or your own
+  machine, behind one router that picks the best one and falls back when one is
+  busy, slow or out of quota. It even works with no keys at all.
+- **It does things, not just chat.** It searches the web, reads and writes your
+  files (after you say yes), runs code in a sandbox, remembers you and has 28
+  skills, from `/plan` to `/mcq`.
+- **It keeps your work.** Projects hold a goal, notes, files and chats, so you
+  pick up any day where you stopped. Chats are shared by the terminal and the
+  web app.
+- **It works while you don't.** [Routines](#routines) run on a schedule:
+  "every day at 8am, put today's AI news in brief.md".
+- **One install, three ways in.** A full-screen terminal app, a web app with
+  image mode and a gallery, and an OpenAI-compatible API for anything else.
+- **Pictures too.** FLUX images in seconds, drawn right in the terminal.
+
 ## Install
 
 ```bash
-git clone https://github.com/nithin2719-commits/AGX.git ~/agent-team
-cd ~/agent-team && bash install.sh
+curl -fsSL https://raw.githubusercontent.com/nithin2719-commits/AGX/main/install.sh | bash
+```
+
+or clone it yourself:
+
+```bash
+git clone https://github.com/nithin2719-commits/AGX.git ~/agx
+cd ~/agx && bash install.sh
 ```
 
 `install.sh` puts `agx` on your `PATH`, runs the dashboard as a user service and
-tells you what is missing. Then:
+tells you what is missing (`AGX_HOME` picks the folder, `AGX_NO_SERVICE=1`
+skips the service). Then:
 
 ```bash
 agx                                  # chat in the terminal
@@ -83,6 +107,25 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
 - **Saved conversations** shared by the terminal and the web app.
 
 Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
+
+## Routines
+
+Work the assistant does on its own, on a schedule you write in plain words.
+The dashboard service runs them; each run is saved as a report and ends with a
+desktop notification.
+
+```bash
+agx routine add morning-brief "every day at 8am" \
+  "Search the web for today's three biggest AI stories and write them, with links, into brief.md"
+agx routine add standup "weekdays at 9:30" -p my-app \
+  "Read the project notes and files and list what is done, what is next and what is blocked"
+agx routines                     # what runs when, and how the last run went
+agx routine run morning-brief    # run one now and watch it
+```
+
+Nobody is there to approve, so a routine writes files only in its own folder
+(or its project's) and runs code only in the sandbox. More in
+[docs/ROUTINES.md](docs/ROUTINES.md).
 
 ## The terminal
 
@@ -259,6 +302,18 @@ bash cycle.sh                       # meet where work ran out, then both agents 
 bash stop.sh                        # stop every agent
 ```
 
+## Roadmap
+
+- [x] Full-screen terminal app with mouse selection and pictures
+- [x] Assistant with web search, files, sandboxed code, memory and skills
+- [x] Projects and scheduled routines
+- [ ] Projects and routines in the web app
+- [ ] Ask a whole folder of notes and PDFs, with cited answers
+- [ ] Compare models side by side
+- [ ] Full-resolution pictures in Ghostty and WezTerm's full-screen mode
+
+Ideas and bug reports are welcome in [issues](../../issues).
+
 ## Requirements
 
 - Linux (developed on Arch) with Python 3.10+; `rich`, `prompt_toolkit` and
@@ -283,3 +338,5 @@ on a branch you can discard. Details and how to report a problem:
 `python3 -m unittest discover -s tests -v` runs the offline tests; CI also checks
 every module, the web app and the shell scripts. See
 [CONTRIBUTING.md](CONTRIBUTING.md). AGX is [MIT licensed](LICENSE).
+
+<p align="center"><sub>If AGX saves you a subscription, a ⭐ helps other people find it.</sub></p>
