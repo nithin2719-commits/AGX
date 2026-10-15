@@ -89,23 +89,39 @@ class Item:
 
 
 class Card(Item):
-    """The welcome card; the logo dances for its first 1.7 s."""
+    """The home screen: the logo bounces in, then hops under a passing light
+    every few seconds while nothing else is on the screen."""
+    EVERY = 6.0
 
     def __init__(self, info):
         super().__init__()
         self.info, self.t0 = info, time.time()
 
+    def _t(self):
+        return (time.time() - self.t0) * agxui.SPEED
+
     def animating(self):
-        return agxui.animate() and (time.time() - self.t0) * agxui.SPEED < agxui.Logo.DURATION
+        return agxui.animate() and self._t() < agxui.Logo.DURATION
+
+    def idle(self, ui):
+        """Seconds into an idle beat, or None between beats and once chatting."""
+        if not agxui.animate() or len(ui.items) != 1:
+            return None
+        p = self._t() - agxui.Logo.DURATION - 2.5
+        if p < 0:
+            return None
+        p %= self.EVERY
+        return p if p < agxui.Logo.IDLE else None
 
     def lines(self, ui, width):
-        if self.animating() or self.info.get("pending"):
-            t = (time.time() - self.t0) * agxui.SPEED
-            return ui.render(agxui.welcome_card(None, self.info, t if t < agxui.Logo.DURATION else None, width=width), width)
+        idle = self.idle(ui)
+        if self.animating() or idle is not None or self.info.get("pending"):
+            t = self._t()
+            return ui.render(agxui.home(self.info, t if t < agxui.Logo.DURATION else None, idle, width), width)
         return super().lines(ui, width)
 
     def build(self, ui, width):
-        return ui.render(agxui.welcome_card(None, self.info, width=width), width)
+        return ui.render(agxui.home(self.info, width=width), width)
 
 
 class User(Item):
@@ -272,9 +288,10 @@ class ChatView(UIControl):
 
     def create_content(self, width, height):
         ui = self.ui
+        ui.view_h = height
         lines = ui.all_lines(width)
         total = len(lines)
-        ui.view_h, ui.total = height, total
+        ui.total = total
         top = max(0, total - height) if ui.top is None else max(0, min(ui.top, max(0, total - height)))
         if ui.top is not None and top >= total - height:
             ui.top = None                       # back at the bottom: follow again
@@ -329,6 +346,8 @@ class TUI:
                 got = it.lines(self, inner)
             except Exception as e:                # never let one item break the screen
                 got = [[("fg:#f87171", f"  (could not draw this: {e})")]]
+            if len(items) == 1 and isinstance(it, Card):
+                out += [[]] * max(0, (self.view_h - len(got)) // 3)   # the home screen sits high, not jammed at the top
             out += [pad + ln for ln in got]
             if it.gap and got:
                 out.append([])
@@ -747,7 +766,8 @@ class TUI:
         was = True
         while not self.done:
             moving = self.busy or self.status is not None or any(
-                isinstance(it, Card) and (it.animating() or it.info.get("pending")) for it in self.items[:2])
+                isinstance(it, Card) and (it.animating() or it.info.get("pending") or it.idle(self) is not None)
+                for it in self.items[:2])
             if moving or was:                    # and once more after it stops, to draw the still frame
                 self.refresh()
             was = moving
