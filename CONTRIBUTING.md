@@ -172,12 +172,12 @@ The `provider` field maps to a key in `providers.PROVIDERS` (or `"pollinations"`
 Add the engine key to the `AUTO` list in `images.py` to specify its place in the automatic fallback sequence:
 
 ```python
-AUTO = ["flux-fast", "pollinations", "hf-flux", "flux-dev", "engine-name"]
+AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev", "engine-name"]
 ```
 
 ### 3. Implement engine request logic
 
-In `images.py`, implement any specific API calling function (such as `_nvidia`, `_pollinations`, or `_huggingface`) and add the dispatch branch to `_draw()`:
+In `images.py`, implement any specific API calling function (such as `_nvidia`, `_pollinations`, or `_hf_space`) and add the dispatch branch to `_draw()`:
 
 ```python
 def _draw(engine, prompt, w, h, seed):
