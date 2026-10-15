@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-10-15
+
+### Added
+- An assistant with tools on Auto (agent.py): web search (Tavily, Brave, SearXNG, or Wikipedia's open API with no key), reading public pages, listing and reading files in the working folder (PDFs via pdftotext), long-term memory and skills.
+- A code sandbox built on bubblewrap (no network, no home folder, read-only system, a throwaway folder, 60 s compile and 20 s run limits) for Python, JavaScript, Bash, C, C++, Java, Go and Rust.
+- Artifacts: every code block in an answer is saved; /artifacts, /run, /show and /write in agx, and a Run button in the web app.
+- 26 skills in skills/, each loadable by the assistant and usable as a slash command in agx and the web app; your own in ~/.agx/skills.
+- Long-term memory with /memory, /remember and /forget, and a Memory list in the web app.
+- Conversations saved in state/chats and shared by agx and the web app.
+- Tool steps and sources shown under web answers; Mermaid blocks drawn as diagrams; a / menu of skills.
+- The agx/agent model in the API, and the shell commands agx search, agx sandbox, agx key, agx memory and agx skills.
+- docs/ASSISTANT.md, docs/MODELS.md, docs/FAQ.md, a code of conduct, issue forms and a pull request template.
+
+### Changed
+- agx asks before running code (Y/n/always) and shows the program's output under the tool line.
+
+### Fixed
+- Bracketed URL citations from some models now become links, and links keep parentheses in their address.
+- A late repaint no longer replaces a finished answer's diagram with its code.
+
 ## [0.2.0] - 2026-10-15
 
 ### Added
