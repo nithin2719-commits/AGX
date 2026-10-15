@@ -1,0 +1,79 @@
+name: Bug report
+description: File a bug report for AGX
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please verify that this issue has not already been reported before submitting.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe what happened and what went wrong.
+      placeholder: Describe the observed behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide step-by-step instructions to reproduce the problem.
+      placeholder: |
+        1. Run '...'
+        2. Perform '...'
+        3. See error output
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Describe what you expected to happen instead.
+      placeholder: Describe the expected behavior.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AGX version or commit
+      description: The commit hash (`git rev-parse --short HEAD`) or version of AGX being run.
+      placeholder: e.g., commit abc1234
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Linux distribution, kernel, or operating system environment.
+      placeholder: e.g., Arch Linux, Ubuntu 22.04
+    validations:
+      required: true
+  - type: dropdown
+    id: frontend
+    attributes:
+      label: Front end
+      description: Which front end was in use when the issue occurred?
+      options:
+        - agx terminal
+        - web dashboard
+        - API
+    validations:
+      required: true
+  - type: input
+    id: provider-model
+    attributes:
+      label: Provider and model (if relevant)
+      description: Specify the provider and model involved, if applicable.
+      placeholder: e.g., nvidia / nemotron-3-ultra, opencode / big-pickle
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and error output
+      description: Paste relevant logs or terminal output. Remove all API keys, dashboard tokens, and private credentials before submitting.
+      render: shell
+    validations:
+      required: false
