@@ -11,7 +11,7 @@ reprinted when the answer ends.
 Everything degrades: no colour without a terminal, no animation with
 AGX_NO_ANIM=1 or a narrow window, and a plain prompt without prompt_toolkit.
 """
-import math, os, random, shutil, sys, threading, time
+import math, os, random, re, shutil, sys, threading, time
 
 from rich.cells import cell_len
 from rich.color import ColorType
@@ -491,9 +491,38 @@ class _Rule(HorizontalRule):
         yield Text("─" * max(1, options.max_width), style=LINE)
 
 
+def _cite(m):
+    before, url = m.group(1) or "", m.group(2)
+    host = re.sub(r"^www\.", "", url.split("/")[2]) if url.count("/") >= 2 else url
+    return (before + " " if before else "") + f"[{host}]({url})"
+
+
 class MD(Markdown):
-    """Rich's Markdown with code, headings and rules drawn the agx way."""
+    """Rich's Markdown with code, headings and rules drawn the agx way.
+    Citations some models write as 【https://…】 become short links."""
     elements = {**Markdown.elements, "fence": _Code, "code_block": _Code, "heading_open": _Heading, "hr": _Rule}
+
+    def __init__(self, markup, *a, **k):
+        markup = re.sub(r"(\S)?【\s*(https?://[^\s】]+)\s*】", _cite, markup)
+        super().__init__(markup, *a, **k)
+
+
+def trim(lines):
+    """Drop blank rendered lines at both ends of a block (Rich starts some
+    lists with one, which left the reply's ● alone on its own line)."""
+    while lines and not _text_of(lines[0]).strip():
+        lines = lines[1:]
+    while lines and not _text_of(lines[-1]).strip():
+        lines = lines[:-1]
+    return lines
+
+
+def _text_of(line):
+    """The visible text of a rendered line: an (escapes, width) pair from
+    render(), or a list of prompt_toolkit (style, text) fragments."""
+    if isinstance(line, tuple):
+        return re.sub(r"\x1b\[[0-9;:]*m|\x1b\]8;[^\x1b]*\x1b\\", "", line[0])
+    return "".join(t for _, t in line)
 
 
 _PARSER = None
@@ -597,7 +626,7 @@ class StreamView:
         complete, last = (found, None) if final else (found[:-1], found[-1] if found else None)
         perm = []
         for a, b, kind, _ in complete:
-            r = render(self.con, MD("\n".join(lines[a:b]), code_theme="monokai"), W)
+            r = trim(render(self.con, MD("\n".join(lines[a:b]), code_theme="monokai"), W))
             start, k = self.part
             skip = k if start == a else 0
             perm += self._lines(r[skip:], gap=skip == 0)
@@ -613,12 +642,12 @@ class StreamView:
             elif len(items) > 1:
                 upto = items[-1]                    # every finished list item
             if upto:
-                r = render(self.con, MD("\n".join(lines[a:upto]), code_theme="monokai"), W)
+                r = trim(render(self.con, MD("\n".join(lines[a:upto]), code_theme="monokai"), W))
                 if len(r) > k:
                     perm += self._lines(r[k:], gap=k == 0)
                     k = len(r)
             self.part = (a, k)
-            full = render(self.con, MD("\n".join(lines[a:]), code_theme="monokai"), W)
+            full = trim(render(self.con, MD("\n".join(lines[a:]), code_theme="monokai"), W))
             live = self._lines(full[k:], gap=k == 0, live=True)
         return perm, live
 

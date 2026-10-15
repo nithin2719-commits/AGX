@@ -282,7 +282,7 @@ class Reply(Item):
             key = (src, width)
             got = self.blocks.get(key) if i < len(found) - 1 else None
             if got is None:
-                got = ui.render(agxui.MD(src, code_theme="monokai"), width - 2)
+                got = agxui.trim(ui.render(agxui.MD(src, code_theme="monokai"), width - 2))
                 if i < len(found) - 1:
                     self.blocks[key] = got
             if out:
