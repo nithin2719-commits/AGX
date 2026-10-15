@@ -48,10 +48,16 @@
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-9 8.5"/></symbol>
 </svg>
 
+<div class="boot" id="boot" aria-hidden="true">
+  <div class="boot-mark"><span>A</span><span>G</span><span class="x">X</span></div>
+  <div class="boot-bar"><i></i></div>
+  <p>Waking up your models</p>
+</div>
+
 <div class="app">
 <aside class="side" id="side" aria-label="AGX">
   <div class="side-top">
-    <a class="brand" href="#/" aria-label="AGX home"><span class="mark">AGX</span></a>
+    <a class="brand" href="#/" aria-label="AGX home"><span class="mark">AG<span class="x">X</span></span></a>
     <button class="ibtn" data-do="toggleSide" aria-label="Close sidebar" data-tip="Close sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
   </div>
   <button class="newchat" data-do="newChat"><svg class="i"><use href="#i-pen"/></svg>New chat</button>
@@ -101,6 +107,7 @@
         <div class="wslog" id="wslog" aria-live="polite"></div>
       </div>
       <div class="dock">
+        <button class="tobottom" id="tobottom" data-do="toBottom" aria-label="Jump to the newest message" hidden><svg class="i"><use href="#i-down"/></svg></button>
         <div class="attach" id="attach" hidden>
           <img alt="Attached image preview">
           <span class="hint"></span>
@@ -146,7 +153,7 @@
           </div>
         </div>
         <div class="starters" id="starters" role="radiogroup" aria-label="What are you working on?"></div>
-        <p class="dock-hint" id="dockhint">Enter sends · Shift+Enter for a new line · /img draws</p>
+        <p class="dock-hint" id="dockhint">Enter sends · Shift+Enter for a new line · /img draws · Esc stops</p>
       </div>
       <input type="file" id="wsfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
     </div>
