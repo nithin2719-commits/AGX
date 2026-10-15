@@ -184,13 +184,50 @@ def _resolve(body):
     return msgs, tier, prefer
 
 
+# Tools the web chat may use on its own. Reading files and running code need
+# the user in the loop (agx asks; the web runs code only on a click).
+WEB_TOOLS = ("web_search", "read_url", "remember", "use_skill")
+
+
+def _sources(name, result):
+    if name == "web_search":
+        return [{"title": r.get("title", ""), "url": r.get("url", "")} for r in result.get("results", [])[:5]]
+    if name == "read_url" and result.get("url"):
+        return [{"title": result.get("title") or result["url"], "url": result["url"]}]
+    return []
+
+
 def chat_stream(body):
     """Yield dicts for a streamed reply: {model}, then {delta}, then {done} or
-    {error}. The browser shows the text as it arrives."""
+    {error}. On Auto, with no picture, the assistant has tools (agent.py) and
+    also yields {tool} when one starts and {tool_done} with a summary."""
     try:
         msgs, tier, prefer = _resolve(body)
     except ValueError as e:
         yield {"error": str(e)}
+        return
+    import agent
+    skill = str(body.get("skill") or "")
+    sk = agent.skills().get(skill) if skill else None
+    if sk:
+        msgs.insert(1, {"role": "system", "content": f"Follow the '{skill}' skill for this request:\n{sk['body']}"})
+    if body.get("tools", True) and not body.get("image") and not body.get("model") and not body.get("task") \
+            and agent.tool_models():
+        convo = [m for m in msgs if not (m["role"] == "system" and m["content"] == SYSTEM)]
+        for kind, val in agent.run(convo, tools=WEB_TOOLS):
+            if kind == "model":
+                yield {"model": val}
+            elif kind == "delta":
+                yield {"delta": val}
+            elif kind == "tool":
+                yield {"tool": {"name": val["name"], "args": {k: str(v)[:200] for k, v in val["args"].items()}}}
+            elif kind == "tool_done":
+                yield {"tool_done": {"name": val["name"], "summary": val["summary"], "error": val["error"],
+                                     "sources": _sources(val["name"], val["result"])}}
+            elif kind == "done":
+                yield {"done": True}
+            elif kind == "error":
+                yield {"error": val}
         return
     for kind, val in providers.chat_stream(msgs, tier=tier, prefer=prefer):
         if kind == "model":
@@ -376,6 +413,61 @@ def delete_image(body):
     return {"ok": ok, "msg": "deleted" if ok else "no such image"}
 
 
+# ------------------------------------------------------------------ chats, code, memory, skills
+def _agent():
+    import agent
+    return agent
+
+
+def chat_list(body):
+    return {"ok": True, "chats": _agent().list_chats(int(body.get("limit") or 200))}
+
+
+def chat_get(body):
+    c = _agent().get_chat(str(body.get("id") or ""))
+    return {"ok": bool(c), "chat": c, "msg": "" if c else "no such chat"}
+
+
+def chat_save(body):
+    c = body.get("chat") or {}
+    try:
+        rec = _agent().save_chat(dict(c, source=c.get("source") or "web"))
+    except (ValueError, KeyError) as e:
+        return {"ok": False, "msg": f"could not save: {e}"}
+    return {"ok": True, "id": rec["id"], "title": rec["title"]}
+
+
+def chat_delete(body):
+    return {"ok": _agent().delete_chat(str(body.get("id") or ""))}
+
+
+def run_code(body):
+    """Run a code block the user clicked Run on, in the sandbox."""
+    code = str(body.get("code") or "")
+    if not code.strip() or len(code) > 200_000:
+        return {"ok": False, "msg": "nothing to run"}
+    r = _agent().run_code(str(body.get("language") or ""), code, str(body.get("stdin") or "")[:100_000])
+    return dict(r, ok="error" not in r, msg=r.get("error", ""))
+
+
+def assistant_state(body):
+    A = _agent()
+    return {"ok": True, "memory": A.memory(), "search": A.search_backend(),
+            "skills": [{"name": k, "description": v["description"]} for k, v in A.skills().items()],
+            "tools": bool(A.tool_models()), "sandbox": bool(__import__("shutil").which("bwrap"))}
+
+
+def memory_edit(body):
+    A = _agent()
+    if body.get("add"):
+        A.remember(str(body["add"]))
+    if body.get("forget"):
+        A.forget(int(body["forget"]))
+    return assistant_state(body)
+
+
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
+           "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
+           "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
            "ws_key_test": test_key, "ws_image": make_image, "ws_gallery": gallery,
            "ws_image_delete": delete_image}
