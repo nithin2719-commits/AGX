@@ -5,6 +5,7 @@ import os
 import shutil
 import stat
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -513,3 +514,112 @@ class TestWrittenToolCalls(unittest.TestCase):
         self.assertEqual(agent.shown_upto("Let me check <tool_"), (13, False))
         self.assertEqual(agent.shown_upto("a < b"), (5, False))
 
+
+
+class TestWriteTools(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.outside = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+        shutil.rmtree(self.outside, ignore_errors=True)
+
+    def test_write_file_creates_parent_folders(self):
+        r = agent.write_file("src/app/main.py", "print('hi')\n", self.root)
+        self.assertTrue(r["created"])
+        with open(os.path.join(self.root, "src", "app", "main.py")) as f:
+            self.assertEqual(f.read(), "print('hi')\n")
+
+    def test_write_file_replacing_says_so(self):
+        agent.write_file("a.txt", "one", self.root)
+        self.assertFalse(agent.write_file("a.txt", "two", self.root)["created"])
+
+    def test_write_file_refuses_paths_outside(self):
+        for bad in ("../escape.txt", os.path.join(self.outside, "x.txt"), ""):
+            self.assertIn("error", agent.write_file(bad, "no", self.root), bad)
+        self.assertEqual(os.listdir(self.outside), [])
+
+    def test_write_file_refuses_a_symlink_that_leads_out(self):
+        os.symlink(self.outside, os.path.join(self.root, "link"))
+        self.assertIn("error", agent.write_file("link/x.txt", "no", self.root))
+        self.assertEqual(os.listdir(self.outside), [])
+
+    def test_make_dir(self):
+        self.assertTrue(agent.make_dir("a/b/c", self.root)["created"])
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "a", "b", "c")))
+        self.assertFalse(agent.make_dir("a/b/c", self.root)["created"])
+        self.assertIn("error", agent.make_dir("../nope", self.root))
+
+    def test_writes_need_approval(self):
+        r = agent.run_tool("write_file", {"path": "x.txt", "content": "x"}, approve=lambda k, a: False, cwd=self.root)
+        self.assertIn("error", r)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "x.txt")))
+        r = agent.run_tool("write_file", {"path": "x.txt", "content": "x"}, approve=lambda k, a: True, cwd=self.root)
+        self.assertTrue(r["created"])
+
+
+class TestProjects(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.old = agent.PROJECTS, agent.CHATS
+        agent.PROJECTS = os.path.join(self.tmp, "projects")
+        agent.CHATS = os.path.join(self.tmp, "chats")
+
+    def tearDown(self):
+        agent.PROJECTS, agent.CHATS = self.old
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_create_then_reopen_keeps_goal(self):
+        rec = agent.create_project("Lab Records!", "finish the DSA record")
+        self.assertEqual(rec["slug"], "lab-records")
+        self.assertTrue(os.path.isdir(rec["files"]))
+        again = agent.create_project("lab records")
+        self.assertEqual(again["goal"], "finish the DSA record")
+
+    def test_a_name_needs_letters_or_digits(self):
+        with self.assertRaises(ValueError):
+            agent.create_project("!!!")
+
+    def test_notes_and_goal(self):
+        agent.create_project("p")
+        agent.add_project_note("p", "chose  pandoc\nfor the PDF")
+        agent.set_project_goal("p", "ship it")
+        self.assertTrue(agent.project_notes("p")[0].startswith("chose pandoc for the PDF"))
+        self.assertEqual(agent.get_project("p")["goal"], "ship it")
+        self.assertIn("error", agent.add_project_note("missing", "x"))
+
+    def test_brief_has_goal_notes_and_files(self):
+        rec = agent.create_project("p", "build a site")
+        agent.add_project_note("p", "made the layout")
+        agent.write_file("index.html", "<h1>hi</h1>", rec["files"])
+        brief = agent.project_brief("p")
+        for part in ("build a site", "made the layout", "index.html", rec["files"]):
+            self.assertIn(part, brief)
+
+    def test_list_newest_first_and_delete(self):
+        agent.create_project("old")
+        time.sleep(0.01)
+        agent.create_project("new")
+        self.assertEqual([r["slug"] for r in agent.list_projects()], ["new", "old"])
+        self.assertTrue(agent.delete_project("old"))
+        self.assertEqual([r["slug"] for r in agent.list_projects()], ["new"])
+
+    def test_chats_are_filtered_by_project(self):
+        agent.save_chat({"id": "chat-a1", "log": [{"role": "user", "content": "in p"}], "project": "p"})
+        agent.save_chat({"id": "chat-b2", "log": [{"role": "user", "content": "loose"}]})
+        self.assertEqual([c["id"] for c in agent.list_chats(10, project="p")], ["chat-a1"])
+        self.assertEqual(len(agent.list_chats(10)), 2)
+
+    def test_project_note_tool_needs_an_open_project(self):
+        agent.create_project("p")
+        self.assertIn("error", agent.run_tool("project_note", {"note": "x"}))
+        self.assertTrue(agent.run_tool("project_note", {"note": "x"}, project="p")["ok"])
+
+    def test_tool_list_depends_on_approval_and_project(self):
+        names = lambda **k: [t for t in agent.TOOLS if (t not in agent.NEEDS_APPROVAL or k.get("approve"))
+                             and (t != "project_note" or k.get("project"))]
+        self.assertNotIn("write_file", names())
+        self.assertIn("write_file", names(approve=True))
+        self.assertNotIn("project_note", names(approve=True))
+        self.assertIn("project_note", names(approve=True, project="p"))
