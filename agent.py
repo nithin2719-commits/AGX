@@ -8,10 +8,17 @@ remember you. Here the model is given tools and AGX runs them:
   read_url     read a public web page as text
   list_files   list the folder you started agx in
   read_file    read a file there (text, code, PDF)
+  write_file   create or change a file there - only after you approve it
+  make_dir     create a folder there - only after you approve it
   run_code     run code in a bubblewrap sandbox (no network, a throwaway
                folder, a time limit) - only after you approve it
   remember     keep a fact in long-term memory (state/memory.md)
   use_skill    load a skill: instructions for a kind of task (skills/)
+  project_note add to the open project's notes, so the next session picks up
+
+Projects (state/projects/<name>) keep a goal, running notes, their own folder
+of files and their own chats, so a project opened another day starts with its
+context instead of from nothing.
 
 Conversations are saved in state/chats and shared by agx and the web app.
 Code blocks in answers are saved as artifacts you can list and run.
@@ -30,6 +37,7 @@ STATE = providers.STATE
 CHATS = os.path.join(STATE, "chats")
 ARTIFACTS = os.path.join(STATE, "artifacts")
 MEMORY = os.path.join(STATE, "memory.md")
+PROJECTS = os.path.join(STATE, "projects")
 SKILL_DIRS = [os.path.join(BASE, "skills"), os.path.expanduser("~/.agx/skills")]
 
 # Models that answered a tool call correctly in a test on 2026-10-15, best
@@ -61,8 +69,17 @@ TOOLS = {
                     "output. Languages: python, javascript, bash, c, cpp, java, go, rust. The user approves each run.",
                     {"language": {"type": "string"}, "code": {"type": "string"},
                      "stdin": {"type": "string", "description": "optional input"}}, ["language", "code"]),
+    "write_file": _fn("write_file", "Create a text file, or replace one, in the user's working folder. Folders "
+                      "in the path are created. The user approves each write; prefer complete files over fragments.",
+                      {"path": {"type": "string", "description": "relative path inside the working folder"},
+                       "content": {"type": "string", "description": "the whole file"}}, ["path", "content"]),
+    "make_dir": _fn("make_dir", "Create a folder (and any missing parents) in the user's working folder. "
+                    "The user approves it.", {"path": {"type": "string"}}, ["path"]),
     "remember": _fn("remember", "Save a lasting fact about the user or their work to long-term memory.",
                     {"fact": {"type": "string"}}, ["fact"]),
+    "project_note": _fn("project_note", "Add a short note to the open project's notes: a decision, what was done, "
+                        "what is next. These notes are shown to you whenever the project is opened again.",
+                        {"note": {"type": "string"}}, ["note"]),
     "use_skill": _fn("use_skill", "Load a skill's instructions before doing that kind of task.",
                      {"name": {"type": "string"}}, ["name"]),
 }
@@ -230,6 +247,154 @@ def read_file(path, root=None):
     return {"path": os.path.relpath(p, root), "text": text[:60000], "truncated": len(text) > 60000}
 
 
+WRITE_LIMIT = 2_000_000                       # bytes in one write_file
+
+
+def write_file(path, content, root=None):
+    """Write a text file inside `root` (never outside it: ../, absolute paths
+    and symlinks that lead out are refused)."""
+    root = root or os.getcwd()
+    p = _inside(path, root) if (path or "").strip() else None
+    if not p or os.path.realpath(p) == os.path.realpath(root):
+        return {"error": "give a file path inside the working folder"}
+    if os.path.isdir(p):
+        return {"error": "that path is a folder"}
+    data = content if isinstance(content, str) else json.dumps(content, indent=1)
+    if len(data.encode("utf-8")) > WRITE_LIMIT:
+        return {"error": "that file is too large to write (2 MB at most)"}
+    existed = os.path.exists(p)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".agx-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(data)
+    os.replace(tmp, p)
+    return {"path": os.path.relpath(p, root), "bytes": len(data.encode("utf-8")), "created": not existed}
+
+
+def make_dir(path, root=None):
+    root = root or os.getcwd()
+    p = _inside(path, root) if (path or "").strip() else None
+    if not p:
+        return {"error": "give a folder path inside the working folder"}
+    if os.path.exists(p) and not os.path.isdir(p):
+        return {"error": "a file with that name already exists"}
+    existed = os.path.isdir(p)
+    os.makedirs(p, exist_ok=True)
+    return {"path": os.path.relpath(p, root) or ".", "created": not existed}
+
+
+# ------------------------------------------------------------------ projects
+def _pslug(name):
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:40]
+
+
+def project_dir(slug):
+    return os.path.join(PROJECTS, slug)
+
+
+def get_project(slug):
+    """A project's record, with its folders, or None."""
+    slug = _pslug(slug)
+    try:
+        with open(os.path.join(project_dir(slug), "project.json"), encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return {**rec, "slug": slug, "dir": project_dir(slug), "files": os.path.join(project_dir(slug), "files")}
+
+
+def _save_project(slug, rec):
+    os.makedirs(os.path.join(project_dir(slug), "files"), exist_ok=True)
+    keep = {k: rec[k] for k in ("name", "goal", "created", "updated") if k in rec}
+    tmp = os.path.join(project_dir(slug), "project.json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(keep, f)
+    os.replace(tmp, os.path.join(project_dir(slug), "project.json"))
+
+
+def create_project(name, goal=""):
+    """Open a project, creating it first if it is new. Returns its record."""
+    slug = _pslug(name)
+    if not slug:
+        raise ValueError("a project needs a name with letters or digits")
+    now = int(time.time() * 1000)
+    rec = get_project(slug) or {"name": (name or slug).strip()[:60], "goal": "", "created": now}
+    if goal:
+        rec["goal"] = goal.strip()[:600]
+    rec["updated"] = now
+    _save_project(slug, rec)
+    return get_project(slug)
+
+
+def set_project_goal(slug, goal):
+    rec = get_project(slug)
+    if not rec:
+        return {"error": "no such project"}
+    rec["goal"], rec["updated"] = (goal or "").strip()[:600], int(time.time() * 1000)
+    _save_project(rec["slug"], rec)
+    return {"ok": True}
+
+
+def list_projects():
+    out = []
+    if os.path.isdir(PROJECTS):
+        for slug in os.listdir(PROJECTS):
+            rec = get_project(slug)
+            if rec:
+                out.append(rec)
+    return sorted(out, key=lambda r: r.get("updated") or 0, reverse=True)
+
+
+def project_notes(slug):
+    try:
+        with open(os.path.join(project_dir(_pslug(slug)), "notes.md"), encoding="utf-8") as f:
+            return [l[2:].strip() for l in f if l.startswith("- ")]
+    except OSError:
+        return []
+
+
+def add_project_note(slug, note):
+    rec = get_project(slug)
+    note = re.sub(r"\s+", " ", (note or "").strip())[:500]
+    if not rec:
+        return {"error": "no project is open"}
+    if not note:
+        return {"error": "empty note"}
+    with open(os.path.join(rec["dir"], "notes.md"), "a", encoding="utf-8") as f:
+        f.write(f"- {note} ({time.strftime('%Y-%m-%d %H:%M')})\n")
+    rec["updated"] = int(time.time() * 1000)
+    _save_project(rec["slug"], rec)
+    return {"ok": True}
+
+
+def delete_project(slug):
+    rec = get_project(slug)
+    if not rec:
+        return False
+    shutil.rmtree(rec["dir"])
+    return True
+
+
+def project_brief(slug):
+    """What the assistant is told when a project is opened: its goal, its
+    notes so far and the files in its folder."""
+    rec = get_project(slug)
+    if not rec:
+        return ""
+    lines = [f"You are working in the user's project \"{rec['name']}\". Its files are in {rec['files']} - "
+             "list_files, read_file, write_file and make_dir work there."]
+    lines.append("Goal: " + (rec.get("goal") or "(not set yet - ask the user, then keep it with project_note)"))
+    notes = project_notes(slug)
+    if notes:
+        lines.append("Project notes so far (oldest first):\n" + "\n".join(f"- {n}" for n in notes[-60:]))
+    files = list_files(".", rec["files"]).get("files", [])
+    if files:
+        lines.append("Files in the project:\n" + "\n".join(f"- {f}" for f in files[:80]))
+    lines.append("Pick up where the notes leave off. When something is decided or done, add it with "
+                 "project_note so the next session knows.")
+    return "\n".join(lines)
+
+
 # ------------------------------------------------------------------ sandbox
 LANGS = {
     "python": ("main.py", None, ["python3", "main.py"]),
@@ -388,6 +553,8 @@ def save_chat(chat):
     rec = {"id": chat["id"], "title": (chat.get("title") or re.sub(r"\s+", " ", str(first)))[:80],
            "at": int(chat.get("at") or time.time() * 1000), "source": chat.get("source", "web"),
            "model": chat.get("model", ""), "system": chat.get("system", ""), "log": log}
+    if chat.get("project"):
+        rec["project"] = _pslug(chat["project"])
     p = _chat_path(rec["id"])
     with open(p + ".tmp", "w", encoding="utf-8") as f:
         json.dump(rec, f)
@@ -395,7 +562,8 @@ def save_chat(chat):
     return rec
 
 
-def list_chats(limit=60):
+def list_chats(limit=60, project=None):
+    """Recent chats, newest first; with `project`, only that project's."""
     try:
         names = os.listdir(CHATS)
     except OSError:
@@ -406,7 +574,9 @@ def list_chats(limit=60):
             try:
                 with open(os.path.join(CHATS, n), encoding="utf-8") as f:
                     c = json.load(f)
-                out.append({k: c.get(k) for k in ("id", "title", "at", "source", "model")} |
+                if project and c.get("project") != _pslug(project):
+                    continue
+                out.append({k: c.get(k) for k in ("id", "title", "at", "source", "model", "project")} |
                            {"messages": sum(1 for m in c.get("log", []) if m.get("role") == "user")})
             except (OSError, ValueError):
                 continue
@@ -519,6 +689,11 @@ def system_prompt(cwd=None, tools=()):
                      "unsure of; cite the pages you used as Markdown links.")
     if "read_file" in tools:
         lines.append(f"- list_files and read_file for the user's working folder: {cwd or os.getcwd()}")
+    if "write_file" in tools:
+        lines.append("- write_file and make_dir to create or change files and folders there; the user approves "
+                     "each one, so write whole, finished files.")
+    if "project_note" in tools:
+        lines.append("- project_note to keep the open project's notes up to date.")
     if "run_code" in tools:
         lines.append("- run_code to test code in a sandbox before you present it as working; the user approves "
                      "each run.")
@@ -594,7 +769,7 @@ def _stream_tools(prov, model, messages, tools, idle=60):
         yield "calls", [calls[k] for k in sorted(calls)]
 
 
-def run_tool(name, args, approve=None, cwd=None):
+def run_tool(name, args, approve=None, cwd=None, project=None):
     if name == "web_search":
         return web_search(args.get("query", ""))
     if name == "read_url":
@@ -607,10 +782,18 @@ def run_tool(name, args, approve=None, cwd=None):
         if not approve or not approve("run_code", args):
             return {"error": "the user did not approve running this code"}
         return run_code(args.get("language", ""), args.get("code", ""), args.get("stdin", ""))
+    if name in ("write_file", "make_dir"):
+        if not approve or not approve(name, args):
+            return {"error": "the user did not approve this"}
+        if name == "write_file":
+            return write_file(args.get("path", ""), args.get("content", ""), cwd)
+        return make_dir(args.get("path", ""), cwd)
     if name == "remember":
         return remember(args.get("fact", ""))
     if name == "use_skill":
         return use_skill(args.get("name", ""))
+    if name == "project_note":
+        return add_project_note(project, args.get("note", "")) if project else {"error": "no project is open"}
     return {"error": f"unknown tool {name}"}
 
 
@@ -629,6 +812,14 @@ def summary(name, args, result):
         if "exit" in result:
             return f"ran {result.get('language')} · exit {result['exit']} · {result.get('seconds')} s"
         return "did not run the code"
+    if name == "write_file":
+        if result.get("error"):
+            return f"did not write {args.get('path', '')}"
+        return f"{'created' if result.get('created') else 'updated'} {result.get('path')} · {result.get('bytes')} bytes"
+    if name == "make_dir":
+        return f"did not create {args.get('path', '')}" if result.get("error") else f"made folder {result.get('path')}"
+    if name == "project_note":
+        return "noted in the project: " + args.get("note", "")[:80]
     if name == "remember":
         return "remembered: " + args.get("fact", "")[:80]
     if name == "use_skill":
@@ -685,19 +876,28 @@ def text_tool_calls(text, known=None):
     return out
 
 
-def run(messages, tools=None, approve=None, cwd=None, max_steps=8):
+NEEDS_APPROVAL = ("run_code", "write_file", "make_dir")     # change something, so the user says yes first
+
+
+def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
     allowed). Yields ('model', name), ('tool', {...}) as tools start,
     ('tool_done', {...}) with a summary, ('delta', text), then ('done', '')
-    or ('error', msg). Tools default to all but run_code unless an `approve`
-    callback is given."""
-    names = list(tools) if tools is not None else [t for t in TOOLS if t != "run_code" or approve]
+    or ('error', msg). Tools that run code or change files are left out
+    unless an `approve` callback is given, and project_note unless a
+    `project` is open; with a project, files are its folder's."""
+    rec = get_project(project) if project else None
+    if rec:
+        cwd = rec["files"]
+    names = list(tools) if tools is not None else [
+        t for t in TOOLS if (t not in NEEDS_APPROVAL or approve) and (t != "project_note" or rec)]
     if not shutil.which("bwrap") and "run_code" in names:
         names.remove("run_code")
     schemas = [TOOLS[n] for n in names if n in TOOLS]
     extra = "\n".join(str(m.get("content")) for m in messages if m.get("role") == "system" and m.get("content"))
-    convo = [{"role": "system", "content": system_prompt(cwd, names)
+    brief = project_brief(rec["slug"]) if rec else ""
+    convo = [{"role": "system", "content": system_prompt(cwd, names) + (f"\n\n{brief}" if brief else "")
               + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
         m for m in messages if m.get("role") in ("user", "assistant")]
     candidates = tool_models()
@@ -760,7 +960,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8):
                 args = {}
             yield "tool", {"name": c["name"], "args": args}
             try:
-                result = run_tool(c["name"], args, approve, cwd)
+                result = run_tool(c["name"], args, approve, cwd, rec["slug"] if rec else None)
             except Exception as e:
                 result = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
             yield "tool_done", {"name": c["name"], "args": args, "summary": summary(c["name"], args, result),
