@@ -21,7 +21,8 @@ CONFIG = providers.CONFIG
 KEY_RE = re.compile(r"^[A-Za-z0-9._~+/=:-]{8,400}$")
 IMAGE_RE = re.compile(r"^data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$")
 MAX_IMAGE = 8 * 1024 * 1024
-SYSTEM = "You are a helpful, precise assistant. Answer concisely."
+SYSTEM = ("You are AGX, a helpful, precise assistant. Answer concisely in Markdown. Put any code "
+          "in fenced code blocks with a language tag, and use tables or lists when they help.")
 # The same default question router.py see asks.
 SEE_DEFAULT = ("Describe what this image shows. If it is a user interface, list concrete "
                "problems with layout, spacing, contrast, alignment and readability.")
