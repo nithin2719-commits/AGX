@@ -1,0 +1,720 @@
+#!/usr/bin/env python3
+"""AGX's assistant with tools, so it is not just a chat model.
+
+A plain chat model cannot look anything up, read your files, run code or
+remember you. Here the model is given tools and AGX runs them:
+
+  web_search   search the web (Tavily, Brave or your SearXNG; Wikipedia with no key)
+  read_url     read a public web page as text
+  list_files   list the folder you started agx in
+  read_file    read a file there (text, code, PDF)
+  run_code     run code in a bubblewrap sandbox (no network, a throwaway
+               folder, a time limit) - only after you approve it
+  remember     keep a fact in long-term memory (state/memory.md)
+  use_skill    load a skill: instructions for a kind of task (skills/)
+
+Conversations are saved in state/chats and shared by agx and the web app.
+Code blocks in answers are saved as artifacts you can list and run.
+
+Only models that handle tool calls are used here; AGX tested them on the
+free tiers (Nemotron 3 Ultra/Super, gpt-oss, Mistral Small, Llama 3.3 70B).
+"""
+import json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+from html.parser import HTMLParser
+
+import providers
+from providers import ProviderError
+
+BASE = providers.BASE
+STATE = providers.STATE
+CHATS = os.path.join(STATE, "chats")
+ARTIFACTS = os.path.join(STATE, "artifacts")
+MEMORY = os.path.join(STATE, "memory.md")
+SKILL_DIRS = [os.path.join(BASE, "skills"), os.path.expanduser("~/.agx/skills")]
+
+# Models that answered a tool call correctly in a test on 2026-10-15, best
+# first. Patterns, so a newer version is picked up without an edit.
+TOOL_MODELS = [
+    ("nvidia", r"^nvidia/nemotron-3-ultra-"), ("nvidia", r"^nvidia/nemotron-3-super-"),
+    ("ovh", r"^gpt-oss-120b$"), ("ovh", r"Mistral-Small-3"), ("nvidia", r"^openai/gpt-oss-20b$"),
+    ("openrouter", r"nemotron-3-ultra.*:free$"), ("ovh", r"Meta-Llama-3_3-70B"),
+    ("openrouter", r"^cohere/north-mini-code:free$"),
+]
+
+
+# ------------------------------------------------------------------ tools: schemas
+def _fn(name, desc, props, required):
+    return {"type": "function", "function": {"name": name, "description": desc, "parameters": {
+        "type": "object", "properties": props, "required": required}}}
+
+
+TOOLS = {
+    "web_search": _fn("web_search", "Search the web for current information. Returns titles, links and snippets.",
+                      {"query": {"type": "string"}}, ["query"]),
+    "read_url": _fn("read_url", "Read a public web page and return its text.",
+                    {"url": {"type": "string"}}, ["url"]),
+    "list_files": _fn("list_files", "List files in the user's working folder (or a subfolder of it).",
+                      {"path": {"type": "string", "description": "relative path, default ."}}, []),
+    "read_file": _fn("read_file", "Read a text, code or PDF file from the user's working folder.",
+                     {"path": {"type": "string"}}, ["path"]),
+    "run_code": _fn("run_code", "Run a program in a sandbox (no network, empty folder, 20 s limit) and get its "
+                    "output. Languages: python, javascript, bash, c, cpp, java, go, rust. The user approves each run.",
+                    {"language": {"type": "string"}, "code": {"type": "string"},
+                     "stdin": {"type": "string", "description": "optional input"}}, ["language", "code"]),
+    "remember": _fn("remember", "Save a lasting fact about the user or their work to long-term memory.",
+                    {"fact": {"type": "string"}}, ["fact"]),
+    "use_skill": _fn("use_skill", "Load a skill's instructions before doing that kind of task.",
+                     {"name": {"type": "string"}}, ["name"]),
+}
+
+
+# ------------------------------------------------------------------ web
+def _search_tavily(q, key):
+    body = json.dumps({"api_key": key, "query": q, "max_results": 6}).encode()
+    req = urllib.request.Request("https://api.tavily.com/search", data=body,
+                                 headers={"Content-Type": "application/json", "User-Agent": "AGX/1.0"})
+    d = json.load(urllib.request.urlopen(req, timeout=25))
+    return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")[:400]}
+            for r in d.get("results", [])]
+
+
+def _search_brave(q, key):
+    url = "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode({"q": q, "count": 6})
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "X-Subscription-Token": key,
+                                               "User-Agent": "AGX/1.0"})
+    d = json.load(urllib.request.urlopen(req, timeout=25))
+    return [{"title": r.get("title", ""), "url": r.get("url", ""),
+             "snippet": re.sub(r"<[^>]+>", "", r.get("description", ""))[:400]}
+            for r in (d.get("web") or {}).get("results", [])]
+
+
+def _search_searxng(q, base):
+    url = base.rstrip("/") + "/search?" + urllib.parse.urlencode({"q": q, "format": "json"})
+    d = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0"}), timeout=25))
+    return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")[:400]}
+            for r in d.get("results", [])[:6]]
+
+
+def _search_wikipedia(q):
+    url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
+        {"action": "query", "list": "search", "srsearch": q, "format": "json", "srlimit": 6})
+    d = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0 (local assistant)"}),
+                                         timeout=25))
+    return [{"title": r["title"], "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(r["title"].replace(" ", "_")),
+             "snippet": re.sub(r"<[^>]+>", "", r.get("snippet", ""))} for r in d.get("query", {}).get("search", [])]
+
+
+def search_backend():
+    if os.environ.get("TAVILY_API_KEY"):
+        return "Tavily"
+    if os.environ.get("BRAVE_API_KEY"):
+        return "Brave Search"
+    if os.environ.get("SEARXNG_URL"):
+        return "SearXNG"
+    return "Wikipedia"
+
+
+def web_search(query):
+    """Search with the best backend you have set up. Tavily and Brave have
+    free tiers with a key; SearXNG is your own instance; Wikipedia's open API
+    needs nothing and covers reference questions."""
+    query = (query or "").strip()[:300]
+    if not query:
+        return {"error": "empty query"}
+    tries = []
+    if os.environ.get("TAVILY_API_KEY"):
+        tries.append(("Tavily", lambda: _search_tavily(query, os.environ["TAVILY_API_KEY"])))
+    if os.environ.get("BRAVE_API_KEY"):
+        tries.append(("Brave Search", lambda: _search_brave(query, os.environ["BRAVE_API_KEY"])))
+    if os.environ.get("SEARXNG_URL"):
+        tries.append(("SearXNG", lambda: _search_searxng(query, os.environ["SEARXNG_URL"])))
+    tries.append(("Wikipedia", lambda: _search_wikipedia(query)))
+    errors = []
+    for name, fn in tries:
+        try:
+            results = fn()
+            if results:
+                return {"engine": name, "results": results}
+            errors.append(f"{name}: no results")
+        except Exception as e:
+            errors.append(f"{name}: {str(e)[:80]}")
+    return {"error": "; ".join(errors)}
+
+
+class _Text(HTMLParser):
+    SKIP = {"script", "style", "noscript", "svg", "nav", "footer", "header", "form"}
+
+    def __init__(self):
+        super().__init__()
+        self.out, self.skip, self.title = [], 0, ""
+        self._in_title = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag in ("p", "br", "li", "h1", "h2", "h3", "h4", "tr", "div", "pre"):
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+        elif tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self.skip:
+            self.out.append(data)
+
+
+def read_url(url):
+    import api                                   # its fetcher refuses private addresses
+    try:
+        raw = api._fetch(url)
+    except api.ApiError as e:
+        return {"error": str(e)}
+    text = raw.decode("utf-8", "replace")
+    if "<html" in text[:2000].lower() or "<body" in text[:4000].lower():
+        p = _Text()
+        p.feed(text)
+        title, text = p.title.strip(), "".join(p.out)
+    else:
+        title = ""
+    text = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text)).strip()
+    return {"url": url, "title": title, "text": text[:24000], "truncated": len(text) > 24000}
+
+
+# ------------------------------------------------------------------ files
+def _inside(path, root):
+    real = os.path.realpath(os.path.join(root, os.path.expanduser(path or ".")))
+    root = os.path.realpath(root)
+    return real if os.path.commonpath([real, root]) == root else None
+
+
+def list_files(path=".", root=None):
+    root = root or os.getcwd()
+    p = _inside(path, root)
+    if not p or not os.path.isdir(p):
+        return {"error": "not a folder inside the working folder"}
+    out = []
+    for dirpath, dirs, files in os.walk(p):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("node_modules", "__pycache__", ".venv", "venv"))
+        depth = os.path.relpath(dirpath, p).count(os.sep)
+        for f in sorted(files):
+            if not f.startswith("."):
+                rel = os.path.relpath(os.path.join(dirpath, f), root)
+                out.append(f"{rel}  ({os.path.getsize(os.path.join(dirpath, f))} bytes)")
+        if depth >= 2 or len(out) > 300:
+            dirs[:] = []
+    return {"root": root, "files": out[:300], "truncated": len(out) > 300}
+
+
+def read_file(path, root=None):
+    root = root or os.getcwd()
+    p = _inside(path, root)
+    if not p or not os.path.isfile(p):
+        return {"error": "no such file inside the working folder"}
+    if p.lower().endswith(".pdf"):
+        if not shutil.which("pdftotext"):
+            return {"error": "pdftotext is not installed"}
+        text = subprocess.run(["pdftotext", "-layout", p, "-"], capture_output=True, text=True, timeout=60).stdout
+    else:
+        with open(p, "rb") as f:
+            raw = f.read(400_000)
+        if b"\0" in raw[:4000]:
+            return {"error": "that looks like a binary file"}
+        text = raw.decode("utf-8", "replace")
+    return {"path": os.path.relpath(p, root), "text": text[:60000], "truncated": len(text) > 60000}
+
+
+# ------------------------------------------------------------------ sandbox
+LANGS = {
+    "python": ("main.py", None, ["python3", "main.py"]),
+    "javascript": ("main.js", None, ["node", "main.js"]),
+    "bash": ("main.sh", None, ["bash", "main.sh"]),
+    "c": ("main.c", ["gcc", "-O2", "-o", "main", "main.c", "-lm"], ["./main"]),
+    "cpp": ("main.cpp", ["g++", "-O2", "-std=c++20", "-o", "main", "main.cpp"], ["./main"]),
+    "java": ("Main.java", ["javac", "Main.java"], ["java", "-Xss8m", "Main"]),
+    "go": ("main.go", ["go", "build", "-o", "main", "main.go"], ["./main"]),
+    "rust": ("main.rs", ["rustc", "-O", "-o", "main", "main.rs"], ["./main"]),
+}
+ALIASES = {"py": "python", "python3": "python", "js": "javascript", "node": "javascript", "sh": "bash",
+           "shell": "bash", "c++": "cpp", "cc": "cpp", "golang": "go", "rs": "rust"}
+
+
+def lang_of(name):
+    name = (name or "").strip().lower()
+    return ALIASES.get(name, name) if ALIASES.get(name, name) in LANGS else None
+
+
+def _bwrap(work, cmd, stdin, timeout):
+    """No network, nothing of $HOME, a read-only system and one writable
+    folder; killed with the parent and after `timeout` seconds."""
+    ro = []
+    for d in ("/usr", "/etc/alternatives", "/etc/java-openjdk", "/etc/ssl", "/etc/ld.so.cache", "/opt"):
+        if os.path.exists(d):
+            ro += ["--ro-bind", d, d]
+    args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", *ro,
+            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
+            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", work, "/work", "--chdir", "/work",
+            "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/work",
+            "--setenv", "GOCACHE", "/work/.gocache", "--setenv", "GOPATH", "/work/.go",
+            "--setenv", "GOTOOLCHAIN", "local", "--setenv", "LANG", "C.UTF-8", *cmd]
+    try:
+        r = subprocess.run(args, input=stdin or "", capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return 124, out, f"stopped after {timeout} s"
+
+
+def run_code(language, code, stdin=""):
+    """Compile if needed, then run, inside the sandbox. Returns stdout,
+    stderr, exit code and timing; the folder is deleted afterwards."""
+    lang = lang_of(language)
+    if not lang:
+        return {"error": f"unsupported language {language!r} (one of {', '.join(LANGS)})"}
+    if not shutil.which("bwrap"):
+        return {"error": "bubblewrap (bwrap) is not installed, so code is not run"}
+    src, build, run = LANGS[lang]
+    if lang == "java":                           # the public class decides the file name
+        m = re.search(r"public\s+(?:final\s+)?class\s+(\w+)", code)
+        if m:
+            src, build, run = f"{m.group(1)}.java", ["javac", f"{m.group(1)}.java"], ["java", "-Xss8m", m.group(1)]
+    if not shutil.which((build or run)[0]):
+        return {"error": f"{(build or run)[0]} is not installed"}
+    work = tempfile.mkdtemp(prefix="agx-run-")
+    try:
+        with open(os.path.join(work, src), "w", encoding="utf-8") as f:
+            f.write(code)
+        t0, out = time.time(), {"language": lang}
+        if build:
+            rc, so, se = _bwrap(work, build, "", 60)
+            if rc:
+                return dict(out, stage="compile", exit=rc, stdout=so[-8000:], stderr=se[-8000:],
+                            seconds=round(time.time() - t0, 2))
+        rc, so, se = _bwrap(work, run, stdin, 20)
+        return dict(out, stage="run", exit=rc, stdout=so[-12000:], stderr=se[-6000:],
+                    seconds=round(time.time() - t0, 2))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ memory
+def memory():
+    try:
+        with open(MEMORY, encoding="utf-8") as f:
+            return [l[2:].strip() for l in f if l.startswith("- ")]
+    except OSError:
+        return []
+
+
+def remember(fact):
+    fact = re.sub(r"\s+", " ", (fact or "").strip())[:400]
+    if not fact:
+        return {"error": "nothing to remember"}
+    if fact in [m.rsplit(" (", 1)[0] for m in memory()]:
+        return {"ok": True, "note": "already remembered"}
+    os.makedirs(STATE, exist_ok=True)
+    with open(MEMORY, "a", encoding="utf-8") as f:
+        f.write(f"- {fact} ({time.strftime('%Y-%m-%d')})\n")
+    return {"ok": True}
+
+
+def forget(index):
+    items = memory()
+    if not 1 <= index <= len(items):
+        return False
+    del items[index - 1]
+    with open(MEMORY, "w", encoding="utf-8") as f:
+        f.writelines(f"- {m}\n" for m in items)
+    return True
+
+
+# ------------------------------------------------------------------ skills
+def skills():
+    """Every SKILL.md under skills/ and ~/.agx/skills, as {name: {...}}."""
+    out = {}
+    for root in SKILL_DIRS:
+        if not os.path.isdir(root):
+            continue
+        for name in sorted(os.listdir(root)):
+            p = os.path.join(root, name, "SKILL.md")
+            if not os.path.isfile(p):
+                continue
+            with open(p, encoding="utf-8") as f:
+                text = f.read()
+            meta, body = {}, text
+            m = re.match(r"^---\n(.*?)\n---\n(.*)$", text, re.S)
+            if m:
+                body = m.group(2)
+                for line in m.group(1).splitlines():
+                    k, _, v = line.partition(":")
+                    meta[k.strip()] = v.strip().strip('"')
+            out[meta.get("name", name)] = {"description": meta.get("description", ""), "body": body.strip(),
+                                           "path": p}
+    return out
+
+
+def use_skill(name):
+    s = skills().get((name or "").strip())
+    if not s:
+        return {"error": f"no skill named {name!r}; available: {', '.join(skills())}"}
+    return {"name": name, "instructions": s["body"]}
+
+
+# ------------------------------------------------------------------ chats and artifacts
+def _chat_path(cid):
+    if not re.match(r"^[\w.-]{4,64}$", cid or ""):
+        raise ValueError("bad chat id")
+    return os.path.join(CHATS, f"{cid}.json")
+
+
+def save_chat(chat):
+    """Store a conversation from agx or the web app. Images sent inline as
+    data: URLs are dropped; gallery pictures (/media/...) are kept."""
+    os.makedirs(CHATS, exist_ok=True)
+    log = []
+    for m in (chat.get("log") or [])[-400:]:
+        m = {k: v for k, v in m.items() if k in ("role", "content", "kind", "model", "image", "err", "tools",
+                                                  "prompt", "aspect", "meta", "secs", "at")}
+        if isinstance(m.get("image"), str) and m["image"].startswith("data:"):
+            m["image"], m["imgGone"] = None, True
+        log.append(m)
+    first = next((m.get("content") for m in log if m.get("role") == "user" and m.get("content")), "New chat")
+    rec = {"id": chat["id"], "title": (chat.get("title") or re.sub(r"\s+", " ", str(first)))[:80],
+           "at": int(chat.get("at") or time.time() * 1000), "source": chat.get("source", "web"),
+           "model": chat.get("model", ""), "system": chat.get("system", ""), "log": log}
+    p = _chat_path(rec["id"])
+    with open(p + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(rec, f)
+    os.replace(p + ".tmp", p)
+    return rec
+
+
+def list_chats(limit=60):
+    try:
+        names = os.listdir(CHATS)
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if n.endswith(".json"):
+            try:
+                with open(os.path.join(CHATS, n), encoding="utf-8") as f:
+                    c = json.load(f)
+                out.append({k: c.get(k) for k in ("id", "title", "at", "source", "model")} |
+                           {"messages": sum(1 for m in c.get("log", []) if m.get("role") == "user")})
+            except (OSError, ValueError):
+                continue
+    return sorted(out, key=lambda c: c.get("at") or 0, reverse=True)[:limit]
+
+
+def get_chat(cid):
+    try:
+        with open(_chat_path(cid), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def delete_chat(cid):
+    try:
+        os.remove(_chat_path(cid))
+        shutil.rmtree(os.path.join(ARTIFACTS, cid), ignore_errors=True)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+EXT = {"python": "py", "javascript": "js", "bash": "sh", "c": "c", "cpp": "cpp", "java": "java", "go": "go",
+       "rust": "rs", "html": "html", "css": "css", "json": "json", "sql": "sql", "yaml": "yaml", "markdown": "md",
+       "typescript": "ts", "svg": "svg"}
+
+
+def code_blocks(text):
+    """[(language, code)] for every fenced block in a reply."""
+    return [(m.group(1).strip().lower() or "text", m.group(2).rstrip("\n"))
+            for m in re.finditer(r"```([\w+#.-]*)[^\n]*\n(.*?)```", text or "", re.S)]
+
+
+def save_artifacts(cid, text):
+    """Save a reply's code blocks under state/artifacts/<chat>/ and return
+    their records: number, language, path, whether they can run."""
+    blocks = code_blocks(text)
+    if not blocks:
+        return []
+    d = os.path.join(ARTIFACTS, cid)
+    os.makedirs(d, exist_ok=True)
+    n = len([x for x in os.listdir(d) if not x.endswith(".json")])
+    out = []
+    for lang, code in blocks:
+        n += 1
+        canon = lang_of(lang) or lang
+        path = os.path.join(d, f"{n:03d}.{EXT.get(canon, 'txt')}")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(code + "\n")
+        out.append({"n": n, "language": canon, "path": path, "lines": code.count("\n") + 1,
+                    "runnable": canon in LANGS})
+    return out
+
+
+def artifacts(cid):
+    d = os.path.join(ARTIFACTS, cid)
+    if not os.path.isdir(d):
+        return []
+    out = []
+    for name in sorted(os.listdir(d)):
+        m = re.match(r"^(\d+)\.(\w+)$", name)
+        if m:
+            lang = next((k for k, v in EXT.items() if v == m.group(2)), m.group(2))
+            out.append({"n": int(m.group(1)), "language": lang, "path": os.path.join(d, name),
+                        "runnable": lang in LANGS})
+    return out
+
+
+# ------------------------------------------------------------------ settings
+SETTINGS = {"tavily": "TAVILY_API_KEY", "brave": "BRAVE_API_KEY", "searxng": "SEARXNG_URL"}
+
+
+def save_setting(name, value):
+    """Write a search key (or your SearXNG address) to config.env, mode 600,
+    replacing any earlier line, the same way the dashboard saves API keys."""
+    var = SETTINGS.get(name)
+    value = (value or "").strip()
+    if not var:
+        return f"unknown setting {name!r} (one of {', '.join(SETTINGS)})"
+    if not re.match(r"^[A-Za-z0-9._~+/=:-]{6,400}$", value):
+        return "that does not look like a key or URL"
+    try:
+        with open(providers.CONFIG, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    lines = [l for l in lines if not re.match(rf"^\s*#?\s*(export\s+)?{var}=", l)] + [f'export {var}="{value}"']
+    tmp = providers.CONFIG + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, providers.CONFIG)
+    os.environ[var] = value
+    return f"saved {var} to config.env"
+
+
+# ------------------------------------------------------------------ the loop
+def system_prompt(cwd=None, tools=()):
+    mem = memory()[-40:]
+    sk = skills()
+    lines = [
+        "You are AGX, a capable assistant running on the user's own Linux machine.",
+        f"Today is {time.strftime('%A %d %B %Y')}, local time {time.strftime('%H:%M')}.",
+        "You are not limited to your training data: you have tools, and you should use them whenever they "
+        "help instead of saying you cannot browse, read files or run code.",
+    ]
+    if "web_search" in tools:
+        lines.append(f"- web_search ({search_backend()}) and read_url for anything current or factual you are "
+                     "unsure of; cite the pages you used as Markdown links.")
+    if "read_file" in tools:
+        lines.append(f"- list_files and read_file for the user's working folder: {cwd or os.getcwd()}")
+    if "run_code" in tools:
+        lines.append("- run_code to test code in a sandbox before you present it as working; the user approves "
+                     "each run.")
+    if "remember" in tools:
+        lines.append("- remember for lasting facts the user tells you about themselves or their work.")
+    if sk and "use_skill" in tools:
+        lines.append("- use_skill to load instructions before these kinds of tasks: "
+                     + "; ".join(f"{k} ({v['description']})" for k, v in sk.items()))
+    lines.append("Answer in Markdown. Put code in fenced blocks with a language tag; each block is saved as an "
+                 "artifact the user can run, so make programs complete and runnable.")
+    if mem:
+        lines.append("What you remember about the user:\n" + "\n".join(f"- {m}" for m in mem))
+    return "\n".join(lines)
+
+
+def tool_models():
+    out = []
+    for prov, pat in TOOL_MODELS:
+        if not providers.ready(prov) or providers.cooling(prov):
+            continue
+        try:
+            avail = providers.models(prov)
+        except ProviderError:
+            continue
+        hits = sorted((m for m in avail if re.search(pat, m) and not providers.resting(prov, m)),
+                      key=providers.natkey, reverse=True)
+        if hits and (prov, hits[0]) not in out:
+            out.append((prov, hits[0]))
+    fast = [pm for pm in out if not providers.slow(*pm)]
+    return fast + [pm for pm in out if pm not in fast]
+
+
+def _stream_tools(prov, model, messages, tools, idle=60):
+    """Stream one turn with tools. Yields ('delta', text) as the answer
+    arrives and finally ('calls', [...]) if the model asked for tools."""
+    payload = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto",
+               "temperature": 0.3, "stream": True}
+    req = providers._request(providers.PROVIDERS[prov]["url"] + "/chat/completions", payload,
+                             providers.key_for(prov), True)
+    calls = {}
+    try:
+        with urllib.request.urlopen(req, timeout=idle) as r:
+            for raw in r:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                if chunk.get("error"):
+                    raise ProviderError(f"in stream: {json.dumps(chunk['error'])[:200]}")
+                for ch in chunk.get("choices") or []:
+                    delta = ch.get("delta") or {}
+                    if delta.get("content"):
+                        yield "delta", delta["content"]
+                    for tc in delta.get("tool_calls") or []:
+                        c = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                        c["id"] = tc.get("id") or c["id"]
+                        fn = tc.get("function") or {}
+                        c["name"] += fn.get("name") or ""
+                        c["arguments"] += fn.get("arguments") or ""
+    except urllib.error.HTTPError as e:
+        raise providers._http_error(e)
+    except ProviderError:
+        raise
+    except Exception as e:
+        raise ProviderError(f"unreachable: {e}")
+    if calls:
+        yield "calls", [calls[k] for k in sorted(calls)]
+
+
+def run_tool(name, args, approve=None, cwd=None):
+    if name == "web_search":
+        return web_search(args.get("query", ""))
+    if name == "read_url":
+        return read_url(args.get("url", ""))
+    if name == "list_files":
+        return list_files(args.get("path", "."), cwd)
+    if name == "read_file":
+        return read_file(args.get("path", ""), cwd)
+    if name == "run_code":
+        if not approve or not approve("run_code", args):
+            return {"error": "the user did not approve running this code"}
+        return run_code(args.get("language", ""), args.get("code", ""), args.get("stdin", ""))
+    if name == "remember":
+        return remember(args.get("fact", ""))
+    if name == "use_skill":
+        return use_skill(args.get("name", ""))
+    return {"error": f"unknown tool {name}"}
+
+
+def summary(name, args, result):
+    """A short line for the user about what a tool did."""
+    if name == "web_search":
+        n = len(result.get("results", []))
+        return f"searched {result.get('engine', 'the web')} for “{args.get('query', '')}” · {n} results"
+    if name == "read_url":
+        return f"read {result.get('title') or args.get('url', '')}"
+    if name == "read_file":
+        return f"read {args.get('path', '')}"
+    if name == "list_files":
+        return f"listed {args.get('path', '.')} · {len(result.get('files', []))} files"
+    if name == "run_code":
+        if "exit" in result:
+            return f"ran {result.get('language')} · exit {result['exit']} · {result.get('seconds')} s"
+        return "did not run the code"
+    if name == "remember":
+        return "remembered: " + args.get("fact", "")[:80]
+    if name == "use_skill":
+        return f"loaded the {args.get('name', '')} skill"
+    return name
+
+
+def run(messages, tools=None, approve=None, cwd=None, max_steps=8):
+    # (instructions the user set for the chat arrive as system messages)
+    """The assistant with tools. `messages` are user/assistant turns (images
+    allowed). Yields ('model', name), ('tool', {...}) as tools start,
+    ('tool_done', {...}) with a summary, ('delta', text), then ('done', '')
+    or ('error', msg). Tools default to all but run_code unless an `approve`
+    callback is given."""
+    names = list(tools) if tools is not None else [t for t in TOOLS if t != "run_code" or approve]
+    if not shutil.which("bwrap") and "run_code" in names:
+        names.remove("run_code")
+    schemas = [TOOLS[n] for n in names if n in TOOLS]
+    extra = "\n".join(str(m.get("content")) for m in messages if m.get("role") == "system" and m.get("content"))
+    convo = [{"role": "system", "content": system_prompt(cwd, names)
+              + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
+        m for m in messages if m.get("role") in ("user", "assistant")]
+    candidates = tool_models()
+    if not candidates:
+        yield "error", "no tool-capable model is ready (add an NVIDIA key, or check OVHcloud)"
+        return
+    announced = None
+    for step in range(max_steps):
+        for prov, model in list(candidates):
+            got_text, calls, t0 = False, None, time.time()
+            try:
+                for kind, val in _stream_tools(prov, model, convo, schemas if step < max_steps - 1 else []):
+                    if announced != (prov, model):
+                        announced = (prov, model)
+                        if not got_text:
+                            providers.note_latency(prov, model, time.time() - t0)
+                        yield "model", f"{prov}/{model}"
+                    if kind == "delta":
+                        got_text = True
+                        yield "delta", val
+                    else:
+                        calls = val
+                break
+            except providers.RateLimited as e:
+                providers.cool(prov, min(max(e.retry_after, 30), 1800))
+                candidates.remove((prov, model))
+            except ProviderError as e:
+                if got_text:
+                    yield "error", f"the reply was cut off: {str(e)[:120]}"
+                    return
+                providers.rest_model(prov, model, providers.STUCK_REST if "timed out" in str(e) else providers.BUSY_REST)
+                candidates.remove((prov, model))
+        else:
+            yield "error", "every tool-capable model failed just now; try again in a minute"
+            return
+        if not calls:
+            yield "done", ""
+            return
+        convo.append({"role": "assistant", "content": None, "tool_calls": [
+            {"id": c["id"] or f"call_{i}", "type": "function",
+             "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for i, c in enumerate(calls)]})
+        for i, c in enumerate(calls):
+            try:
+                args = json.loads(c["arguments"] or "{}")
+            except ValueError:
+                args = {}
+            yield "tool", {"name": c["name"], "args": args}
+            try:
+                result = run_tool(c["name"], args, approve, cwd)
+            except Exception as e:
+                result = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
+            yield "tool_done", {"name": c["name"], "args": args, "summary": summary(c["name"], args, result),
+                                "result": result, "error": result.get("error", "")}
+            convo.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}",
+                          "content": json.dumps(result)[:30000]})
+    yield "error", "stopped after too many tool steps"
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[:1] == ["search"] and len(a) > 1:
+        print(json.dumps(web_search(" ".join(a[1:])), indent=1))
+    elif a[:1] == ["run"] and len(a) > 2:
+        print(json.dumps(run_code(a[1], open(a[2]).read()), indent=1))
+    elif a[:1] == ["skills"]:
+        for k, v in skills().items():
+            print(f"{k:16} {v['description']}")
+    else:
+        sys.exit(__doc__)
