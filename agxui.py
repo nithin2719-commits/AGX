@@ -50,7 +50,8 @@ SPEED = max(0.05, float(os.environ.get("AGX_ANIM_SPEED", "1") or 1))
 
 
 def animate():
-    return (sys.stdout.isatty() and not os.environ.get("AGX_NO_ANIM")
+    # the real terminal: the full-screen app captures sys.stdout while it runs
+    return (sys.__stdout__ is not None and sys.__stdout__.isatty() and not os.environ.get("AGX_NO_ANIM")
             and os.environ.get("TERM", "") != "dumb")
 
 
@@ -79,50 +80,63 @@ def _colour(ch, letter, row, glow):
 
 
 class Logo:
-    """The AGX wordmark. With t set it dances: letters jump in one after
-    another, bob in a wave, and a light sweeps across before it settles."""
+    """The AGX wordmark. With t set it plays the intro, as in the first agx:
+    the letters jump in from below one after another, bob in a wave that dies
+    away, and a light sweeps across. With idle set (seconds into an idle
+    beat) the wave and the light play again, so the home screen stays alive."""
     DURATION = 1.7
+    IDLE = 1.3                            # one idle beat
+    W = 28
 
-    def __init__(self, t0=None):
-        self.t0 = t0
+    def __init__(self, t0=None, headroom=1):
+        self.t0, self.headroom = t0, headroom
 
-    def frame(self, t):
-        rows = 8                          # one row of headroom above, one below
-        grid = [[(" ", None)] * 28 for _ in range(rows)]
+    @staticmethod
+    def wave(t, i, amp=1.2, span=1.0):
+        """The bob: a wave across the letters that fades out over `span` seconds."""
+        decay = max(0.0, 1 - t / span)
+        return round(-math.sin(t * 9 - i * 1.1) * amp * decay)
+
+    def frame(self, t, idle=None):
+        hr = self.headroom
+        rows = hr + 6 + 1                 # headroom above, the letters, one row below
+        grid = [[(" ", None)] * self.W for _ in range(rows)]
+        band = None
+        if t is not None and 0.45 < t < 1.6:
+            band = (t - 0.45) / 1.1 * 40 - 6
+        elif idle is not None:
+            band = idle / self.IDLE * 40 - 6
         x = 0
         for i, name in enumerate(ORDER):
             art = LETTERS[name]
             w = len(art[0])
-            off = 0
-            visible = True
+            off, visible = 0, True
             if t is not None:
-                start = 0.09 * i
-                dt = t - start
+                dt = t - 0.09 * i
                 if dt < 0:
                     visible = False
                 elif dt < 0.28:           # jump in from below
                     off = round(2 * (1 - dt / 0.28))
                 else:                     # bob in a wave that dies away
-                    decay = max(0.0, 1 - (t - 0.3) / 1.0)
-                    off = round(-math.sin((t - 0.3) * 9 - i * 1.1) * 1.2 * decay)
+                    off = self.wave(t - 0.3, i)
+            elif idle is not None:
+                off = self.wave(idle, i, amp=1.2, span=1.1)
             if visible:
                 for r, line in enumerate(art):
-                    rr = 1 + r + off
+                    rr = hr + r + off
                     if 0 <= rr < rows:
                         for c, ch in enumerate(line):
                             glow = 0.0
-                            if t is not None and 0.45 < t < 1.6:
-                                band = (t - 0.45) / 1.1 * 40 - 6
-                                d = abs((x + c) - band - r * 0.6)
-                                glow = max(0.0, 1 - d / 3.2)
+                            if band is not None:
+                                glow = max(0.0, 1 - abs((x + c) - band - r * 0.6) / 3.2)
                             grid[rr][x + c] = (ch, _colour(ch, name, r, glow))
             x += w + 1
         return grid
 
-    def render(self, t=None):
+    def render(self, t=None, idle=None, indent=2):
         out = []
-        for row in self.frame(t):
-            line = Text("  ")
+        for row in self.frame(t, idle):
+            line = Text(" " * indent)
             for ch, col in row:
                 line.append(ch, style=col or "")
             out.append(line)
@@ -273,6 +287,61 @@ def welcome_card(con, info, t=None, width=None):
         body = Group(left, Text(""), right)
     return Panel(body, box=rbox.ROUNDED, border_style=LINE, padding=(0, 1), width=width,
                  title=title, title_align="left")
+
+
+def home(info, t=None, idle=None, width=100):
+    """The full-screen home: the bouncing logo centred at the top, a welcome
+    line, then a card with how to start, what is ready and recent chats."""
+    from rich.align import Align
+    if width < 40:
+        return Group(small_mark(), Text(""))
+    logo = Align.center(Logo(headroom=3).render(t, idle, indent=0), width=width)
+    tag = Align.center(Text.assemble(("Welcome to ", FG2), ("AGX", f"bold {FG}"),
+                                     ("  ·  every free model, images and your crew in one terminal", MUTE)),
+                       width=width)
+    cw = min(width, 128)
+    keep = lambda names: " · ".join(n.replace(" ", "\u00a0") for n in names)   # break between names only
+    tips = Table.grid(padding=(0, 2))
+    tips.add_column(style=FG2, no_wrap=True)
+    tips.add_column(style=DIM)
+    for k, v in TIPS + [("drop a file", "attach a picture"), ("esc", "stop a reply")]:
+        tips.add_row(k, v)
+    right = Table.grid(padding=0)
+    right.add_column()
+    head = lambda x: Text(x, style=f"bold {BLUE}")
+    right.add_row(head("Ready"))
+    if info.get("pending"):
+        right.add_row(Text("checking models and keys…", style=DIM))
+    else:
+        prov = keep(NAMES.get(p, p) for p in info.get("providers") or [])
+        right.add_row(Text.assemble(("models  ", MUTE), (prov, FG2)) if prov
+                      else Text("no model keys yet · agx key or agx status", style="#f87171"))
+        if info.get("engines"):
+            right.add_row(Text.assemble(("images  ", MUTE), (keep(info["engines"]), FG2)))
+    recent = info.get("recent") or []
+    if recent:
+        right.add_row(Text(""))
+        right.add_row(head("Recent"))
+        for c in recent[:3]:
+            title = (c.get("title") or "untitled").strip()
+            title = title if len(title) <= 56 else title[:55] + "…"
+            right.add_row(Text.assemble((title, FG2), ("  " + _ago(c.get("at")), DIM), overflow="ellipsis", no_wrap=True))
+    title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
+                          (f" {info['version']} " if info.get("version") else " ", MUTE))
+    if cw >= 84:
+        body = Table(box=DIVIDER, show_header=False, show_edge=False, padding=(0, 1), expand=True, border_style=LINE)
+        body.add_column(width=38)
+        body.add_column(ratio=1)
+        body.add_row(Group(head("Start here"), tips), right)
+    else:
+        body = Group(head("Start here"), tips, Text(""), right)
+    card = Panel(body, box=rbox.ROUNDED, border_style=LINE, padding=(0, 1), width=cw, title=title, title_align="left")
+    where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
+    remote = info.get("where") not in (None, "this machine")
+    foot = Align.center(Text.assemble((info.get("model", "auto"), f"bold {BLUE}"),
+                                      (f" · {'remote ' + info['where'] if remote else 'local'} · {where}", DIM)),
+                        width=width)
+    return Group(logo, tag, Text(""), Align.center(card, width=width), foot)
 
 
 def splash(con, info, fetch=None):
