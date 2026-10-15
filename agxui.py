@@ -239,13 +239,47 @@ def answer(con, text, footer):
 
 
 # ------------------------------------------------------------------ input box
+def _reflow_app():
+    from prompt_toolkit.application import Application
+
+    class ReflowApp(Application):
+        """kitty, foot and others rewrap lines when a window narrows. The box's
+        long border lines then take two rows each, and prompt_toolkit, which
+        erases by the row count it drew, leaves the top of the old box behind
+        (seen when a kitty tab bar or split changes the window). Before the
+        usual erase, climb the extra rows the rewrap created."""
+
+        def _on_resize(self):
+            try:
+                r = self.renderer
+                old, new = r._last_size, self.output.get_size()
+                scr, cy = r._last_screen, r._cursor_pos.y
+                if old and scr and new.columns < old.columns and cy > 0:
+                    extra = 0
+                    for y in range(cy):
+                        row = scr.data_buffer.get(y) or {}
+                        used = 1 + max((x for x, ch in row.items() if ch.char not in (" ", "")), default=-1)
+                        extra += max(0, -(-used // new.columns) - 1)
+                    if extra:
+                        self.output.cursor_up(extra)
+                        self.output.flush()
+            except Exception:
+                pass                          # never let cosmetics break input
+            super()._on_resize()
+    return ReflowApp
+
+
+_ReflowApp = None
+
+
 class InputBox:
     """A bordered, rounded input box under the conversation, like a chat
     app: Enter sends, Alt+Enter or Ctrl+J adds a line, / opens commands,
     Up/Down walk history, Ctrl+C clears (twice on empty quits)."""
 
     def __init__(self, history, completer, title, status, placeholder="Ask anything"):
-        from prompt_toolkit.application import Application
+        global _ReflowApp
+        _ReflowApp = _ReflowApp or _reflow_app()
         from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
         from prompt_toolkit.filters import Condition, has_completions
         from prompt_toolkit.formatted_text import FormattedText
@@ -312,45 +346,41 @@ class InputBox:
             if not self.ta.text:
                 e.app.exit(result=None)
 
-        def bar():
-            w = shutil.get_terminal_size().columns
-            left = self.status()
+        # Borders and the hint bar are built from windows the layout sizes, never
+        # from a measured terminal width: when the window resizes (a kitty tab
+        # bar appearing, a split) the old box is erased instead of left behind.
+        def hints_left():
             if self.note and time.time() - self.last_cc < 2.0:
-                left = [("class:warn", "  " + self.note)]
-            else:
-                self.note = ""
-            keys = [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("ctrl+c", "clear")]
-            right = []
-            for k, v in keys:
-                right += [("class:key", k), ("class:hint", f" {v}   ")]
-            used = sum(len(x[1]) for x in left) + sum(len(x[1]) for x in right)
-            return FormattedText(left + [("", " " * max(1, w - used))] + right)
+                return [("class:warn", "  " + self.note)]
+            self.note = ""
+            return self.status()
 
-        def top():
-            # ╭─ ✕ model ───────╮ with the X breathing while the box waits
-            w = shutil.get_terminal_size().columns
-            t = time.time()
-            g = GLYPHS[int(t / 0.16) % len(GLYPHS)] if animate() else "✕"
-            label = f" {self.title()} "
-            fill = max(0, w - 5 - len(label))
-            return FormattedText([("class:border", "╭─"), ("class:glyph", f" {g}"), ("class:label", label),
-                                  ("class:border", "─" * fill + "╮")])
+        def hints_right():
+            out = []
+            for k, v in (("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("ctrl+c", "clear")):
+                out += [("class:key", k), ("class:hint", f" {v}  ")]
+            return out
 
-        def bottom():
-            w = shutil.get_terminal_size().columns
-            return FormattedText([("class:border", "╰" + "─" * max(0, w - 2) + "╯")])
+        def label():
+            # ╭─ ✕ model ──╮ with the X breathing while the box waits
+            g = GLYPHS[int(time.time() / 0.16) % len(GLYPHS)] if animate() else "✕"
+            return [("class:border", "╭─"), ("class:glyph", f" {g}"), ("class:label", f" {self.title()} ")]
 
+        line = lambda ch, **k: Window(char=ch, height=1, style="class:border", **k)
+        fixed = lambda fn: Window(FormattedTextControl(fn), height=1, dont_extend_width=True)
         side = lambda: Window(char="│", width=1, style="class:border")
         frame = HSplit([
-            Window(FormattedTextControl(top), height=1),
+            VSplit([fixed(label), line("─"), line("╮", width=1)]),
             VSplit([side(), Window(width=1), self.ta, Window(width=1), side()]),
-            Window(FormattedTextControl(bottom), height=1),
+            VSplit([line("╰", width=1), line("─"), line("╯", width=1)]),
         ])
-        layout = Layout(HSplit([
+        # one free column on the right, so a slightly narrower window cannot
+        # wrap the box onto a second line
+        layout = Layout(VSplit([HSplit([
             frame,
             CompletionsMenu(max_height=9, scroll_offset=1),
-            Window(FormattedTextControl(bar), height=1, style="class:bar"),
-        ]), focused_element=self.ta)
+            VSplit([fixed(hints_left), Window(height=1), fixed(hints_right)], style="class:bar"),
+        ]), Window(width=1)]), focused_element=self.ta)
         style = Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2,
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
@@ -361,9 +391,9 @@ class InputBox:
             "completion-menu.meta.completion.current": f"bg:#1b2a45 {FG2}",
             "scrollbar.background": "bg:#141922", "scrollbar.button": "bg:#334257",
         })
-        self.app = Application(layout=layout, key_bindings=kb, style=style, full_screen=False,
-                               erase_when_done=True, mouse_support=False,
-                               refresh_interval=0.16 if animate() else None)
+        self.app = _ReflowApp(layout=layout, key_bindings=kb, style=style, full_screen=False,
+                              erase_when_done=True, mouse_support=False,
+                              refresh_interval=0.16 if animate() else None)
 
     def ask(self):
         self.ta.text = ""
