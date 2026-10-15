@@ -241,9 +241,22 @@ Resizing the terminal window, switching tabs, or switching splits causes a full 
 | PgUp / PgDn | Pages through the conversation. |
 | Ctrl+Home | Jumps to the top of the conversation. |
 | Ctrl+End | Returns to following new text at the bottom. |
-| Shift+drag (kitty) | Selects text with the mouse. Required in kitty because the app uses the mouse wheel. |
+| Drag | Selects text in the conversation and copies it to the clipboard when you let go. |
+| Double-click / triple-click | Selects and copies a word / a whole line. |
+| Click | Clears the selection (so does Esc). |
+| Shift+drag (kitty) | kitty's own selection, which ignores the app. |
 
 `/copy` copies the last assistant answer to the clipboard.
+
+### Selecting and copying
+
+agx uses the mouse for the wheel, so the terminal cannot select text by itself; agx
+does it instead. Drag across the conversation to select (dragging past the top or
+bottom scrolls), and the text is copied when you let go, with a "✓ copied" note
+above the input box. Double-click selects a word, triple-click a line. Copied text
+leaves out the reply's ● and indent and the rule beside code, so code pastes as it
+is. The clipboard is written with wl-copy (Wayland), xclip (X11) or pbcopy (macOS),
+or through the terminal (OSC 52) when none of them is installed.
 
 
 ## Colour and animation

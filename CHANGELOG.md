@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - y/n/a approval for code the assistant wants to run, inside the app, with the code shown in its reply.
 - Full-resolution pictures inside the app in kitty (Unicode placeholders), half blocks elsewhere.
 - `agx --inline` (or AGX_INLINE=1) for the older inline prompt, and `agx --version`.
+- Mouse selection in the full-screen app: drag to select and copy, double-click for a word, triple-click for a line; copied text leaves out the reply and code gutters.
 - Tests for the full-screen app (tests/test_agxtui.py).
 
 ### Changed
