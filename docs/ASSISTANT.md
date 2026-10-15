@@ -1,0 +1,188 @@
+# The assistant
+
+A plain chat model will tell you it cannot browse the web, read your files,
+run code or remember you. AGX's assistant can, because AGX gives the model
+tools and runs them for it. This guide covers what it can do, where its limits
+are, and how to control it.
+
+The assistant answers when the model is **Auto** — in `agx` that is the
+default, and in the web app it is the Auto choice in the model menu with the
+**Tools on Auto** switch on. Pick an exact model or a kind of work and you get
+a plain chat with that model instead.
+
+## Tools
+
+| Tool | What it does | When the assistant uses it |
+|---|---|---|
+| `web_search` | Searches the web and returns titles, links and snippets | Anything current, factual or that it is unsure of |
+| `read_url` | Reads a public web page as text | To check a search result properly before relying on it |
+| `list_files` | Lists the folder you started `agx` in (two levels deep) | Questions about "this project", "my code" |
+| `read_file` | Reads a text, code or PDF file from that folder | Reviewing, explaining or fixing your files |
+| `run_code` | Compiles and runs code in a sandbox, after you approve | Testing code before presenting it, checking maths, analysing data |
+| `remember` | Saves a lasting fact to long-term memory | When you tell it something about yourself or your work |
+| `use_skill` | Loads a skill's instructions | Before a kind of task a skill covers |
+
+Every tool step shows as a line under the answer — in `agx` as
+`⎿ searched Wikipedia for "…" · 6 results`, in the web app as a chip — and
+pages it read are listed as **Sources**.
+
+The web app and the API use the web, memory and skill tools on their own.
+Reading files and running code need you in the loop: `agx` asks before every
+run, and the web app runs code only when you press **Run**.
+
+## Web search
+
+The assistant uses the best search you have set up:
+
+| Backend | Needs | Set it up |
+|---|---|---|
+| Tavily | a free API key (tavily.com) | `agx key tavily <key>` |
+| Brave Search | a free API key (brave.com/search/api) | `agx key brave <key>` |
+| SearXNG | your own instance | `agx key searxng https://search.example.org` |
+| Wikipedia | nothing | the fallback, good for reference questions |
+
+Keys are written to `config.env` (mode 600). `/search` in `agx` shows which
+backend is active. Search engines are only reached through their APIs.
+
+Pages are fetched only from public addresses: anything that resolves to this
+machine, your LAN or your tailnet is refused, and every redirect is checked.
+
+## The code sandbox
+
+Code runs in [bubblewrap](https://github.com/containers/bubblewrap), the same
+isolation Flatpak uses:
+
+- **No network** — the program cannot reach anything.
+- **No home folder** — `/home` does not exist inside, so your files, keys and
+  tokens are out of reach.
+- **A read-only system** — `/usr` is visible so compilers work; nothing can
+  change it.
+- **A throwaway folder** — the program runs in an empty `/work`, deleted
+  afterwards.
+- **Time limits** — 60 seconds to compile, 20 seconds to run.
+
+| Language | Built with | Run with |
+|---|---|---|
+| Python | — | `python3` |
+| JavaScript | — | `node` |
+| Bash | — | `bash` |
+| C | `gcc -O2` | `./main` |
+| C++ | `g++ -O2 -std=c++20` | `./main` |
+| Java | `javac` | `java` (the public class names the file) |
+| Go | `go build` | `./main` |
+| Rust | `rustc -O` | `./main` |
+
+In `agx`, when the assistant wants to run code it shows the code and asks
+`Run this python in the sandbox (no network, 20 s)? [Y/n/a=always]`. `a` (or
+`/autorun on`) stops it asking for the rest of the chat; it still runs in the
+sandbox.
+
+## Artifacts
+
+Every fenced code block in an answer is saved as an artifact under
+`state/artifacts/<chat>/`, numbered across the chat.
+
+```text
+› write a C program that prints the first 20 Fibonacci numbers
+● …
+  ⎿  saved #1 c   /run 1 · /show 1 · /write 1 file
+› /run 1
+╭ run · exit 0 ─────────────╮
+│ 0 1 1 2 3 5 8 13 …        │
+╰───────────────────────────╯
+```
+
+| Command | Does |
+|---|---|
+| `/artifacts` | lists this chat's artifacts |
+| `/run N [input]` | compiles and runs one in the sandbox, with optional standard input |
+| `/show N` | prints it with syntax highlighting |
+| `/write N file` | copies it into your folder (asks before overwriting) |
+| `agx sandbox file.c [input]` | runs any local file in the sandbox from the shell |
+
+In the web app each runnable block has **Run**, HTML blocks have **Preview**,
+and Mermaid blocks are drawn as diagrams (with **Code** to see the source).
+
+## Memory
+
+The assistant keeps a short list of facts about you in `state/memory.md` and
+reads it at the start of every chat.
+
+- `/memory` lists what it remembers; `/remember <fact>` adds one;
+  `/forget <n>` removes one. `agx memory` shows the list from the shell.
+- In the web app: **Models & keys → Assistant → Memory**.
+- Saying "remember that I use Arch" in a chat also works; the assistant calls
+  `remember` itself.
+
+## Skills
+
+A skill is a Markdown file of instructions for one kind of task. The assistant
+loads one when it fits, and every skill is also a command:
+
+```text
+/plan a CLI tool that backs up my dotfiles
+/research what changed in Python 3.14
+/diagram how agx talks to the dashboard
+```
+
+| Skill | For |
+|---|---|
+| `plan` | a concrete, ordered plan before building |
+| `interview` | one question at a time, from a vague idea to a spec |
+| `research` | several searches, read sources, cite them |
+| `code-review` | bugs and unclear parts, with fixes |
+| `debug` | reproduce, prove the cause, fix, re-run |
+| `write-tests` | tests for your code, run until they pass |
+| `refactor` | better code, same behaviour |
+| `perf` | measure, then optimise the hot spot |
+| `explain` | code, errors or concepts at your level |
+| `learn` | a lesson with runnable examples and a quiz |
+| `study` | revision sheets with practice questions |
+| `math` | step by step, checked numerically |
+| `data` | analyse a CSV or JSON file with Python |
+| `sql` · `regex` · `shell` · `git` · `docker` · `api-design` | each tool done properly |
+| `diagram` | Mermaid flowcharts, sequences, ER diagrams |
+| `webapp` | a self-contained HTML page, tool or game |
+| `docs` · `notes` · `writing` · `commit` · `translate` | writing tasks |
+
+`/skills` (or `agx skills`) lists them with descriptions; in the web app type
+`/` in the box. To add your own, create `~/.agx/skills/<name>/SKILL.md`:
+
+```markdown
+---
+name: changelog
+description: Turn a list of commits into release notes.
+---
+Group the commits under Added, Changed and Fixed. One line each …
+```
+
+## Conversations
+
+Chats from `agx` and the web app are stored together in `state/chats/` on the
+AGX machine, so you can start in one and continue in the other.
+
+- `/history` lists recent chats (from both); `/load N` reopens one.
+- `agx -c` carries on the most recent chat.
+- The web sidebar lists them by day; chats from the terminal have a terminal
+  icon.
+
+## Models
+
+The assistant needs a model that can call tools. AGX tested the free tiers and
+uses, fastest first: Nemotron 3 Ultra and Super on NVIDIA NIM, gpt-oss-120b and
+Mistral Small on OVHcloud, gpt-oss-20b on NVIDIA, Nemotron 3 Ultra and North
+Mini Code on OpenRouter, and Llama 3.3 70B on OVHcloud. If one fails or is
+slow, the next answers. Questions with a picture go to a vision model as a
+plain chat.
+
+## Turning it off
+
+- `/tools off` in `agx` (or `/tools on` again).
+- The **Tools on Auto** switch in the web app's model menu.
+- Pick an exact model with `/model` or `-m`.
+
+## Through the API
+
+`model: "agx/agent"` on `/v1/chat/completions` gives any OpenAI client the
+assistant with web search, page reading, memory and skills. Files and code
+execution are not available through the API.
