@@ -113,8 +113,9 @@ class ReviewFixes(unittest.TestCase):
         self.assertFalse(has)
 
     def test_agx_prefixed_exact_models(self):
-        tier, prefer, label = api.route("agx/opencode/big-pickle", False)
-        self.assertEqual(prefer, ("opencode", "big-pickle"))
+        # OVHcloud needs no key or binary, so this holds on any machine
+        tier, prefer, label = api.route("agx/ovh/Mistral-Small-3.2-24B-Instruct-2506", False)
+        self.assertEqual(prefer, ("ovh", "Mistral-Small-3.2-24B-Instruct-2506"))
 
 
 class OpenCode(unittest.TestCase):
