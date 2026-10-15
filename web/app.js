@@ -731,7 +731,7 @@ function makeProvRow(r) {
   el.dataset.prov = r.id;
   el.innerHTML = `<summary><b>${esc(r.label)}</b><span class="pill" data-k="pill"></span></summary>
     <div class="in">
-      <p class="hint">${esc(r.blurb)}.${r.local ? '' : ` <a href="${esc(r.signup)}" target="_blank" rel="noopener">Get a key</a>`}</p>
+      <p class="hint">${esc(r.blurb)}.${r.local ? '' : ` <a href="${esc(r.signup)}" target="_blank" rel="noopener">${r.cli ? 'Install opencode' : r.anon ? 'About it' : 'Get a key'}</a>`}</p>
       <div class="row">
         ${r.env ? `<input type="password" autocomplete="off" spellcheck="false" data-k="key"
           placeholder="Paste ${esc(r.env)}${r.prefix ? ' (starts ' + esc(r.prefix) + ')' : ''}" aria-label="${esc(r.label)} API key">
