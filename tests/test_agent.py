@@ -486,3 +486,30 @@ class TestRunCode(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWrittenToolCalls(unittest.TestCase):
+    def test_xml_style_call_without_closing_tags(self):
+        text = "<tool_call> <function=read_url> <parameter=url> https://en.wikipedia.org/wiki/CUBIC_TCP </tool_call>"
+        self.assertEqual(agent.text_tool_calls(text, {"read_url"}),
+                         [("read_url", {"url": "https://en.wikipedia.org/wiki/CUBIC_TCP"})])
+
+    def test_xml_style_call_with_two_parameters(self):
+        text = ("<tool_call><function=web_search><parameter=query>tcp bbr</parameter>"
+                "<parameter=max_results>5</parameter></function></tool_call>")
+        self.assertEqual(agent.text_tool_calls(text), [("web_search", {"query": "tcp bbr", "max_results": 5})])
+
+    def test_json_style_call(self):
+        text = '<tool_call>{"name": "web_search", "arguments": {"query": "zig"}}</tool_call>'
+        self.assertEqual(agent.text_tool_calls(text), [("web_search", {"query": "zig"})])
+
+    def test_unknown_tool_name_is_ignored(self):
+        self.assertEqual(agent.text_tool_calls("<tool_call><function=rm_rf></function></tool_call>", {"read_url"}), [])
+
+    def test_shown_upto_stops_before_a_written_call(self):
+        self.assertEqual(agent.shown_upto("Let me check. <tool_call> <function=x>"), (14, True))
+
+    def test_shown_upto_holds_back_a_possible_start(self):
+        self.assertEqual(agent.shown_upto("Let me check <tool_"), (13, False))
+        self.assertEqual(agent.shown_upto("a < b"), (5, False))
+
