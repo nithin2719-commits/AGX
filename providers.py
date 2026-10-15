@@ -1031,9 +1031,10 @@ def opencode_chat_config():
     except OSError:
         same = False
     if not same:
-        with open(path + ".tmp", "w", encoding="utf-8") as f:
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"   # parallel chats
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(new)
-        os.replace(path + ".tmp", path)
+        os.replace(tmp, path)
     return path
 
 
@@ -1073,15 +1074,16 @@ def _opencode_stream_iter(model, messages, timeout):
 
     opencode prints one JSON event per line; a text part arrives whole, so the
     reply comes in one or a few pieces rather than token by token."""
-    import tempfile, uuid
+    import shutil, signal, tempfile, uuid
     exe = opencode_bin()
     if not exe:
         raise ProviderError("opencode is not installed")
     os.makedirs(OC_BOX, exist_ok=True)
+    box = tempfile.mkdtemp(prefix="chat-", dir=OC_BOX)     # one empty folder per reply
     prompt, images = _oc_prompt(messages)
     files = []
     for mime, raw in images:
-        f = os.path.join(OC_BOX, f"attached-{uuid.uuid4().hex[:8]}.{mime.split('/')[1].replace('jpeg', 'jpg')}")
+        f = os.path.join(box, f"attached-{uuid.uuid4().hex[:8]}.{mime.split('/')[1].replace('jpeg', 'jpg')}")
         with open(f, "wb") as fh:
             fh.write(raw)
         files.append(f)
@@ -1091,10 +1093,16 @@ def _opencode_stream_iter(model, messages, timeout):
         cmd += ["-f", f]
     cmd += ["--", prompt]
     err = tempfile.TemporaryFile()
-    proc = subprocess.Popen(cmd, cwd=OC_BOX, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=err, text=True,
+    proc = subprocess.Popen(cmd, cwd=box, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=err, text=True, start_new_session=True,
                             env=dict(os.environ, OPENCODE_CONFIG=opencode_chat_config()))
-    killer = threading.Timer(timeout, proc.kill)
+
+    def kill():                       # the whole group: opencode starts helpers
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    killer = threading.Timer(timeout, kill)
     killer.start()
     sent = 0
     try:
@@ -1126,13 +1134,9 @@ def _opencode_stream_iter(model, messages, timeout):
     finally:
         killer.cancel()
         if proc.poll() is None:
-            proc.kill()
+            kill()
         err.close()
-        for f in files:
-            try:
-                os.remove(f)
-            except OSError:
-                pass
+        shutil.rmtree(box, ignore_errors=True)
 
 
 def settings():
