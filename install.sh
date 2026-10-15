@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Set AGX up on this machine: the agx command, the dashboard as a user
+# service, and a check of what is ready. Safe to run again; it never
+# overwrites a service you already have.
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+
+blue() { printf '\033[1;38;2;79;140;255m%s\033[0m' "$1"; }
+ok()   { printf '  \033[38;2;74;222;128m✓\033[0m %s\n' "$1"; }
+warn() { printf '  \033[38;2;251;191;36m!\033[0m %s\n' "$1"; }
+hint() { printf '      \033[2m%s\033[0m\n' "$1"; }
+
+echo
+printf '  \033[1mAG\033[0m%s  setup\n\n' "$(blue X)"
+
+# ---------------------------------------------------------------- python
+PY=$(command -v python3 || true)
+[ -n "$PY" ] || { warn "python3 is required"; exit 1; }
+"$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { warn "python 3.10 or newer is required"; exit 1; }
+ok "python $("$PY" -c 'import platform; print(platform.python_version())')"
+missing=$("$PY" -c 'import importlib.util as u; print(" ".join(m for m in ("rich", "prompt_toolkit", "PIL") if not u.find_spec(m)))')
+if [ -n "$missing" ]; then
+  warn "the terminal client looks best with: ${missing/PIL/pillow}"
+  hint "pip install --user rich prompt_toolkit pillow"
+  hint "Arch: sudo pacman -S python-rich python-prompt_toolkit python-pillow"
+else
+  ok "rich, prompt_toolkit and pillow"
+fi
+
+# ---------------------------------------------------------------- agx on PATH
+mkdir -p "$HOME/.local/bin"
+chmod +x "$DIR/agx" "$DIR/agx.py" 2>/dev/null || true
+ln -sf "$DIR/agx" "$HOME/.local/bin/agx"
+ok "agx  →  ~/.local/bin/agx"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) warn "~/.local/bin is not on your PATH"; hint 'export PATH="$HOME/.local/bin:$PATH"' ;;
+esac
+
+# ---------------------------------------------------------------- dashboard
+UNIT="$HOME/.config/systemd/user/agent-dashboard.service"
+if [ -f "$UNIT" ]; then
+  ok "dashboard service already installed"
+elif command -v systemctl >/dev/null 2>&1; then
+  PYD="$DIR/.venv/bin/python"; [ -x "$PYD" ] || PYD="$PY"
+  mkdir -p "$(dirname "$UNIT")"
+  cat > "$UNIT" <<UNIT
+[Unit]
+Description=AGX dashboard - chat, images, API and the agent crew
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$DIR
+ExecStart=$PYD $DIR/dashboard.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload
+  if systemctl --user enable --now agent-dashboard.service >/dev/null 2>&1; then
+    ok "dashboard running at http://localhost:8765"
+  else
+    warn "could not start the dashboard service"; hint "python3 $DIR/dashboard.py"
+  fi
+else
+  warn "no systemd: start the dashboard with  python3 $DIR/dashboard.py"
+fi
+
+# ---------------------------------------------------------------- models
+if command -v opencode >/dev/null 2>&1 || [ -x "$HOME/.opencode/bin/opencode" ]; then
+  ok "opencode: nine free models with no key"
+else
+  warn "opencode not found (it adds nine free models with no key)"
+  hint "curl -fsSL https://opencode.ai/install | bash"
+fi
+if [ -f "$DIR/config.env" ] && grep -q '_API_KEY=\|_TOKEN=' "$DIR/config.env"; then
+  ok "API keys in config.env"
+else
+  warn "no API keys yet: AGX already works on OpenCode and Pollinations"
+  hint "a free NVIDIA key (build.nvidia.com) adds fast Nemotron chat and FLUX images:"
+  hint "open the dashboard → Models & keys, paste it, press Test"
+fi
+
+echo
+printf '  Try  %s              chat in the terminal\n' "$(blue agx)"
+printf '       %s  draw\n' "$(blue 'agx img "a neon city at night"')"
+printf '       %s           the dashboard\n\n' "$(blue 'http://localhost:8765')"
