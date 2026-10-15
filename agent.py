@@ -1007,7 +1007,8 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None)
             return
         rest = said[shown:]
         if not calls and rest:
-            written = text_tool_calls(rest, set(names)) if held else []
+            last = step >= max_steps - 1                  # no tools on the last step: it must answer
+            written = text_tool_calls(rest, set(names)) if held and not last else []
             if written:
                 calls = [{"id": f"text_{step}_{i}", "name": n, "arguments": json.dumps(a)}
                          for i, (n, a) in enumerate(written)]
