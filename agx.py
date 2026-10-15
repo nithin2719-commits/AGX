@@ -37,6 +37,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
+VERSION = "0.4.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -65,7 +66,11 @@ except ImportError:
 THEME = {"accent": "#4f8cff", "acc": "bold #4f8cff", "fg": "#edf1f7", "fg2": "#b9c3d2",
          "mute": "#8392a6", "dim": "#586676", "ok": "#4ade80", "warn": "#fbbf24",
          "bad": "#f87171", "you": "bold #edf1f7", "markdown.code": "#9ecbff",
-         "markdown.link": "#4f8cff", "markdown.h1": "bold #edf1f7", "markdown.h2": "bold #edf1f7"}
+         "markdown.link": "#4f8cff", "markdown.link_url": "#4f8cff", "markdown.h1": "bold #8ab6ff",
+         "markdown.h2": "bold #edf1f7", "markdown.h3": "bold #b9c3d2", "markdown.h4": "#b9c3d2",
+         "markdown.item.bullet": "#4f8cff", "markdown.item.number": "#4f8cff",
+         "markdown.block_quote": "#8392a6", "markdown.table.border": "#334257",
+         "markdown.table.header": "bold #b9c3d2"}
 
 
 class Plain:
@@ -315,6 +320,9 @@ def _png(path, max_px=1400):
 
 
 def show_image(path, cols=None):
+    if TUI:
+        TUI.add_picture(path, cols)
+        return True
     mode = graphics()
     width = shutil.get_terminal_size().columns
     cols = max(16, min(cols or 72, width - 4))
@@ -413,27 +421,46 @@ def _fit_tail(text, height, width):
 
 
 LIVE = {"live": None}        # the live region, paused while agx asks you something
+TUI = None                   # the full-screen app (agxtui.TUI) while it runs
 TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Reading", "list_files": "Looking",
              "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill"}
 
 
-def show_run(result):
-    """The output of code the assistant ran, under its tool line."""
+def agxtui_note(renderable):
+    """A renderable as an item in the full-screen conversation."""
+    import agxtui
+    item = agxtui.Reply()
+    item.note(renderable)
+    return item
+
+
+def run_panel(result):
+    """The output of code that ran, as a full-width card under its tool line."""
     if not RICH or "exit" not in result:
-        return
+        return None
     out = (result.get("stdout") or "") + (("\n" + result["stderr"]) if result.get("stderr") else "")
     lines = out.rstrip().splitlines() or ["(no output)"]
     body = "\n".join(lines[:25]) + (f"\n… {len(lines) - 25} more lines" if len(lines) > 25 else "")
+    from rich.padding import Padding
     from rich.panel import Panel
     from rich import box as rbox
-    con.print(Panel(Text(body, style="fg2"), box=rbox.ROUNDED, border_style="ok" if result["exit"] == 0 else "bad",
-                    title=f"[dim]{result.get('stage', 'run')} · exit {result['exit']}[/dim]", title_align="left",
-                    padding=(0, 1), width=min(con.size.width - 4, 100)), style="", justify="left")
+    secs = f" · {result['seconds']} s" if result.get("seconds") is not None else ""
+    return Padding(Panel(Text(body, style="fg2"), box=rbox.ROUNDED, border_style="ok" if result["exit"] == 0 else "bad",
+                         title=f"[dim]{result.get('stage', 'run')} · exit {result['exit']}{secs}[/dim]",
+                         title_align="left", padding=(0, 1), width=agxui.cols() - 3), (0, 0, 0, 2))
+
+
+def show_run(result):
+    panel = run_panel(result)
+    if panel is not None:
+        con.print(panel)
 
 
 def stream_reply(gen, label="AGX", info=None):
     """Show a reply as it streams, then print it whole as Markdown.
     Returns (text, model, error); `info` collects the tools used. Ctrl+C stops it."""
+    if TUI:
+        return TUI.stream(gen, info)
     text, model, error, t0 = "", "", "", time.time()
     used = []
     if info is not None:
@@ -460,62 +487,53 @@ def stream_reply(gen, label="AGX", info=None):
             err.print(f"agx: {error}")
         return text, model, error
 
+    # Finished paragraphs, code lines and list items go into the scrollback as
+    # they complete; only the unfinished rest and the status line stay live.
     sh = agxui.Shimmer(detail=lambda: short_model(model))
-    busy = {"tool": None}
-
-    def view():
-        if busy["tool"]:
-            return sh
-        if not text:
-            return sh
-        sh.verb = "Writing"
-        h = max(6, con.size.height - 5)
-        body = Markdown(_fit_tail(text, h, con.size.width - 4), code_theme="monokai")
-        g = Table.grid(padding=0)
-        g.add_column(width=2)
-        g.add_column(ratio=1)
-        g.add_row(Text("● ", style="dim"), body)
-        return Group(g, Text(""), sh)
+    view = agxui.StreamView(con, sh)
     stopped = False
-    from rich.live import Live
-    with Live(console=con, transient=True, refresh_per_second=24, vertical_overflow="crop",
-              get_renderable=view) as live:
-        LIVE["live"] = live
+    LIVE["live"] = view
+    view.start()
+    try:
+        for kind, val in gen:
+            if kind == "model":
+                model = val
+            elif kind == "delta":
+                text += val
+                sh.verb = "Writing"
+                view.feed(val)
+            elif kind == "tool":
+                view.end_text()
+                sh.verb = TOOL_VERB.get(val["name"], "Working")
+                q = val["args"].get("query") or val["args"].get("url") or val["args"].get("path") or ""
+                sh.detail = (lambda q=q: q[:60])
+            elif kind == "tool_done":
+                sh.verb, sh.detail = None, (lambda: short_model(model))
+                used.append(val["summary"])
+                view.note(Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
+                if val["name"] == "run_code":
+                    panel = run_panel(val.get("result") or {})
+                    if panel is not None:
+                        view.note(panel)
+            elif kind == "error":
+                error = val
+    except KeyboardInterrupt:
+        stopped = True
         try:
-            for kind, val in gen:
-                if kind == "model":
-                    model = val
-                elif kind == "delta":
-                    text += val
-                elif kind == "tool":
-                    busy["tool"] = val["name"]
-                    sh.verb = TOOL_VERB.get(val["name"], "Working")
-                    q = val["args"].get("query") or val["args"].get("url") or val["args"].get("path") or ""
-                    sh.detail = (lambda q=q: q[:60])
-                elif kind == "tool_done":
-                    busy["tool"] = None
-                    sh.verb, sh.detail = None, (lambda: short_model(model))
-                    used.append(val["summary"])
-                    live.console.print(Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
-                    if val["name"] == "run_code":
-                        show_run(val.get("result") or {})
-                elif kind == "error":
-                    error = val
-        except KeyboardInterrupt:
-            stopped = True
-            try:
-                gen.close()
-            except Exception:
-                pass
-        finally:
-            LIVE["live"] = None
+            gen.close()
+        except Exception:
+            pass
+    finally:
+        LIVE["live"] = None
+        view.finish()
     secs = time.time() - t0
     toks = max(1, len(text) // 4)
     foot = " · ".join(b for b in (short_model(model, full=True), f"{secs:.1f} s",
                                   f"~{toks} tokens" if text else "",
                                   f"{len(used)} tool{'s' if len(used) != 1 else ''}" if used else "") if b)
     if text:
-        agxui.answer(con, text, foot)
+        con.print(Text("  ⎿  " + foot, style="dim"))
+        con.print()
     if stopped:
         con.print("  [warn]⎿  stopped[/warn]\n")
         error = error or "stopped"
@@ -539,13 +557,20 @@ import contextlib
 @contextlib.contextmanager
 def spin(label, verbs=None):
     """The shimmering status line for work with no streamed output."""
+    if TUI:
+        with TUI.spinning(label, verbs):
+            yield
+        return
     if not (RICH and con.is_terminal):
         yield
         return
-    from rich.live import Live
     sh = agxui.Shimmer(verbs=verbs or ["Working"], detail=label, hint="")
-    with Live(console=con, transient=True, refresh_per_second=24, get_renderable=lambda: sh):
+    view = agxui.StreamView(con, sh)
+    view.start()
+    try:
         yield
+    finally:
+        view.finish()
 
 
 # ================================================================== chats on disk
@@ -590,6 +615,14 @@ def approver(s):
     def approve(kind, args):
         if s.get("autorun"):
             return True
+        if TUI:
+            from rich.syntax import Syntax
+            TUI.add(agxtui_note(Syntax(args.get("code", ""), (args.get("language") or "text").lower(),
+                                       theme="monokai", line_numbers=True, word_wrap=True, background_color="default")))
+            ans = TUI.confirm(f"Run this {(args.get('language') or '').lower()} in the sandbox (no network, 20 s)?")
+            if ans == "a":
+                s["autorun"] = True
+            return ans in ("y", "a")
         if not sys.stdin.isatty():
             return False
         live = LIVE["live"]
@@ -1010,15 +1043,27 @@ def make_session(be, s):
 
 
 def banner(be, s):
-    if RICH and con.is_terminal:
-        con.print()
-        agxui.intro(con)
+    if TUI:
         try:
-            ready, engines = be.ready(), be.engines()
-        except Exception as e:
-            ready, engines = [], []
-            con.print(f"  [bad]{e}[/bad]")
-        agxui.welcome(con, be.where, ready, engines, s["model"])
+            recent = [c for c in list_chats(4) if c.get("id") != s.get("id")][:3]
+        except Exception:
+            recent = []
+        TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION,
+                      "recent": recent}, lambda: {"providers": be.ready(), "engines": be.engines()})
+        return
+    if RICH and con.is_terminal:
+        try:
+            recent = [c for c in list_chats(4) if c.get("id") != s.get("id")][:3]
+        except Exception:
+            recent = []
+        info = {"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION, "recent": recent}
+
+        def fetch():
+            return {"providers": be.ready(), "engines": be.engines()}
+        agxui.splash(con, info, fetch)
+        if info.get("error"):
+            con.print(f"  [bad]{info['error']}[/bad]")
+        con.print()
         return
     con.print()
     con.print(wordmark())
@@ -1059,7 +1104,24 @@ def ask(be, s, text, attach=None, skill=None):
         note_artifacts(s, reply)
 
 
-def repl(be, s):
+def fullscreen_ok():
+    return (RICH and sys.stdin.isatty() and sys.stdout.isatty() and not os.environ.get("AGX_INLINE")
+            and not os.environ.get("AGX_SIMPLE") and os.environ.get("TERM", "") != "dumb")
+
+
+def repl(be, s, inline=False):
+    if not inline and fullscreen_ok():
+        try:
+            import agxtui
+        except ImportError as e:              # an old prompt_toolkit: the inline prompt still works
+            err.print(f"[dim](inline mode: {e})[/dim]")
+        else:
+            agxtui.run(sys.modules[__name__], be, s)
+            n = sum(1 for m in s["log"] if m["role"] == "user")
+            if n:
+                con.print(f"[dim]  {s.get('title') or 'chat'} · {n} message{'s' if n != 1 else ''} · "
+                          f"agx -c picks it back up[/dim]")
+            return
     box = make_box(be, s)
     session = None if box else make_session(be, s)
     banner(be, s)
@@ -1078,26 +1140,36 @@ def repl(be, s):
         except EOFError:
             con.print("[dim]  see you · agx -c picks this chat back up[/dim]")
             return
-        line = line.strip()
+        if process(be, s, line, echo=bool(box)) == "exit":
+            return
+
+
+def process(be, s, line, echo=True):
+    """One message or command from the input box. Returns "exit" to leave."""
+    line = line.strip()
+    if not line:
+        return None
+    att = s.get("attach") if not line.startswith("/") else None
+    if TUI:
+        TUI.add_user(line, att)
+    elif echo:
+        agxui.you(con, line, att)
+    if line.startswith("/"):
+        return handle(be, s, line)
+    # A picture dragged into the terminal arrives as its path.
+    first, _, rest = line.partition(" ")
+    pic = as_image_path(first) or as_image_path(line)
+    if pic:
+        s["attach"] = pic
+        line = rest.strip() if pic == as_image_path(first) else ""
+        if TUI:
+            TUI.add_picture(pic, 28)
         if not line:
-            continue
-        if box:
-            agxui.you(con, line, s.get("attach") if not line.startswith("/") else None)
-        if line.startswith("/"):
-            if handle(be, s, line) == "exit":
-                return
-            continue
-        # A picture dragged into the terminal arrives as its path.
-        first, _, rest = line.partition(" ")
-        pic = as_image_path(first) or as_image_path(line)
-        if pic:
-            s["attach"] = pic
-            line = rest.strip() if pic == as_image_path(first) else ""
-            if not line:
-                con.print(f"[mute]📎 attached {os.path.basename(pic)} - ask about it[/mute]")
-                continue
-        attach, s["attach"] = s.get("attach"), None
-        ask(be, s, line, attach)
+            con.print(f"[mute]📎 attached {os.path.basename(pic)} - ask about it[/mute]")
+            return None
+    attach, s["attach"] = s.get("attach"), None
+    ask(be, s, line, attach)
+    return None
 
 
 def artifact_cmd(s, cmd, arg):
@@ -1236,7 +1308,9 @@ def handle(be, s, line):
     elif cmd == "/new":
         s.clear()
         s.update(new_chat(s.get("model") or "auto"))
-        if RICH and con.is_terminal:
+        if TUI:
+            TUI.clear()
+        elif RICH and con.is_terminal:
             con.clear()
         banner(be, s)
     elif cmd == "/retry":
@@ -1288,6 +1362,10 @@ def handle(be, s, line):
         s.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
         s["model"] = s.get("model") or "auto"
         s["attach"] = None
+        if TUI:
+            TUI.replay(s["log"])
+            con.print(f"[mute]reopened: {c.get('title', '')}[/mute]")
+            return
         for m in s["log"][-6:]:
             if m["role"] == "user":
                 con.print(f"[you]› {m.get('content', '')}[/you]")
@@ -1350,8 +1428,12 @@ def handle(be, s, line):
             con.print("[bad]opencode is not installed[/bad]")
             return
         model = providers.opencode_pick()
-        subprocess.call([exe] + (["-m", model] if model else []),
-                        env=dict(os.environ, OPENCODE_CONFIG=providers.opencode_config()))
+        run = lambda: subprocess.call([exe] + (["-m", model] if model else []),
+                                      env=dict(os.environ, OPENCODE_CONFIG=providers.opencode_config()))
+        if TUI:
+            TUI.external(run)
+            return
+        run()
         banner(be, s)
     else:
         sk = _store().skills()
@@ -1390,12 +1472,16 @@ def main(argv):
     g = argparse.ArgumentParser(add_help=False)
     g.add_argument("-m", "--model", default=os.environ.get("AGX_MODEL", "auto"))
     g.add_argument("-c", "--continue", dest="cont", action="store_true")
+    g.add_argument("--inline", action="store_true")
     g.add_argument("--remote")
     g.add_argument("--token")
     g.add_argument("-h", "--help", action="store_true")
     args, rest = g.parse_known_args(argv)
     if args.help or rest[:1] in (["help"], ["--help"]):
         print(__doc__.strip())
+        return
+    if rest[:1] in (["version"], ["--version"], ["-V"]):
+        print(f"agx {VERSION}")
         return
     cmd = rest[0] if rest else ""
     sub = rest[1:]
@@ -1519,7 +1605,7 @@ def main(argv):
                 s["attach"] = None
         if args.model != "auto":
             s["model"] = args.model
-        repl(be, s)
+        repl(be, s, inline=args.inline)
     else:
         one_shot(be, args.model, " ".join(rest))
 
