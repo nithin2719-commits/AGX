@@ -14,6 +14,7 @@ from rich.text import Text
 from rich.theme import Theme
 
 import agxui
+import agxtui
 from agxtui import pt_style, _STYLES, Ansi, User, Reply, Picture, Capture
 
 
@@ -387,3 +388,42 @@ class TestHome(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSelection(unittest.TestCase):
+    """Selecting text in the conversation with the mouse."""
+
+    def view(self, lines, sel):
+        v = agxtui.ChatView(None)
+        v.lines, v.sel = lines, sel
+        return v
+
+    def test_copy_strips_reply_gutter_and_code_rule_but_keeps_indentation(self):
+        lines = [[("", " "), ("fg:#4f8cff", "● "), ("", "Here is code:")],
+                 [("", " "), ("", "  "), ("fg:#334257", "│ "), ("", "def f():")],
+                 [("", " "), ("", "  "), ("fg:#334257", "│ "), ("", "    return 1")]]
+        v = self.view(lines, [(0, 0), (2, 200)])
+        self.assertEqual(v.selected_text(), "Here is code:\ndef f():\n    return 1")
+
+    def test_copy_part_of_one_line(self):
+        v = self.view([[("", " "), ("", "  hello wide world")]], [(0, 9), (0, 12)])
+        self.assertEqual(v.selected_text(), "wide")
+
+    def test_selection_backwards_is_the_same(self):
+        v = self.view([[("", " "), ("", "  hello wide world")]], [(0, 12), (0, 9)])
+        self.assertEqual(v.selected_text(), "wide")
+
+    def test_picture_cells_are_not_copied(self):
+        pic = agxtui.PLACEHOLDER + "̅̅"
+        v = self.view([[("", "  "), ("fg:#001092", pic * 3)], [("", " "), ("", "  caption")]], [(0, 0), (1, 100)])
+        self.assertEqual(v.selected_text(), "caption")
+
+    def test_mark_highlights_only_the_selected_cells(self):
+        v = self.view([[("", "abcdef")]], [(0, 2), (0, 3)])
+        marked = v._mark(0, v.lines[0])
+        self.assertEqual([ch for st, ch in marked if agxtui.SELECTED in st], ["c", "d"])
+
+    def test_double_click_selects_a_word(self):
+        v = self.view([[("", " "), ("", "  run agx --inline now")]], None)
+        self.assertEqual(tuple(v._word(0, 8)), ((0, 7), (0, 9)))      # agx
+        self.assertEqual(tuple(v._word(0, 13)), ((0, 11), (0, 18)))   # --inline, dashes included
