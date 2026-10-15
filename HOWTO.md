@@ -1,4 +1,18 @@
-# Agent Team — the short version
+# AGX — the short version
+
+## In the terminal
+
+    agx                         # chat (Enter sends, Alt+Enter new line, / commands)
+    agx -c                      # carry on the last chat
+    agx "question"              # one answer; cat file | agx "explain" adds the file
+    agx img "a fox in snow" --wide      # draws right in kitty
+    agx see shot.png "what is wrong?"   # ask about a picture
+    agx models · agx status · agx gallery · agx api · agx crew
+
+Inside the chat: `/img` draws, `/see` and `/attach` take a picture (or drop the
+file into the window), `/model code` switches (Tab completes names), `/retry`,
+`/copy`, `/save`, `/history` and `/load` do what they say, Ctrl+C clears
+the box and twice quits. Full guide: `docs/TERMINAL.md`.
 
 ## Every session, one command
 
@@ -13,7 +27,7 @@ already running) and prints the links. Run it any time; it is safe to repeat.
 
 | What | Where | Shows |
 |---|---|---|
-| **Control panel** | http://localhost:8765 | two tabs: Operations (plans, tasks, meetings, logs, buttons) and Workspace (free-model chat, API keys) |
+| **Dashboard** | http://localhost:8765 | chat, image mode, gallery, API page, and the crew (plans, tasks, meetings, logs, buttons) |
 | **Pixel office** | click "Pixel Office" on the panel | Claude and agy as characters at desks |
 | **Graph memory** | http://localhost:7474 | facts and commits (neo4j / agentteam123) |
 
@@ -111,7 +125,16 @@ agent is working there), your saved **chats**, and **Models & keys**.
 ## The chat
 
 A private chat for yourself, on the free models, without spending Claude or
-agy quota. Chats are saved in this browser only (images are not kept).
+agy quota. Chats are saved in this browser only; drawn images are kept on the
+server and stay in the chat.
+
+- **Chat / Image** switch in the box. In **Image** mode Enter draws; the menu
+  picks the engine (FLUX.2 klein fast, FLUX.1 dev detailed, Pollinations with
+  no key) and the shape, and can enhance the prompt first. Attach a picture in
+  Image mode to **remix** it. Each picture has Save, Vary, Remix, Ask about it
+  and Prompt; `/img …` works in Chat mode too. All pictures land in **Images**.
+- **Esc** (or the square send button) stops a reply; the last reply has
+  **Retry** and your last message has **Edit**.
 
 - **Pick what you're working on** with the chips under an empty chat, or the
   model button in the box: Code, Reasoning, Images, Cyber / CTF, Quick or
@@ -131,15 +154,18 @@ agy quota. Chats are saved in this browser only (images are not kept).
 - **Models and keys**: open a provider, paste its key and press **Save key**. It
   is written to `config.env` (mode 600) and never shown in the browser again.
   **Test** makes one tiny call and lists the model it would use for each size.
-  With no keys at all, everything runs on Ollama, plus OVHcloud — a free
-  endpoint that needs no key (Qwen 397B, Llama 70B, a vision model; slow). Keyed
-  providers: NVIDIA NIM (free — GLM-5.x, Kimi K3, Nemotron 550B), OpenRouter
+  With no keys at all, chat runs on OpenCode Zen's nine free models (through
+  the opencode CLI), OVHcloud and Ollama. AGX remembers how fast each model
+  starts and skips slow ones, so replies usually start within a second. Keyed
+  providers: NVIDIA NIM (free — Nemotron 3 Ultra/Super, Qwen3 Coder, FLUX), OpenRouter
   (free tier), GitHub Models (free GPT-4.1, DeepSeek, Llama with a GitHub
   token), Hugging Face (100+ models), ChatAnywhere (free GPT proxy), Google
   Gemini, Z.ai, Groq, Cerebras and Mistral.
-- **Make an image** works only after a provider passes **Test images**
-  with a real image. NVIDIA NIM and Gemini are the candidates. Ollama refuses
-  image models over its API, so it is never offered.
+- **Image engines** in Models & keys shows which engines are ready. Ollama
+  refuses image models over its API, so it is never one of them.
+- **API & terminal** in the sidebar shows the OpenAI-compatible endpoint
+  (`http://localhost:8765/v1`), the key to use (the dashboard token) and
+  copy-paste examples for curl, Python, JavaScript, `agx` and opencode.
 
 ---
 
