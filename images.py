@@ -188,7 +188,8 @@ def gallery(limit=60):
     out = []
     for n in names[:limit]:
         try:
-            m = json.load(open(os.path.join(DIR, n), encoding="utf-8"))
+            with open(os.path.join(DIR, n), encoding="utf-8") as f:
+                m = json.load(f)
         except (OSError, ValueError):
             continue
         if path_for(m.get("file", "")):
