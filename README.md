@@ -1,188 +1,257 @@
 <div align="center">
 
-<img src="assets/banner.png" alt="AGX — an operations console for a team of autonomous coding agents" width="100%">
+<img src="assets/banner.png" alt="AGX: every free AI model, image generation and a crew of coding agents, in your terminal, your browser and one OpenAI-compatible API" width="100%">
 
 <br>
 
-[![python](https://img.shields.io/badge/python-3.12-1b2233?style=flat-square&logo=python&logoColor=white)](#requirements)
-[![systemd](https://img.shields.io/badge/runs%20on-systemd%20timers-1b2233?style=flat-square)](#quick-start)
-[![agents](https://img.shields.io/badge/agents-Claude%20Code%20%C2%B7%20agy-1b2233?style=flat-square)](#what-it-does)
-[![memory](https://img.shields.io/badge/memory-Neo4j%20%2B%20Graphify-1b2233?style=flat-square)](#architecture)
+[![ci](https://img.shields.io/github/actions/workflow/status/nithin2719-commits/AGX/ci.yml?style=flat-square&label=ci&labelColor=1b2233&color=4f8cff)](.github/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-MIT-1b2233?style=flat-square&labelColor=1b2233&color=4f8cff)](LICENSE)
+[![python](https://img.shields.io/badge/python-3.10%2B-1b2233?style=flat-square&logo=python&logoColor=white)](#install)
+[![api](https://img.shields.io/badge/API-OpenAI--compatible-1b2233?style=flat-square)](docs/API.md)
+[![cost](https://img.shields.io/badge/cost-%240%20%C2%B7%20free%20tiers%20only-1b2233?style=flat-square)](#models)
 
-**An operations console for a team of autonomous coding agents.**
+**One router over every free model tier, with FLUX images, vision and a crew of coding agents.<br>No per-token bills: free tiers and your own machine only.**
 
-[Screenshots](#screenshots) · [What it does](#what-it-does) · [Architecture](#architecture) · [Quick start](#quick-start) · [Commands](#command-reference)
+[Install](#install) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [Images](#images) · [The crew](#the-crew) · [Docs](docs/)
+
+<br>
+
+<img src="assets/terminal.gif" alt="agx starting in a terminal: the AGX logo letters jump in and a light sweeps across them, then the welcome card lists the ready models and image engines" width="760">
 
 </div>
 
-AGX runs Claude Code and Antigravity (`agy`) — plus optional free-tier API
-models — as a coordinated team that plans, builds, reviews, and commits work
-across every one of your projects. You watch and steer it from one dashboard;
-it keeps working on a schedule, remembers each project between sessions, and
-resumes on its own after a usage limit resets.
+---
 
-It is built on the CLI subscriptions you already pay for. There are no per-token
-API keys to run the core team, and no cloud service in the loop — everything is
-local.
+AGX gathers the free tiers of NVIDIA NIM, OpenCode Zen, OpenRouter, OVHcloud,
+Hugging Face, GitHub Models and more — plus Ollama on your own machine — behind
+one router that picks the best model for the job and quietly falls back when one
+is busy, slow or out of quota. You reach it three ways:
+
+| | |
+|---|---|
+| **`agx`** in your terminal | Chat with Markdown and syntax highlighting, draw images inline (kitty, Ghostty, WezTerm), ask about screenshots, pipe files in. |
+| **The dashboard** at `localhost:8765` | A chat app with image mode, a gallery, model and key management — and the control room for your agent crew. |
+| **`/v1`** | An OpenAI-compatible API. Point any OpenAI SDK, opencode, or your own scripts at it and every free model is one `base_url` away. |
+
+Nothing here spends money: providers are used on their free tiers only, and
+AGX already works with no keys at all (OpenCode Zen for chat, Pollinations for
+images). A free NVIDIA key adds the fastest models and FLUX image generation.
+
+## Install
+
+```bash
+git clone https://github.com/nithin2719-commits/AGX.git ~/agent-team
+cd ~/agent-team && bash install.sh
+```
+
+`install.sh` puts `agx` on your `PATH`, runs the dashboard as a user service and
+tells you what is missing. Then:
+
+```bash
+agx                                  # chat in the terminal
+agx img "a neon ramen stall in the rain" -a 16:9
+open http://localhost:8765           # the dashboard
+```
+
+Optional, each adds more: [`opencode`](https://opencode.ai) (nine free models,
+no key), a free [NVIDIA key](https://build.nvidia.com) (Nemotron, Qwen Coder,
+FLUX), [Ollama](https://ollama.com) (private local models). Keys go in through
+the dashboard's **Models & keys** panel and are stored in `config.env` (mode 600).
 
 ---
 
-## Why it exists
-
-A single coding agent forgets everything between sessions, works one task at a
-time, and sits idle whenever you are not driving it. AGX turns that into a team:
-
-- **Two agents that disagree.** Claude and `agy` hold a real planning meeting —
-  one proposes, the other reads the same code and pushes back — then commit to an
-  agreed task list. Two specialists reach better decisions than one generalist.
-- **Memory that survives sessions.** Every project keeps its own plan, progress
-  log, and a queryable knowledge graph of its own code, so the next run starts
-  where the last one stopped instead of from zero.
-- **Work that does not stop.** Systemd timers wake the team on a schedule. When a
-  usage limit resets, the agents pick up the backlog again with no prompting.
-
----
-
-## Screenshots
-
-<img src="assets/dashboard.png" alt="AGX: a sidebar of agents, projects and chats, and one project open as a conversation with its agents beside its progress, tasks and plan" width="100%">
-
-<p align="center"><sub><b>The console.</b> A chat-first shell: every project, agent and saved chat on the left, one project open as a conversation with its agents in the middle, and its progress, tasks and plan on the right.</sub></p>
+## The terminal
 
 <table>
 <tr>
-<td width="40%" valign="top"><img src="assets/project-details.png" alt="One project on a phone: its run buttons, progress, tasks and plan"></td>
-<td width="60%" valign="top"><img src="assets/code-graph.png" alt="Graphify code graph for a project, coloured by community"></td>
+<td width="50%"><img src="assets/terminal-chat.png" alt="agx answering a coding question with a highlighted Python code block, and the model, time and token count underneath"></td>
+<td width="50%"><img src="assets/terminal-image.jpg" alt="agx drawing an isometric server room inline in the terminal with FLUX.2 klein in 3 seconds"></td>
 </tr>
 <tr>
-<td align="center"><sub><b>On your phone.</b> Over Tailscale a project opens on its own screen, with its plan, tasks, meetings and logs a tab away.</sub></td>
-<td align="center"><sub><b>Code graph.</b> The Graphify map agents navigate by: 282 nodes, 585 edges, 14 communities.</sub></td>
+<td align="center"><sub><b>Answers</b> stream in with a shimmering status line, then render as Markdown with the model, time and tokens underneath.</sub></td>
+<td align="center"><sub><b>Images</b> are drawn right in the terminal — full resolution in kitty, Ghostty and WezTerm, colour blocks anywhere else.</sub></td>
 </tr>
 </table>
 
+```bash
+agx                                   # interactive chat; agx -c carries on the last one
+agx "why does my build take so long?" # one answer, streamed
+git diff | agx -m code "review this"  # piped input is attached
+agx -m opencode/big-pickle "hi"       # any exact model
+agx img "isometric tiny server room" --wide --dev -n 2
+agx see screenshot.png "what is wrong with this layout?"
+agx remix photo.jpg "make it a snowy night"
+agx models · agx status · agx gallery · agx api
+agx crew · agx task SignFlow "fix the login bug" · agx run SignFlow both
+```
+
+Inside the chat: <kbd>Enter</kbd> sends, <kbd>Alt</kbd>+<kbd>Enter</kbd> adds a
+line, <kbd>/</kbd> opens the command menu (`/img`, `/see`, `/remix`, `/model`,
+`/retry`, `/copy`, `/save`, `/history` …), and dropping a picture into the
+window attaches it. From another machine on your tailnet:
+`AGX_URL=https://<host>.ts.net AGX_TOKEN=<token> agx`.
+The full guide is in [docs/TERMINAL.md](docs/TERMINAL.md).
+
+## The dashboard
+
+<img src="assets/web-chat.png" alt="The AGX dashboard: a chat with a comparison table, headings and copyable Go and bash code blocks" width="100%">
+
+<table>
+<tr>
+<td width="50%"><img src="assets/web-image.jpg" alt="Image mode: a prompt and the FLUX.2 klein picture of an astronaut on a glowing salt flat, with Save, Vary, Remix, Ask about it and Prompt actions"></td>
+<td width="50%"><img src="assets/web-gallery.jpg" alt="The gallery: a masonry grid of drawn images"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Image mode.</b> Pick the engine and shape, then Vary, Remix or ask a vision model about the result.</sub></td>
+<td align="center"><sub><b>Gallery.</b> Everything drawn from the web, the terminal and the API, in one place.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/web-api.png" alt="The API and terminal page: base URL, masked key with copy, code tabs for curl, Python, JavaScript, Terminal and opencode"></td>
+<td width="50%"><img src="assets/dashboard.png" alt="A project open as a conversation with its agents, beside its progress, tasks and plan"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>API &amp; terminal.</b> Your endpoint, key and copy-paste examples for every client.</sub></td>
+<td align="center"><sub><b>The crew.</b> Each project as a conversation with its agents, with tasks, plan and commits beside it.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/web-lightbox.jpg" alt="An image opened large with its prompt, engine, model, size, seed and time, and Download, Vary, Remix, Ask about it, Use prompt and Delete"></td>
+<td width="50%" align="center"><img src="assets/web-mobile.jpg" alt="The gallery on a phone, two columns of pictures with short captions" width="62%"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Every picture</b> keeps its prompt, engine, size and seed, so you can vary or remix it later.</sub></td>
+<td align="center"><sub><b>On your phone</b> over Tailscale, the same app fits a narrow screen.</sub></td>
+</tr>
+</table>
+
+Replies stream with a live "thinking" line and can be stopped with <kbd>Esc</kbd>;
+the last exchange can be retried or edited; Markdown renders tables, task lists,
+links and code with copy and live HTML preview. Chats are kept in the browser,
+grouped by day. It works on a phone too.
+
+## The API
+
+```python
+from openai import OpenAI
+
+agx = OpenAI(base_url="http://127.0.0.1:8765/v1",
+             api_key=open("/home/you/agent-team/state/token").read().strip())
+
+print(agx.chat.completions.create(model="agx/code",
+      messages=[{"role": "user", "content": "Write a Python port scanner"}]).choices[0].message.content)
+
+img = agx.images.generate(model="flux-fast", prompt="a red fox in snow", size="1344x768",
+                          response_format="url")
+```
+
+| Endpoint | |
+|---|---|
+| `GET /v1/models` | every model and image engine you can name |
+| `POST /v1/chat/completions` | streamed or not; `image_url` parts go to a vision model |
+| `POST /v1/images/generations` | `prompt`, `model`, `size` or `aspect`, `n`, `seed`, `response_format` |
+| `POST /v1/images/edits` | remix a picture (JSON: `image`, `prompt`) |
+| `GET /v1/images` · `GET /v1/health` | the gallery · what is ready right now |
+
+Model names: `agx/auto` (best free model, falls back on its own), a kind of work
+(`agx/code`, `agx/reason`, `agx/quick`, `agx/write`, `agx/cyber`), a size
+(`agx/small`, `agx/big`, `agx/vision`), or any exact `<provider>/<model>`. The
+same token protects the API and the dashboard. Full reference:
+[docs/API.md](docs/API.md); runnable clients in Python, Node and curl are in
+[examples/](examples/). How the pieces fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Models
+
+| Provider | Key | What it adds |
+|---|---|---|
+| NVIDIA NIM | free key | Nemotron 3 Ultra / Super (first word in ~1 s), Qwen3 Coder 480B, FLUX images |
+| OpenCode Zen | **none** | nine free models (Big Pickle, Nemotron 3 Ultra, MiMo, Step-5 …), four read images |
+| OVHcloud | **none** | Llama 3.3 70B, Mistral Small, Qwen, gpt-oss; EU-hosted |
+| OpenRouter | free key | dozens of `:free` models, 50 requests a day |
+| Hugging Face · GitHub Models · Gemini · Groq · Cerebras · Mistral · Z.ai · ChatAnywhere | free keys | each joins the router when its key is saved |
+| Ollama | none, local | private models on your machine; cyber/CTF work stays local first |
+
+**Routing learns.** AGX measures how long each model takes to say its first word
+and skips one that took over 20 s while a quicker one is free; the record fades
+after four hours, so it is retried. A model that 404s, times out or rate-limits
+rests on its own and the next one answers. In practice the default chat starts
+answering in about a second.
+
+## Images
+
+| Engine | Needs | Speed | Notes |
+|---|---|---|---|
+| `flux-fast` — FLUX.2 klein 4B | NVIDIA key | 2–5 s | the default; up to 1344×768 |
+| `flux-dev` — FLUX.1 dev | NVIDIA key | 5–45 s | most detail |
+| `pollinations` | nothing | ~5 s | the no-key fallback |
+| `hf-flux` — FLUX.1 schnell | Hugging Face token | ~8 s | |
+
+Seven shapes (square, wide, tall, 4:3, 3:4, 3:2, 2:3), optional prompt
+enhancement by a fast model, and **remix**: a vision model describes your
+picture with the change applied and FLUX redraws it. Every image lands in
+`state/images` with its prompt, seed and engine, shared by all three front ends.
+
 ---
 
-## What it does
+## The crew
+
+AGX began as an operations console for a team of autonomous coding agents, and
+that team is still here: Claude Code and Antigravity (`agy`) plan, build, review
+and commit work across your projects on a schedule, and resume on their own after
+a usage limit resets.
 
 | Capability | How it works |
 |---|---|
-| **Plan collaboratively** | A three-round meeting: one agent proposes, the other challenges from the real code, they agree a fine-grained task list. |
-| **Build autonomously** | Each agent claims one task, edits only inside the project, runs tests, and commits one change at a time. |
-| **Remember per project** | `PROJECT.md`, `PROGRESS.md`, and a Neo4j knowledge graph, all scoped to the project and carried in its repo. |
-| **Understand the codebase** | Graphify builds an AST-level graph — call relationships, hub functions, communities — so agents navigate instead of grepping blindly. |
-| **Choose the workers** | Per project, select which agents run and which model each uses, from the fastest cheap tier to the strongest reasoning model. |
-| **Fall back to free APIs** | With no Claude/agy quota, a free-tier worker handles the lighter tasks through `providers.py`: any configured free cloud tier, or Ollama on this machine. |
-| **Chat with free models** | The dashboard opens on a private chat for you. Pick what you're working on — Code, Reasoning, Images, Cyber/CTF, Quick, Writing — and it uses the model made for it, or pin any model by name. Attach an image to ask about it. |
-| **Bring your own free models** | Paste and test a key per provider under Models & keys — NVIDIA NIM, OpenRouter, GitHub Models, Hugging Face, ChatAnywhere, Gemini, Z.ai, Groq, Cerebras, Mistral — or run OVHcloud with no key and Ollama on this machine. Keys stay in `config.env` (mode 600), never sent back to the browser. A model that stops answering is skipped and retried later. |
-| **Steer from your phone** | `tailnet.sh` publishes the dashboard over HTTPS on your Tailscale network; each device signs in once with the dashboard token. |
-| **Add project tools** | Enable MCP servers per project (for example, offensive-security tooling for a CTF repo) without affecting any other project. |
-| **Assign roles** | Give each agent an engineering role — AI engineer, backend architect, code reviewer — that shapes how it argues in meetings. |
-| **Stay in control** | Start, stop, commit, push, and question the agents from the dashboard. One button stops everything. |
+| **Plan collaboratively** | A three-round meeting: one agent proposes, the other challenges from the real code, they agree a task list. |
+| **Build autonomously** | Each agent claims one task, edits only inside the project, runs tests and commits one change at a time. |
+| **Remember per project** | `PROJECT.md`, `PROGRESS.md` and a Neo4j knowledge graph, scoped to the project and carried in its repo. |
+| **Understand the codebase** | Graphify builds an AST-level graph so agents navigate instead of grepping blindly. |
+| **Fall back to free APIs** | With no Claude/agy quota, a free-tier worker (via opencode and `providers.py`) handles lighter tasks. |
+| **Steer from your phone** | `tailnet.sh` publishes the dashboard over HTTPS on your Tailscale network. |
+| **Stay in control** | Start, stop, commit, push and question the agents from the dashboard or `agx crew`. One button stops everything. |
 
----
-
-## Architecture
+<p align="center"><img src="assets/code-graph.png" alt="A Graphify code graph of a project, nodes coloured by community" width="70%"><br>
+<sub>The code graph agents navigate by, built per project with Graphify.</sub></p>
 
 ```
-        ┌──────────────────────────────────────────────┐
-        │                Dashboard (:8765)              │
-        │   status · plans · live feed · model picker   │
-        │   start / stop · commit / push · ask an agent │
-        │   workspace: free-model chat · vision · keys  │
-        └───────────────┬──────────────────────────────┘
-                        │
-     ┌──────────────────┼──────────────────┐
-     ▼                  ▼                  ▼
-  meeting            workers            memory
-  (meet.sh)          (run.sh)           ┌─────────────────────┐
-  Claude ⇄ agy       Claude / agy /     │ PLAN · PROGRESS      │
-  agree tasks        free-API           │ Neo4j graph memory   │
-                     one commit each    │ Graphify code graph  │
-                                        └─────────────────────┘
-        scheduled by systemd timers · resumes after limit resets
+            agx (terminal)        dashboard (web)        any OpenAI client
+                   │                     │                       │
+                   └──────────┬──────────┴───────────┬───────────┘
+                              ▼                      ▼
+                   providers.py · router      images.py · engines
+           NVIDIA · OpenCode · OVH · OpenRouter   FLUX · Pollinations · HF
+             HF · GitHub · … · Ollama (local)          state/images
+                              │
+                              ▼
+          the crew: meet.sh · run.sh · systemd timers · Neo4j · Graphify
 ```
-
-Every project carries its own state in a `.agent-team/` directory, so the memory
-travels with the repository and nothing is global.
-
----
-
-## Quick start
 
 ```bash
-bash up.sh                      # start the dashboard, graph memory, and office
-bash add-project.sh /path/repo  # register a git repo (memory + graph auto-built)
+bash add-project.sh /path/to/repo   # register a project (memory + graph auto-built)
+bash meet.sh /path/to/repo          # two-agent planning meeting
+bash cycle.sh                       # meet where work ran out, then both agents work
+bash stop.sh                        # stop every agent
 ```
-
-Then open **http://localhost:8765** (or, from another device,
-`bash tailnet.sh on` and the address it prints) and:
-
-1. Write what you want in the project's plan.
-2. Run a planning meeting — the agents agree the tasks.
-3. Start the agents, or let the timers run them.
-
-For continuous, hands-off operation:
-
-```bash
-cp systemd/*.service systemd/*.timer ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now agent-dashboard.service agent-cycle.timer
-```
-
----
-
-## Command reference
-
-| Command | Purpose |
-|---|---|
-| `bash up.sh` | Start every service; print the links. |
-| `bash add-project.sh <repo>` | Register a project and build its memory + graph. |
-| `bash meet.sh <repo>` | Run a two-agent planning meeting. |
-| `bash cycle.sh` | Meet where work ran out, then let both agents work. |
-| `bash team.sh` | One work round by both agents across all projects. |
-| `bash stop.sh` | Stop all agents (escalates to force-kill). |
-| `bash health.sh` | Report what is up and what is down. |
-| `bash focus.sh <name>` | Point the team at one project, or `all`. |
-| `python3 mcp.py catalog` | List MCP servers you can enable per project. |
-| `python3 roles.py list` | List engineering roles you can assign. |
-| `bash tailnet.sh on` / `off` / `link` | Serve the dashboard on your tailnet, stop it, or print the sign-in link. |
-| `python3 providers.py status` | Show free providers, keys and the model each tier uses. |
-
----
 
 ## Requirements
 
-- Linux with systemd (developed on Arch)
-- Claude Code and/or Antigravity (`agy`) CLIs, authenticated
-- Docker (for the Neo4j graph memory)
-- Python 3.12 and `uv`
-- Optional: Ollama, or a free key for any provider in `providers.py`, for the
-  free-tier worker and the chat
-- Optional: Tailscale, to reach the dashboard from your phone
+- Linux (developed on Arch) with Python 3.10+; `rich`, `prompt_toolkit` and
+  `pillow` make the terminal client look its best
+- Optional: opencode, Ollama, Tailscale, and free keys for any provider above
+- For the crew: Claude Code and/or Antigravity (`agy`), Docker for Neo4j, systemd
 
----
+## Security
 
-## Safety
+The dashboard listens on 127.0.0.1 only. Every write and every `/v1` call needs
+the token in `state/token` (mode 600); requests addressed to any other host name
+are refused, which stops DNS rebinding; remote access is opt-in over Tailscale
+with a sign-in cookie. Keys never go back to the browser. Images fetched for the
+API must be on public addresses. OpenCode chat replies run its read-only plan
+agent in a fresh empty folder with shell and file access denied. Claude workers
+run with a scoped allowlist; `agy` has no allowlist option, so give it projects
+on a branch you can discard. Details and how to report a problem:
+[SECURITY.md](SECURITY.md).
 
-- **Claude runs with a scoped tool allowlist** (`permissions.sh`), never with
-  permission checks skipped. Workers may read and edit files inside the
-  project, run `git status/diff/add/commit/log` and the project's test command;
-  meetings may only read and run `git log/diff/show`. Anything else, including
-  `rm`, `git push`, `git reset`, network tools and files outside the project,
-  is refused.
-- **agy has no allowlist option** and still runs with
-  `--dangerously-skip-permissions`; only its system prompt keeps it inside the
-  project. Give it projects on a branch you can discard.
-- **The dashboard requires a token.** Every button press carries the token
-  from `state/token` (mode 600), so another website open in your browser cannot
-  start agents or push. Requests addressed to any name other than
-  `localhost`, `127.0.0.1` or your tailnet name are refused, which stops DNS
-  rebinding.
-- **Remote access is opt-in.** The dashboard only listens on 127.0.0.1;
-  `tailnet.sh on` publishes it over HTTPS to your tailnet only. Every device
-  that is not this machine signs in once with the token and gets an HttpOnly,
-  Secure, SameSite=Strict cookie. Deleting `state/token` signs everyone out.
-- Everything is committed to git, so any change is reviewable and reversible.
-- Point the team at a dedicated branch until you trust it.
-- Commit messages are written as the repository owner would write them, with no
-  automated attribution added.
+## Contributing
+
+`python3 -m unittest discover -s tests -v` runs the offline tests; CI also checks
+every module, the web app and the shell scripts. See
+[CONTRIBUTING.md](CONTRIBUTING.md). AGX is [MIT licensed](LICENSE).
