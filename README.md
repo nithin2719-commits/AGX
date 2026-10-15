@@ -180,9 +180,9 @@ answering in about a second.
 | Engine | Needs | Speed | Notes |
 |---|---|---|---|
 | `flux-fast` — FLUX.2 klein 4B | NVIDIA key | 2–5 s | the default; up to 1344×768 |
+| `hf-flux` — FLUX.1 schnell | nothing (a Hugging Face token raises the quota) | ~6 s | the official Space, on the free daily ZeroGPU quota |
+| `pollinations` | nothing | ~5 s | the last no-key fallback |
 | `flux-dev` — FLUX.1 dev | NVIDIA key | 5–45 s | most detail |
-| `pollinations` | nothing | ~5 s | the no-key fallback |
-| `hf-flux` — FLUX.1 schnell | Hugging Face token | ~8 s | |
 
 Seven shapes (square, wide, tall, 4:3, 3:4, 3:2, 2:3), optional prompt
 enhancement by a fast model, and **remix**: a vision model describes your
