@@ -152,10 +152,10 @@ Generates one or more images from a text prompt. Aliases for `img` are `image`, 
 | `--fast` | `flux-fast` | FLUX.2 klein on NVIDIA NIM (2 to 5 seconds, requires `NVIDIA_API_KEY`). |
 | `--dev`, `--hq` | `flux-dev` | FLUX.1 dev on NVIDIA NIM (high detail, approximately 45 seconds). |
 | `--free`, `--poll` | `pollinations` | Pollinations engine (no API key required). |
-| `--hf` | `hf-flux` | FLUX.1 schnell on Hugging Face (requires `HF_TOKEN`). |
+| `--hf` | `hf-flux` | FLUX.1 schnell on the official Hugging Face Space (no key; `HF_TOKEN` raises the daily quota). |
 | `-e <engine>`, `--engine <engine>` | Specific engine name or alias |
 
-If no engine flag is passed, the engine defaults to `auto`, which tries engines in priority order: `flux-fast`, `pollinations`, `hf-flux`, and `flux-dev`.
+If no engine flag is passed, the engine defaults to `auto`, which tries engines in priority order: `flux-fast`, `hf-flux`, `pollinations`, and `flux-dev`.
 
 #### Image count, seeds, enhancement, and output flags
 
