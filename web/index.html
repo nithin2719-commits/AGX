@@ -45,6 +45,7 @@
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.9 12.5h9.2L17.5 7"/></symbol>
   <symbol id="i-chat2" viewBox="0 0 24 24"><path d="M5 18.5l-1.5 2V6.5a2 2 0 012-2h13a2 2 0 012 2v9a2 2 0 01-2 2H6z"/><path d="M8 9.5h8M8 13h5"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5S14.4 18.1 12 20.5M12 3.5C9.6 5.9 8.4 8.7 8.4 12s1.2 6.1 3.6 8.5"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-9 8.5"/></symbol>
 </svg>
 
@@ -142,8 +143,11 @@
               </div>
             </div>
             <p class="mm-why" id="taskwhy" aria-live="polite"></p>
+            <button class="mm-item mm-switch" role="switch" aria-checked="true" data-do="toolsToggle" id="toolsw">
+              <span>Tools on Auto</span><small>web search, reading pages, memory and skills</small></button>
             <button class="mm-more" data-do="toggleKeys"><svg class="i"><use href="#i-sliders"/></svg>Pick an exact model…</button>
           </div>
+          <div class="menu-pop slashpop" id="slashmenu" role="listbox" aria-label="Commands and skills" hidden></div>
           <div class="menu-pop imgpop" id="imgmenu" role="dialog" aria-label="Image options" hidden>
             <p class="mm-h">Engine</p>
             <div id="imengines" role="radiogroup" aria-label="Image engine"></div>
@@ -231,6 +235,8 @@
     <select id="wsmodel"><option value="">Follow the task</option></select>
     <p class="hint" id="cloudhint" hidden></p>
   </div>
+  <h3 class="keys-h">Assistant</h3>
+  <div id="assist"><p class="hint">Loading…</p></div>
   <h3 class="keys-h">Each size now</h3>
   <div class="tiers" id="tiers"></div>
   <h3 class="keys-h">Providers</h3>
