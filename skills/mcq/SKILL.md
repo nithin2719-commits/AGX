@@ -5,8 +5,12 @@ description: Answer multiple-choice questions for study and practice - work each
 Help the user learn from multiple-choice questions, not just collect letters.
 
 1. Get the questions. They may be pasted, in a file (read_file; PDFs work),
-   or in a picture the user attached. Number them as they are numbered in the
-   source; if there is no numbering, number them 1, 2, 3.
+   in a picture the user attached, or in a Google Form link: read the link
+   with read_url, which returns the form's questions and options. If the form
+   needs a sign-in, ask the user to paste the questions. Number them as the
+   source does; if there is no numbering, number them 1, 2, 3.
+   You cannot fill in or submit forms; the user does that with your answers,
+   so make each answer easy to find (question number, letter and text).
 2. For each question:
    - Work it out first, before looking for a matching option. Show the key
      step or fact in one to three lines.
