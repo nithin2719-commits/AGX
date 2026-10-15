@@ -1,13 +1,26 @@
 """Terminal visuals for agx: the dancing logo, the shimmering spinner, the
-welcome card and the bordered input box.
+welcome screen, the streaming reply renderer and the bordered input box.
+
+The renderer works the way terminal assistants do: a finished paragraph,
+code line or list item is written once into the terminal's own scrollback,
+at the full width of the window, and only the part still being written and
+the status line are redrawn, in synchronized frames. Nothing taller than the
+window is ever redrawn, so nothing is cut off, nothing jumps and nothing is
+reprinted when the answer ends.
 
 Everything degrades: no colour without a terminal, no animation with
 AGX_NO_ANIM=1 or a narrow window, and a plain prompt without prompt_toolkit.
 """
-import math, os, random, shutil, sys, time
+import math, os, random, shutil, sys, threading, time
 
+from rich.cells import cell_len
+from rich.color import ColorType
 from rich.console import Group
+from rich.markdown import CodeBlock, Heading, HorizontalRule, Markdown
 from rich.panel import Panel
+from rich.segment import Segment
+from rich.style import Style
+from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 from rich import box as rbox
@@ -129,22 +142,23 @@ def small_mark():
 
 def intro(con):
     """Play the dancing logo once, then leave it on screen."""
-    if con.size.width < 34:
+    if cols() < 34:
         con.print(small_mark())
         return
     if not animate():
         con.print(Logo().render(None))
         return
-    from rich.live import Live
-    logo = Logo(time.time())
+    area, t0 = LiveArea(con.file), time.time()
     try:
-        with Live(logo, console=con, refresh_per_second=40, transient=False) as live:
-            while (time.time() - logo.t0) * SPEED < Logo.DURATION:
-                time.sleep(0.02)
-            logo.t0 = None                # settle on the still frame
-            live.refresh()
+        area.cursor(False)
+        while (time.time() - t0) * SPEED < Logo.DURATION:
+            area.write([], render(con, Logo().render((time.time() - t0) * SPEED), cols() - 1))
+            time.sleep(1 / 40)
     except KeyboardInterrupt:
         pass
+    finally:
+        area.write(render(con, Logo().render(None), cols() - 1), [])
+        area.cursor(True)
 
 
 # ------------------------------------------------------------------ spinner
@@ -186,56 +200,428 @@ class Shimmer:
 
 
 # ------------------------------------------------------------------ welcome
-def welcome(con, where, providers, engines, model, cwd=None):
-    names = {"nvidia": "NVIDIA", "opencode": "OpenCode", "openrouter": "OpenRouter", "ollama": "Ollama",
-             "ovh": "OVH", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
-             "groq": "Groq", "cerebras": "Cerebras", "mistral": "Mistral", "zai": "Z.ai",
-             "chatanywhere": "ChatAnywhere"}
-    g = Table.grid(padding=(0, 2))
-    g.add_column(style=MUTE, no_wrap=True)
-    g.add_column(style=FG2)
-    g.add_row("models", " · ".join(names.get(p, p) for p in providers) or Text("none ready - agx status", style="#f87171"))
-    if engines:
-        g.add_row("images", " · ".join(engines))
-    g.add_row("using", Text(model, style=f"bold {BLUE}"))
-    g.add_row("where", (cwd or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
-              + ("" if where == "this machine" else f"  ·  {where}"))
-    head = Text()
-    head.append("✕ ", style=f"bold {BLUE}")
-    head.append("Welcome to AGX", style=f"bold {FG}")
-    head.append("  every free model, images and your crew in one terminal", style=MUTE)
-    con.print(Panel(Group(head, Text(""), g), box=rbox.ROUNDED, border_style=LINE,
-                    padding=(0, 2), width=min(con.size.width, 92)))
-    tips = Text("  ")
-    for k, v in (("/img", " draw"), ("  /see", " a picture"), ("  /model", " switch"),
-                 ("  /help", " everything"), ("  drop a file", " to attach")):
-        tips.append(k, style=FG2)
-        tips.append(v, style=DIM)
-    con.print(tips)
-    con.print()
+NAMES = {"nvidia": "NVIDIA", "opencode": "OpenCode", "openrouter": "OpenRouter", "ollama": "Ollama",
+         "ovh": "OVH", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
+         "groq": "Groq", "cerebras": "Cerebras", "mistral": "Mistral", "zai": "Z.ai",
+         "chatanywhere": "ChatAnywhere"}
+TIPS = [("/img", "draw a picture"), ("/see", "ask about an image"), ("/plan · /research", "skills as commands"),
+        ("/model", "pick a model"), ("/help", "everything else")]
+
+
+def _ago(at):
+    s = max(0, time.time() - (at or 0) / 1000)
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= n:
+            return f"{int(s // n)}{unit} ago"
+    return "just now"
+
+
+DIVIDER = rbox.Box("    \n  │ \n    \n  │ \n    \n    \n  │ \n    \n")
+
+
+def welcome_card(con, info, t=None, width=None):
+    """The welcome screen as one full-width card, like the opening screen of
+    a terminal assistant: the logo and where you are on the left, how to
+    start, what is ready and recent chats on the right. `t` animates the logo."""
+    width = width or cols() - 1
+    where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
+    remote = info.get("where") not in (None, "this machine")
+    left = Group(
+        Logo().render(t),
+        Text(""),
+        Text.assemble(("  Welcome to ", FG), ("AGX", f"bold {FG}")),
+        Text.assemble(("  " + info.get("model", "auto"), f"bold {BLUE}"),
+                      (f" · {'remote ' + info['where'] if remote else 'local'}", MUTE)),
+        Text("  " + where, style=DIM, overflow="ellipsis", no_wrap=True),
+    )
+    right = Table.grid(padding=0)
+    right.add_column()
+    head = lambda s: Text(s, style=f"bold {BLUE}")
+    right.add_row(head("Start here"))
+    for k, v in TIPS:
+        right.add_row(Text.assemble((k, FG2), ("  " + v, DIM)))
+    right.add_row(Text(""))
+    right.add_row(head("Ready"))
+    if info.get("pending"):
+        right.add_row(Text("checking models and keys…", style=DIM))
+    else:
+        prov = " · ".join(NAMES.get(p, p) for p in info.get("providers") or [])
+        right.add_row(Text.assemble(("models  ", MUTE), (prov, FG2)) if prov
+                      else Text("no model keys yet · agx key or agx status", style="#f87171"))
+        if info.get("engines"):
+            right.add_row(Text.assemble(("images  ", MUTE), (" · ".join(info["engines"]), FG2)))
+    recent = info.get("recent") or []
+    if recent:
+        right.add_row(Text(""))
+        right.add_row(head("Recent"))
+        for c in recent[:3]:
+            title = (c.get("title") or "untitled").strip()
+            title = title if len(title) <= 60 else title[:59] + "…"
+            right.add_row(Text.assemble((title, FG2), ("  " + _ago(c.get("at")), DIM),
+                                        overflow="ellipsis", no_wrap=True))
+    title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
+                          (f" {info['version']} " if info.get("version") else " ", MUTE))
+    if width >= 84:
+        # one vertical rule between the columns, as tall as the taller one
+        g = Table(box=DIVIDER, show_header=False, show_edge=False, padding=(0, 1), expand=True,
+                  border_style=LINE)
+        g.add_column(width=34)
+        g.add_column(ratio=1)
+        g.add_row(left, right)
+        body = g
+    else:
+        body = Group(left, Text(""), right)
+    return Panel(body, box=rbox.ROUNDED, border_style=LINE, padding=(0, 1), width=width,
+                 title=title, title_align="left")
+
+
+def splash(con, info, fetch=None):
+    """Play the logo inside the welcome card while `fetch` (which returns a
+    dict merged into info) runs, then leave the card on screen."""
+    if cols() < 40:
+        con.print(small_mark())
+        if fetch:
+            info.update(fetch())
+        return
+    if not animate():
+        if fetch:
+            info.update(fetch())
+        con.print(welcome_card(con, info))
+        return
+    box = {}
+    if fetch:
+        info["pending"] = True
+
+        def run():
+            try:
+                box.update(fetch())
+            except Exception as e:                 # a bad remote: show the card anyway
+                box["error"] = str(e)
+            box["done"] = True
+        threading.Thread(target=run, daemon=True).start()
+    area, t0 = LiveArea(con.file), time.time()
+    area.cursor(False)
+    try:
+        while True:
+            t = (time.time() - t0) * SPEED
+            if box.get("done") and info.get("pending"):
+                info.pop("pending")
+                info.update({k: v for k, v in box.items() if k != "done"})
+            if t >= Logo.DURATION and (not fetch or box.get("done")) or time.time() - t0 > 12:
+                break
+            area.write([], render(con, welcome_card(con, info, t if t < Logo.DURATION else None), cols()))
+            time.sleep(1 / 40)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        info.pop("pending", None)
+        area.write(render(con, welcome_card(con, info), cols()), [])
+        area.cursor(True)
 
 
 def you(con, text, attach=None):
-    """Echo what was sent, the way it will read back later."""
-    width = min(con.size.width, 100)
-    t = Text()
-    t.append("› ", style=f"bold {BLUE}")
-    t.append(text, style=FG2)
+    """Echo what was sent, the way it will read back later: a blue › and the
+    message, wrapped to the full width with a hanging indent."""
+    t = Text(text, style=FG)
     if attach:
         t.append(f"  📎 {os.path.basename(attach)}", style=MUTE)
-    con.print(Panel(t, box=rbox.SIMPLE, style="on #121823", padding=(0, 1), width=width))
+    lines = render(con, t, cols() - 3)
+    mark = Style(color=BLUE, bold=True).render("› ", color_system=con._color_system)
+    out = [(mark + a, w + 2) if i == 0 else ("  " + a, w + 2) for i, (a, w) in enumerate(lines)]
+    LiveArea(con.file).write(out + [("", 0)], [])
 
 
 def answer(con, text, footer):
-    from rich.markdown import Markdown
-    g = Table.grid(padding=0)
-    g.add_column(width=2, no_wrap=True)
-    g.add_column(ratio=1)
-    g.add_row(Text("● ", style=f"bold {BLUE}"), Markdown(text, code_theme="monokai"))
-    con.print(g, width=min(con.size.width, 112))
+    """A whole reply at once (no streaming), drawn like a streamed one."""
+    view = StreamView(con, None)
+    view.feed(text)
+    view.finish()
     if footer:
         con.print(Text("  ⎿  " + footer, style=DIM))
     con.print()
+
+
+# ------------------------------------------------------------------ rendering
+SYNC_ON, SYNC_OFF = "\x1b[?2026h", "\x1b[?2026l"   # synchronized output: a frame shows whole or not at all
+
+
+def _size():
+    for fd in (1, 2, 0):
+        try:
+            return os.get_terminal_size(fd)
+        except OSError:
+            continue
+    return os.terminal_size((100, 30))
+
+
+def cols():
+    return max(20, _size().columns)
+
+
+def rows():
+    return max(8, _size().lines)
+
+
+def _plain(style):
+    return style is None or style.bgcolor is None or style.bgcolor.type == ColorType.DEFAULT
+
+
+def _line(con, segs):
+    """One rendered line as (escape codes, width in cells). Trailing blank space
+    is dropped so the terminal can rewrap the line cleanly if the window
+    narrows later, instead of leaving half-empty rows behind."""
+    segs = [x for x in segs if not x.control]
+    while segs and _plain(segs[-1].style) and not segs[-1].text.strip():
+        segs.pop()
+    if segs and _plain(segs[-1].style):
+        segs[-1] = Segment(segs[-1].text.rstrip(), segs[-1].style)
+    cs = getattr(con, "_color_system", None)
+    text = "".join(x.style.render(x.text, color_system=cs) if (x.style and cs) else x.text for x in segs)
+    return text, sum(cell_len(x.text) for x in segs)
+
+
+def render(con, renderable, width):
+    """Render anything Rich can draw to a list of (escape codes, width) lines."""
+    opts = con.options.update(width=max(10, width), height=None)
+    return [_line(con, ln) for ln in con.render_lines(renderable, opts, pad=False)]
+
+
+class _Code(CodeBlock):
+    """Code without a background box (it would turn into stripes when the
+    window narrows), behind a thin rule so it still stands apart from prose."""
+
+    def __rich_console__(self, console, options):
+        code = str(self.text).rstrip("\n")
+        syn = Syntax(code, self.lexer_name, theme=self.theme, word_wrap=True, padding=0,
+                     background_color="default")
+        bar = Segment("│ ", Style(color=LINE))
+        for ln in console.render_lines(syn, options.update(width=max(10, options.max_width - 2)), pad=False):
+            yield bar
+            yield from ln
+            yield Segment.line()
+
+
+class _Heading(Heading):
+    LEVEL_ALIGN = {f"h{i}": "left" for i in range(1, 7)}
+
+
+class _Rule(HorizontalRule):
+    def __rich_console__(self, console, options):
+        yield Text("─" * max(1, options.max_width), style=LINE)
+
+
+class MD(Markdown):
+    """Rich's Markdown with code, headings and rules drawn the agx way."""
+    elements = {**Markdown.elements, "fence": _Code, "code_block": _Code, "heading_open": _Heading, "hr": _Rule}
+
+
+_PARSER = None
+
+
+def blocks(text):
+    """Top-level Markdown blocks as (first line, end line, kind, item starts)."""
+    global _PARSER
+    if _PARSER is None:
+        from markdown_it import MarkdownIt
+        _PARSER = MarkdownIt().enable("strikethrough").enable("table")
+    toks = _PARSER.parse(text)
+    out = []
+    for i, t in enumerate(toks):
+        if t.level == 0 and t.nesting >= 0 and t.map:
+            items = []
+            if t.type in ("bullet_list_open", "ordered_list_open"):
+                for u in toks[i + 1:]:
+                    if u.level == 0:
+                        break
+                    if u.type == "list_item_open" and u.level == 1 and u.map:
+                        items.append(u.map[0])
+            out.append((t.map[0], t.map[1], t.type, items))
+    return out
+
+
+class LiveArea:
+    """The few lines at the bottom that are redrawn: it remembers how wide
+    each line it drew was, so it can climb back over them even after the
+    terminal has rewrapped them for a narrower window, and erase from there."""
+
+    def __init__(self, out):
+        self.out, self.widths = out, []
+
+    def _home(self):
+        if not self.widths:
+            return ""
+        c = cols()
+        up = sum(max(1, -(-w // c)) for w in self.widths) - 1
+        return "\r" + (f"\x1b[{up}A" if up > 0 else "") + "\x1b[J"
+
+    def write(self, perm, frame):
+        """Print `perm` lines for good, then draw `frame` as the live part."""
+        s = SYNC_ON + self._home()
+        if perm:
+            s += "\n".join(a for a, _ in perm) + "\n"
+        s += "\n".join(a for a, _ in frame) + SYNC_OFF
+        self.out.write(s)
+        self.out.flush()
+        self.widths = [w for _, w in frame]
+
+    def cursor(self, show):
+        self.out.write("\x1b[?25h" if show else "\x1b[?25l")
+        self.out.flush()
+
+
+class StreamView:
+    """Shows a reply while it streams. Every finished top-level block goes
+    into the scrollback once, rendered at the final width; inside an open code
+    block every finished line does, and inside a list every finished item.
+    Only the unfinished rest and the status line are live. Prints from
+    elsewhere (con.print) while it runs are put above the live part."""
+
+    def __init__(self, con, shimmer, fps=20):
+        self.con, self.sh, self.fps = con, shimmer, fps
+        self.area = LiveArea(con.file)
+        self.lock = threading.RLock()
+        self.stop_ev = threading.Event()
+        self.thread = None
+        self.text, self.done, self.part, self.started = "", 0, (None, 0), False
+
+    # -- the text
+    def feed(self, delta):
+        with self.lock:
+            self.text += delta
+
+    def _width(self):
+        return cols() - 3                       # the "● " gutter and one spare column
+
+    def _lines(self, rendered, gap, live=False):
+        out = []
+        if gap and self.started and rendered:
+            out.append(("", 0))
+        for i, (a, w) in enumerate(rendered):
+            if i == 0 and not self.started:
+                dot = Style(color=BLUE if not live else MUTE, bold=True).render("● ", color_system=self.con._color_system)
+                out.append((dot + a, w + 2))
+            else:
+                out.append(("  " + a, w + 2))
+        if rendered and not live:
+            self.started = True
+        return out
+
+    def _update(self, final):
+        """Returns (lines to print for good, lines still live)."""
+        lines = self.text.split("\n")
+        base = self.done
+        rest = "\n".join(lines[base:])
+        found = [(a + base, b + base, k, [x + base for x in it]) for a, b, k, it in blocks(rest)] if rest.strip() else []
+        W = self._width()
+        complete, last = (found, None) if final else (found[:-1], found[-1] if found else None)
+        perm = []
+        for a, b, kind, _ in complete:
+            r = render(self.con, MD("\n".join(lines[a:b]), code_theme="monokai"), W)
+            start, k = self.part
+            skip = k if start == a else 0
+            perm += self._lines(r[skip:], gap=skip == 0)
+            self.done, self.part = b, (None, 0)
+        live = []
+        if last:
+            a, b, kind, items = last
+            start, k = self.part
+            k = k if start == a else 0
+            upto = None
+            if kind in ("fence", "code_block") and len(lines) - 1 > a + 1:
+                upto = len(lines) - 1               # every finished line of code
+            elif len(items) > 1:
+                upto = items[-1]                    # every finished list item
+            if upto:
+                r = render(self.con, MD("\n".join(lines[a:upto]), code_theme="monokai"), W)
+                if len(r) > k:
+                    perm += self._lines(r[k:], gap=k == 0)
+                    k = len(r)
+            self.part = (a, k)
+            full = render(self.con, MD("\n".join(lines[a:]), code_theme="monokai"), W)
+            live = self._lines(full[k:], gap=k == 0, live=True)
+        return perm, live
+
+    def _frame(self, live):
+        if self.sh is None:
+            return []
+        status = self.sh.line()
+        status.no_wrap, status.overflow = True, "ellipsis"
+        room = max(1, rows() - 4)
+        live = live[-room:]
+        return live + ([("", 0)] if live else []) + render(self.con, status, cols() - 1)[:1]
+
+    def _draw(self, final=False):
+        with self.lock:
+            perm, live = self._update(final)
+            self.area.write(perm, [] if final else self._frame(live))
+
+    # -- running
+    def _run(self):
+        while not self.stop_ev.wait(1 / self.fps):
+            try:
+                self._draw()
+            except Exception:
+                pass                                # never let drawing break a reply
+
+    def start(self):
+        if self.thread:
+            return
+        self.area.cursor(False)
+        self.con.push_render_hook(self)
+        self.stop_ev.clear()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        self._draw()
+
+    def stop(self):
+        """Pause: clear the live part (for a question), keep what was printed."""
+        if not self.thread:
+            return
+        self.stop_ev.set()
+        self.thread.join()
+        self.thread = None
+        self.con.pop_render_hook()
+        with self.lock:
+            perm, _ = self._update(False)
+            self.area.write(perm, [])
+        self.area.cursor(True)
+
+    def end_text(self):
+        """The model stopped writing (it is calling a tool): print the rest of
+        what it wrote and start a fresh paragraph for what comes after."""
+        with self.lock:
+            perm, _ = self._update(True)
+            self.text, self.done, self.part, self.started = "", 0, (None, 0), False
+            self.area.write(perm, self._frame([]) if self.thread else [])
+
+    def note(self, *renderables):
+        """Print lines (a tool step, program output) above the live part."""
+        with self.lock:
+            perm = []
+            for r in renderables:
+                perm += render(self.con, r, cols() - 1)
+            self.area.write(perm, self._frame([]) if self.thread else [])
+
+    def finish(self):
+        if self.thread:
+            self.stop_ev.set()
+            self.thread.join()
+            self.thread = None
+            self.con.pop_render_hook()
+        with self.lock:
+            perm, _ = self._update(True)
+            self.area.write(perm, [])
+        self.area.cursor(True)
+
+    # -- Rich calls this for every con.print while the view runs
+    def process_renderables(self, renderables):
+        with self.lock:
+            perm = []
+            for r in renderables:
+                perm += render(self.con, r, cols() - 1)
+            perm_text, live = self._update(False)
+            self.area.write(perm_text + perm, self._frame(live))
+        return []
 
 
 # ------------------------------------------------------------------ input box
