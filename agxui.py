@@ -55,6 +55,20 @@ def animate():
             and os.environ.get("TERM", "") != "dumb")
 
 
+def color_depth():
+    """True colour where the terminal has it. prompt_toolkit assumes 256
+    colours otherwise, which shifts every colour of the palette a little."""
+    from prompt_toolkit.output import ColorDepth
+    env = ColorDepth.from_env()
+    if env:
+        return env
+    term = os.environ.get("TERM", "")
+    if os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit") or any(
+            k in term for k in ("kitty", "ghostty", "wezterm", "alacritty", "foot", "direct")):
+        return ColorDepth.DEPTH_24_BIT
+    return None
+
+
 def _hex(c):
     c = c.lstrip("#")
     return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
@@ -852,7 +866,7 @@ class InputBox:
             "scrollbar.background": "bg:#141922", "scrollbar.button": "bg:#334257",
         })
         self.app = _ReflowApp(layout=layout, key_bindings=kb, style=style, full_screen=False,
-                              erase_when_done=True, mouse_support=False,
+                              erase_when_done=True, mouse_support=False, color_depth=color_depth(),
                               refresh_interval=0.16 if animate() else None)
 
     def ask(self):

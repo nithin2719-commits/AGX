@@ -20,7 +20,7 @@ conversation, and the work for each message runs in a thread so the screen
 keeps drawing, scrolling and taking input (a message typed while a reply is
 still coming is queued).
 """
-import asyncio, io, os, queue, re, sys, threading, time
+import asyncio, io, os, queue, random, re, shutil, subprocess, sys, threading, time
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.data_structures import Point
@@ -165,14 +165,77 @@ class Ansi(Item):
         return list(self.rows)
 
 
+def kitty_images():
+    """Full-resolution pictures inside the app: kitty draws an image wherever
+    its Unicode placeholder characters are, so they scroll and redraw with the
+    text. Needs kitty and its `kitten` helper; otherwise half blocks."""
+    t = os.environ.get("TERM", "")
+    return bool(not os.environ.get("TMUX") and not os.environ.get("AGX_NO_IMAGES") and shutil.which("kitten")
+                and (os.environ.get("KITTY_WINDOW_ID") or "kitty" in t))
+
+
+def window_pixels():
+    """(columns, rows, width px, height px) of the real terminal, or None."""
+    try:
+        import fcntl, struct, termios
+        r, c, w, h = struct.unpack("HHHH", fcntl.ioctl(sys.__stdout__.fileno(), termios.TIOCGWINSZ, b"\0" * 8))
+        return (c, r, w, h) if w and h else None
+    except Exception:
+        return None
+
+
+def kitty_place(path, cols, max_rows):
+    """Upload a picture to kitty once and return (upload codes, placeholder
+    rows as fragments), or None. Each row is ordinary text whose colour
+    carries the image id, so prompt_toolkit can draw it like any other line."""
+    size = window_pixels()
+    if not size:
+        return None
+    iid = random.randint(1 << 16, (1 << 24) - 1)
+    try:
+        out = subprocess.run(["kitten", "icat", "--unicode-placeholder", "--use-window-size", ",".join(map(str, size)),
+                              "--transfer-mode=stream", "--stdin=no", f"--place={cols}x{max_rows}@0x0",
+                              f"--image-id={iid}", path],
+                             capture_output=True, timeout=30, stdin=subprocess.DEVNULL).stdout.decode("utf-8", "replace")
+    except Exception:
+        return None
+    end = out.rfind("\x1b\\")
+    if end < 0 or "\x1b_G" not in out:
+        return None
+    upload, rest = out[:end + 2].lstrip("\r"), out[end + 2:]
+    m = re.search(r"\x1b\[38[:;]2[:;](\d+)[:;](\d+)[:;](\d+)m", rest)
+    colour = "fg:#%02x%02x%02x" % tuple(int(x) for x in m.groups()) if m else "fg:#%06x" % iid
+    rows = []
+    for ln in rest.split("\n"):
+        text = re.sub(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b[78]|\r", "", ln)
+        if text.strip():
+            rows.append([("", "  "), (colour, text)])
+    return (upload, rows, iid) if rows else None
+
+
 class Picture(Item):
-    """A picture drawn with half blocks, scaled to the window."""
+    """A picture: full resolution in kitty, half blocks anywhere else."""
 
     def __init__(self, path, cols=None):
         super().__init__()
         self.path, self.cols = path, cols
+        self.kitty, self.sent = None, False
+
+    def prepare(self, ui, width):
+        """Upload it to kitty now (in the worker), so drawing never waits."""
+        if ui.kitty:
+            cols = max(16, min(self.cols or 72, width - 4))
+            self.kitty = kitty_place(self.path, cols, max(6, int(ui.view_h * 0.7)))
+            if self.kitty:
+                ui.images.append(self.kitty[2])
 
     def build(self, ui, width):
+        if self.kitty:
+            upload, rows, _ = self.kitty
+            if not self.sent:                    # the upload never moves the cursor, so it can go out mid-frame
+                ui.app.output.write_raw(upload)
+                self.sent = True
+            return rows
         try:
             from PIL import Image
             im = Image.open(self.path).convert("RGB")
@@ -230,7 +293,9 @@ class Reply(Item):
 
     def lines(self, ui, width):
         out, first = [], True
-        for kind, val in self.parts:
+        with ui.lock:                            # the worker is still writing to it
+            parts = [list(p) for p in self.parts]
+        for kind, val in parts:
             if kind == "md":
                 got = self._md(ui, val, width, first)
                 if got:
@@ -251,7 +316,7 @@ class Capture(io.TextIOBase):
     an Ansi item in the conversation instead of being written over it."""
 
     def __init__(self, ui):
-        self.ui, self.buf = ui, ""
+        self.ui, self.buf, self.lock = ui, "", threading.Lock()
 
     def writable(self):
         return True
@@ -260,16 +325,19 @@ class Capture(io.TextIOBase):
         return False
 
     def write(self, s):
-        self.buf += s
-        if "\n" in self.buf:
+        with self.lock:                          # the worker and helper threads may print at once
+            self.buf += s
+            if "\n" not in self.buf:
+                return len(s)
             done, _, self.buf = self.buf.rpartition("\n")
-            self.ui.add_output(done + "\n")
+        self.ui.add_output(done + "\n")
         return len(s)
 
     def flush(self):
-        if self.buf:
-            self.ui.add_output(self.buf + "\n")
-            self.buf = ""
+        with self.lock:
+            text, self.buf = self.buf, ""
+        if text:
+            self.ui.add_output(text + "\n")
 
     def fileno(self):
         raise io.UnsupportedOperation("captured")
@@ -318,6 +386,7 @@ class TUI:
         self.ask_state = None                    # a question waiting for y/n/a
         self.reply = None                        # the reply streaming in now
         self.home_rows, self.home_shown = 0, True    # the home card's height, and whether any of it is on screen
+        self.kitty, self.images, self.width = kitty_images(), [], 100
         self.stop_ev = threading.Event()
         self.last_cc = 0.0
         self.note_text = ""
@@ -331,13 +400,15 @@ class TUI:
         opts = self.rcon.options.update(width=max(10, width), height=None)
         out = []
         for ln in self.rcon.render_lines(renderable, opts, pad=False):
-            frags = [(pt_style(x.style), x.text) for x in ln if not x.control]
+            # no-break spaces only steer wrapping; prompt_toolkit would underline them
+            frags = [(pt_style(x.style), x.text.replace("\xa0", " ")) for x in ln if not x.control]
             while frags and not frags[-1][1].strip() and "bg:" not in frags[-1][0]:
                 frags.pop()
             out.append(frags)
         return out
 
     def all_lines(self, width):
+        self.width = width
         inner = max(20, width - MARGIN - 1)
         self.agx.con.width = self.agx.err.width = inner
         pad = [("", " " * MARGIN)]
@@ -405,7 +476,9 @@ class TUI:
         self.add(User(text, attach))
 
     def add_picture(self, path, cols=None):
-        self.add(Picture(path, cols))
+        pic = Picture(path, cols)
+        pic.prepare(self, max(20, self.width - MARGIN - 1))
+        self.add(pic)
 
     def add_card(self, info, fetch=None):
         card = self.add(Card(info))
@@ -446,7 +519,8 @@ class TUI:
         ev = threading.Event()
         self.ask_state = {"q": question, "ev": ev, "ans": "n", "keys": keys}
         self.refresh()
-        ev.wait()
+        while not ev.wait(0.5) and not getattr(self, "done", False):
+            pass
         ans = self.ask_state["ans"]
         self.ask_state = None
         self.refresh()
@@ -740,13 +814,13 @@ class TUI:
             g = agxui.GLYPHS[int(time.time() / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
             att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
             return [("class:border", "╭─"), ("class:glyph", f" {g}"),
-                    ("class:label", f" {s['model']}{att}{' · instructions set' if s.get('system') else ''} ")]
+                    ("class:label", f" {s.get('model', 'auto')}{att}{' · instructions set' if s.get('system') else ''} ")]
 
         def hints_left():
             if self.note_text and time.time() - self.last_cc < 2.0:
                 return [("class:warn", "  " + self.note_text)]
             self.note_text = ""
-            n = sum(1 for m in s["log"] if m["role"] == "user")
+            n = sum(1 for m in s.get("log") or [] if m.get("role") == "user")
             where = "remote " + self.be.where if self.be.remote else "local"
             return [("class:label", "  agx"), ("class:hint", f"  {n} message{'s' if n != 1 else ''} · {where}")]
 
@@ -778,7 +852,7 @@ class TUI:
             return out
 
         def header_right():
-            return [("class:hint", f"{s['model']} · {time.strftime('%H:%M')}  ")]
+            return [("class:hint", f"{s.get('model', 'auto')} · {time.strftime('%H:%M')}  ")]
 
         body = HSplit([
             ConditionalContainer(VSplit([fixed(header), Window(height=1), fixed(header_right)]),
@@ -803,7 +877,8 @@ class TUI:
         })
         from prompt_toolkit.output.defaults import create_output
         app = Application(layout=Layout(root, focused_element=self.ta), key_bindings=kb, style=style,
-                          full_screen=True, mouse_support=True, output=create_output(stdout=sys.__stdout__))
+                          full_screen=True, mouse_support=True, output=create_output(stdout=sys.__stdout__),
+                          color_depth=agxui.color_depth())
         app.ttimeoutlen = 0.05                  # esc acts at once
         return app
 
@@ -834,6 +909,9 @@ class TUI:
             self.app.run()
         finally:
             self.done = True
+            for iid in self.images:              # free the pictures kitty is holding for us
+                sys.__stdout__.write(f"\x1b_Ga=d,d=I,i={iid},q=2\x1b\\")
+            sys.__stdout__.flush()
             sys.stdout, sys.stderr, agx.con, agx.err = old[:4]
             if old[4] is None:
                 agx.__dict__.pop("input", None)
