@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """agx - AGX in your terminal: every free model, images, vision and the crew.
 
-  agx                          chat (Enter sends, Alt+Enter new line, Ctrl+D leaves)
+  agx                          chat, full screen (Enter sends, Alt+Enter new line, Ctrl+D leaves)
   agx -c                       carry on the last chat
+  agx --inline                 the older prompt that prints into your scrollback
   agx "question"               one answer, streamed; piped text is added:
                                  git diff | agx "review this"
   agx -m code "question"       pick the model: auto, a kind of work (code reason
@@ -21,8 +22,8 @@
   agx api [--show-token]       the API address, token and examples
   agx web | up | down          open the dashboard, start it, stop it
 
-The assistant has tools: it searches the web, reads your files, runs code in a
-sandbox (after you say yes), remembers things and loads skills. Code blocks it
+The assistant has tools: it searches the web, reads and creates your files
+(after you say yes), runs code in a sandbox, remembers things and loads skills. Code blocks it
 writes are saved as artifacts: /artifacts, /run 1, /show 1, /write 1 file.
 Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
 
@@ -31,13 +32,19 @@ Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
   agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
   agx memory · agx skills      what AGX remembers, and the skills it has
 
+Projects keep a goal, notes, files and chats together; routines are work the
+assistant does on its own, on a schedule (the dashboard service runs them):
+  agx project <name> ["goal"]  open or start a project · agx projects lists them
+  agx routine add <name> "every day at 8am" "what to do"   [-p project]
+  agx routine run|log|on|off|delete <name> · agx routines lists them
+
 Remote (another machine on your tailnet):
   AGX_URL=https://<machine>.<tailnet>.ts.net AGX_TOKEN=<token> agx
 """
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -750,6 +757,86 @@ def open_project(be, s, name, goal="", resume=True):
     return rec
 
 
+def dashboard_up():
+    try:
+        urllib.request.urlopen(DASH + "/", timeout=1.5)
+        return True
+    except Exception:
+        return False
+
+
+def routine_cmd(be, s, words, project=None):
+    """agx routine … and /routine …: add, run, log, on, off, delete, list."""
+    import routines as R
+    act = words[0].lower() if words else "list"
+    rest = words[1:]
+    if act in ("list", "ls"):
+        recs = R.list_all()
+        if not recs:
+            con.print('[mute]no routines yet · agx routine add morning-brief "every day at 8am" '
+                      '"summarise today\'s tech news in five bullets"[/mute]')
+        for r in recs:
+            nxt = time.strftime("%a %d %b %H:%M", time.localtime(r["next_run"])) if r.get("next_run") else "not scheduled"
+            last = (f"last {time.strftime('%d %b %H:%M', time.localtime(r['last_run']))} · {r.get('last_status')}"
+                    if r.get("last_run") else "never run")
+            off = "  [warn]off[/warn]" if not r.get("enabled", True) else ""
+            proj = f"  [acc]◆ {r['project']}[/acc]" if r.get("project") else ""
+            con.print(f"  [acc]{r['name']}[/acc]  [fg2]{R.describe(r['schedule'])}[/fg2]  [dim]next {nxt} · {last}[/dim]"
+                      f"{proj}{off}")
+            con.print(f"     [dim]{r['prompt'][:110]}{'…' if len(r['prompt']) > 110 else ''}[/dim]")
+        if recs and not dashboard_up():
+            con.print("[warn]the dashboard service is not running, so routines will not start on their own "
+                      "(agx up starts it)[/warn]")
+        return
+    if act == "add":
+        if len(rest) < 3:
+            con.print('[warn]agx routine add <name> "<when>" "<what to do>"   e.g. '
+                      'agx routine add standup "weekdays at 9am" "list what changed in my project"[/warn]')
+            return
+        try:
+            rec = R.add(rest[0], rest[1], " ".join(rest[2:]), project or s.get("project"))
+        except ValueError as e:
+            con.print(f"[warn]{e}[/warn]")
+            return
+        nxt = time.strftime("%a %d %b at %H:%M", time.localtime(rec["next_run"])) if rec.get("next_run") else "when you run it"
+        con.print(f"[ok]✓[/ok] routine [acc]{rec['name']}[/acc] · {R.describe(rec['schedule'])} · first run {nxt}"
+                  + (f" · in project ◆ {rec['project']}" if rec.get("project") else ""))
+        con.print(f"  [dim]agx routine run {rec['slug']} tries it now · reports go to {rec['dir'].replace(os.path.expanduser('~'), '~', 1)}/runs[/dim]")
+        if not dashboard_up():
+            con.print("[warn]the dashboard service is not running, so it will not start on its own (agx up)[/warn]")
+        return
+    name = " ".join(rest).strip()
+    rec = R.get(name) if name else None
+    if not rec:
+        con.print(f"[warn]{'no routine called ' + repr(name) if name else 'which routine?'} · agx routines lists them[/warn]")
+        return
+    if act == "run":
+        stream_reply(R.stream(rec["slug"]), info={})
+        rec = R.get(rec["slug"])
+        if rec and rec.get("last_report"):
+            con.print(f"  [dim]saved {rec['last_report'].replace(os.path.expanduser('~'), '~', 1)}[/dim]\n")
+    elif act in ("log", "last", "report"):
+        files = R.reports(rec["slug"], 1)
+        if not files:
+            con.print("[mute]it has not run yet · agx routine run " + rec["slug"] + "[/mute]")
+            return
+        with open(files[0], encoding="utf-8") as f:
+            text = f.read()
+        if RICH:
+            agxui.answer(con, text, files[0].replace(os.path.expanduser("~"), "~", 1))
+        else:
+            print(text)
+    elif act in ("on", "off"):
+        R.set_enabled(rec["slug"], act == "on")
+        con.print(f"[mute]{rec['name']} is {act}[/mute]")
+    elif act in ("delete", "rm", "remove"):
+        if input(f"  Delete the routine {rec['name']} and its reports? [y/N] ").strip().lower() == "y":
+            R.remove(rec["slug"])
+            con.print(f"[mute]deleted {rec['name']}[/mute]")
+    else:
+        con.print("[warn]agx routine add | run | log | on | off | delete · agx routines[/warn]")
+
+
 def uses_tools(be, s):
     return s.get("tools", True) and s.get("model", "auto") in ("auto", "agx/auto") and be.has_agent()
 
@@ -1006,6 +1093,8 @@ COMMANDS = {
     "/new": "start a new chat (in the open project, if any)",
     "/project": "open or start a project: /project lab-records · /project close",
     "/projects": "your projects, newest first",
+    "/routines": "work the assistant does on a schedule",
+    "/routine": "/routine add name | every day at 8am | what to do · run · log · on · off · delete",
     "/goal": "set the open project's goal: /goal finish the DSA lab record",
     "/note": "add to the open project's notes (or list them): /note chose pandoc for the PDF",
     "/retry": "ask the last question again",
@@ -1513,6 +1602,20 @@ def handle(be, s, line):
             return
         name, _, goal = arg.partition(":")               # /project lab-records: finish the DSA record
         open_project(be, s, name.strip(), goal.strip())
+    elif cmd in ("/routines", "/routine"):
+        if cmd == "/routines" or not arg:
+            routine_cmd(be, s, ["list"])
+            return
+        word, _, rest = arg.partition(" ")
+        if word.lower() == "add":
+            parts = [p.strip() for p in rest.split("|")]
+            if len(parts) < 3:
+                con.print("[warn]/routine add <name> | <when> | <what to do>   e.g. "
+                          "/routine add news | every day at 8am | five bullets of today's tech news[/warn]")
+                return
+            routine_cmd(be, s, ["add", parts[0], parts[1], " | ".join(parts[2:])])
+        else:
+            routine_cmd(be, s, [word] + rest.split())
     elif cmd == "/projects":
         recs = _store().list_projects()
         if not recs:
@@ -1766,6 +1869,8 @@ def main(argv):
         if not pic:
             die('agx see <picture> ["question"]')
         one_shot(be, args.model, " ".join(sub[1:]) or "Describe this picture in detail.", pic)
+    elif cmd in ("routines", "routine"):
+        routine_cmd(be, new_chat(args.model), ["list"] if cmd == "routines" else sub, project=args.project)
     elif cmd == "projects":
         recs = _store().list_projects()
         if not recs:
