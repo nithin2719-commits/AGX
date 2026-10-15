@@ -369,18 +369,25 @@ class InputBox:
         line = lambda ch, **k: Window(char=ch, height=1, style="class:border", **k)
         fixed = lambda fn: Window(FormattedTextControl(fn), height=1, dont_extend_width=True)
         side = lambda: Window(char="│", width=1, style="class:border")
+        # every row keeps one free column on the right, so a window one column
+        # narrower cannot wrap the box onto a second line
+        gap = lambda: Window(width=1, height=1)
         frame = HSplit([
-            VSplit([fixed(label), line("─"), line("╮", width=1)]),
-            VSplit([side(), Window(width=1), self.ta, Window(width=1), side()]),
-            VSplit([line("╰", width=1), line("─"), line("╯", width=1)]),
+            VSplit([fixed(label), line("─"), line("╮", width=1), gap()]),
+            VSplit([side(), Window(width=1), self.ta, Window(width=1), side(), Window(width=1)]),
+            VSplit([line("╰", width=1), line("─"), line("╯", width=1), gap()]),
         ])
-        # one free column on the right, so a slightly narrower window cannot
-        # wrap the box onto a second line
-        layout = Layout(VSplit([HSplit([
+        menu = CompletionsMenu(max_height=9, scroll_offset=1)
+        try:                                   # as tall as its matches, no more
+            from prompt_toolkit.filters import to_filter
+            menu.content.dont_extend_height = to_filter(True)
+        except Exception:
+            pass
+        layout = Layout(HSplit([
             frame,
-            CompletionsMenu(max_height=9, scroll_offset=1),
-            VSplit([fixed(hints_left), Window(height=1), fixed(hints_right)], style="class:bar"),
-        ]), Window(width=1)]), focused_element=self.ta)
+            menu,
+            VSplit([fixed(hints_left), Window(height=1), fixed(hints_right), gap()], style="class:bar"),
+        ]), focused_element=self.ta)
         style = Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2,
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
