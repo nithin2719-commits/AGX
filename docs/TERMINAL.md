@@ -1,0 +1,492 @@
+# AGX terminal client user guide
+
+The `agx` program is a command-line client for AGX. It provides interactive chat with local and free-tier cloud models, terminal image generation and editing, vision-based image inspection, agent crew status and task dispatch, and dashboard service control.
+
+<img src="../assets/terminal-commands.png" alt="The agx input box with the slash-command menu open, listing /img, /remix, /see, /attach and more with what each does" width="720">
+
+
+## Installation and setup
+
+### Running install.sh
+
+The repository includes an installation script at `install.sh`. Run it from the repository root:
+
+```bash
+bash install.sh
+```
+
+The script performs the following setup steps:
+
+1. Verifies that `python3` is installed and is version 3.10 or newer.
+2. Checks for optional Python packages: `rich`, `prompt_toolkit`, and `Pillow` (`PIL`). If any are missing, it suggests installing them via `pip install --user rich prompt_toolkit pillow` or the system package manager.
+3. Makes `agx` and `agx.py` executable, creates `~/.local/bin` if needed, and creates a symbolic link from `agx` to `~/.local/bin/agx`.
+4. Checks if `~/.local/bin` is in your `PATH` environment variable.
+5. If `systemd` is available on the system, installs a user unit file at `~/.config/systemd/user/agent-dashboard.service` configured to run `dashboard.py`. It reloads the systemd user daemon and enables and starts the service.
+6. Checks whether the `opencode` binary is present in `PATH` or at `~/.opencode/bin/opencode`.
+7. Checks `config.env` for configured provider API keys or tokens.
+
+### The agx wrapper script
+
+The executable entry point `agx` is a Bash wrapper script that resolves its own location and executes `agx.py`:
+
+```bash
+#!/usr/bin/env bash
+here="$(dirname "$(readlink -f "$0")")"
+for py in /usr/bin/python3 python3; do
+  command -v "$py" >/dev/null 2>&1 && exec "$py" "$here/agx.py" "$@"
+done
+echo "agx: no python3 found" >&2; exit 1
+```
+
+When invoked through `~/.local/bin/agx`, the wrapper forwards all command-line arguments to `agx.py`.
+
+
+## Global options and syntax
+
+The general command syntax is:
+
+```bash
+agx [options] [subcommand] [arguments...]
+```
+
+### Options
+
+| Flag | Description |
+|---|---|
+| `-m <model>`, `--model <model>` | Selects the model to use. Defaults to the `AGX_MODEL` environment variable, or `auto` if unset. |
+| `-c`, `--continue` | Resumes the most recent saved chat session from disk. |
+| `--remote <url>` | Connects to a remote AGX instance at the specified HTTP or HTTPS URL. |
+| `--token <token>` | Specifies the authentication token for remote use. If omitted, reads `AGX_TOKEN` or `state/token`. |
+| `-h`, `--help` | Displays usage summary text and exits. Also triggered by the `help` or `--help` subcommands. |
+
+### Model selection values
+
+The `-m` or `--model` option accepts three formats:
+
+1. Automatic selection:
+   - `auto`: Uses the default model tier for the query (`big` for text queries, `vision` for requests with image attachments), falling back across available providers.
+
+2. Work profiles and size tiers:
+   - `code`: Prioritizes models tuned for coding, refactoring, and software tasks.
+   - `reason`: Prioritizes reasoning and math models.
+   - `cyber`: Prioritizes security and reverse engineering tasks, preferring local Ollama models first so target details stay local.
+   - `quick`: Uses lightweight models from the `small` tier for fast responses.
+   - `write`: Prioritizes models tuned for writing, summaries, and explanations.
+   - `small`: Resolves to the fastest configured lightweight model.
+   - `big`: Resolves to the strongest configured reasoning model.
+   - `vision`: Resolves to a model capable of image comprehension.
+
+3. Exact provider and model IDs:
+   - An explicit `<provider>/<model>` identifier, such as `opencode/big-pickle`, `nvidia/nvidia/nemotron-3-ultra-550b-a55b`, or `github/openai/gpt-4.1`.
+
+
+## Non-interactive usage and piping
+
+When passed a question argument without a subcommand name, `agx` runs in one-shot mode: it submits the question, streams the reply to stdout, and exits.
+
+```bash
+agx "Explain the difference between TCP and UDP."
+```
+
+### Piping standard input
+
+When `agx` detects that standard input is not a terminal, it reads stdin and appends it to the prompt inside a fenced code block:
+
+```bash
+git diff | agx "Review these changes for potential bugs"
+```
+
+If no question string is supplied on the command line, the piped input itself becomes the prompt:
+
+```bash
+cat error.log | agx
+```
+
+### One-shot image questions
+
+To ask a question about an image non-interactively, use the `see` subcommand:
+
+```bash
+agx see screenshot.png "What does this error message mean?"
+```
+
+
+## Subcommands
+
+### chat
+
+```bash
+agx chat [-m <model>] [-c]
+```
+
+Opens the interactive terminal chat interface. If invoked with no arguments and standard input is a terminal, `agx` defaults to `chat`.
+
+- `-c` or `--continue`: Loads the most recent chat session from `state/cli-chats`.
+- `-m <model>`: Overrides the model for the session.
+
+### img
+
+```bash
+agx img "<prompt>" [options]
+```
+
+Generates one or more images from a text prompt. Aliases for `img` are `image`, `draw`, and `imagine`.
+
+#### Aspect ratio options
+
+| Option | Aspect ratio | Dimensions |
+|---|---|---|
+| `--square` | 1:1 | 1024x1024 |
+| `--wide` | 16:9 | 1344x768 |
+| `--tall` | 9:16 | 768x1344 |
+| `--photo` | 4:3 | 1152x896 |
+| `--portrait` | 2:3 | 832x1216 |
+| `--landscape` | 3:2 | 1216x832 |
+| `--<w>:<h>`, `-<w>:<h>` | Custom ratio (e.g., `--16:9`, `-16:9`) | Mapped to closest dimensions |
+| `-a <ratio>`, `--aspect <ratio>` | Explicit ratio name or ratio fraction (e.g., `-a 16:9`, `-a wide`) |
+
+#### Engine options
+
+| Option | Engine | Description |
+|---|---|---|
+| `--fast` | `flux-fast` | FLUX.2 klein on NVIDIA NIM (2 to 5 seconds, requires `NVIDIA_API_KEY`). |
+| `--dev`, `--hq` | `flux-dev` | FLUX.1 dev on NVIDIA NIM (high detail, approximately 45 seconds). |
+| `--free`, `--poll` | `pollinations` | Pollinations engine (no API key required). |
+| `--hf` | `hf-flux` | FLUX.1 schnell on Hugging Face (requires `HF_TOKEN`). |
+| `-e <engine>`, `--engine <engine>` | Specific engine name or alias |
+
+If no engine flag is passed, the engine defaults to `auto`, which tries engines in priority order: `flux-fast`, `pollinations`, `hf-flux`, and `flux-dev`.
+
+#### Image count, seeds, enhancement, and output flags
+
+- `-n <count>`, `--n <count>`: Number of images to generate (clamped between 1 and 4). When generating multiple images with a seed, each subsequent image increments the seed by 1.
+- `--seed <number>`, `--seed=<number>`: Sets the numeric generation seed.
+- `--enhance`, `--better`, `-E`: Requests prompt enhancement via an LLM prior to generation. If the prompt was modified, the enhanced prompt is printed below the image.
+- `-o <path>`, `--out <path>`: Copies generated images to the target file path. If multiple images are generated (`-n > 1`), `-1`, `-2`, etc. are inserted before the file extension.
+
+When run in an interactive terminal, `agx img` displays the generated images inline, prints generation metadata (engine, dimensions, elapsed time, and seed), and displays the local path. When stdout is not a terminal, it suppresses graphics and prints the path to each image file.
+
+```bash
+agx img "a lighthouse on a stormy cliff" --wide --dev -n 2 --enhance -o lighthouse.png
+```
+
+### remix
+
+```bash
+agx remix <picture> "<what to change>"
+```
+
+Redraws an existing picture with modifications. An alias for `remix` is `edit`.
+
+Because free endpoints do not offer direct image-to-image pixel transformations, AGX sends the source image to a vision model with instructions to describe the scene incorporating the requested modification, then generates a new image from that description.
+
+```bash
+agx remix photo.jpg "change the sky to sunset and add snow"
+```
+
+### see
+
+```bash
+agx see <picture> ["<question>"]
+```
+
+Inspects an image with a vision model in one-shot mode. If the question argument is omitted, it defaults to `"Describe this picture in detail."`.
+
+```bash
+agx see diagram.png "Explain the architecture in this diagram"
+```
+
+### models
+
+```bash
+agx models [filter]
+```
+
+Lists models available to the client. An optional `filter` argument performs a case-insensitive substring match on model identifiers.
+
+Output includes:
+- Built-in AGX model aliases (`agx/auto`, work profiles, and size tiers).
+- Provider-specific models grouped by provider, along with the tiers they belong to.
+- Image generation engines, indicating whether each engine is ready or missing credentials.
+
+```bash
+agx models nemotron
+```
+
+### status
+
+```bash
+agx status
+```
+
+Reports system readiness:
+- Target backend location (`this machine` or remote URL).
+- Provider status: lists ready providers and providers lacking API keys.
+- Active tier mappings: shows which provider and model resolve for `small`, `big`, and `vision`.
+- Image engines: lists each engine in green if ready, or dimmed if unconfigured.
+- Dashboard status: checks if the dashboard web server responds at `http://127.0.0.1:<port>/login`.
+- OpenCode status: checks if the `opencode` executable is installed.
+
+### gallery
+
+```bash
+agx gallery [-n <count>]
+```
+
+Displays recently generated images directly in the terminal (thumbnail width defaults to 36 columns). The `-n` flag controls how many items to display (default is 8).
+
+Each entry shows the prompt text, creation timestamp, generation metadata, and file path.
+
+```bash
+agx gallery -n 4
+```
+
+### crew
+
+```bash
+agx crew
+```
+
+Queries the AGX dashboard at `/api` and prints a summary table of projects and autonomous agents:
+
+- `project`: Project name.
+- `status`: Project status (`working`, `stalled`, `paused`).
+- `waiting`: Count of pending backlog tasks.
+- `done`: Count of completed tasks.
+- `claude`: State of the Claude Code worker (`working` or idle state).
+- `agy`: State of the Antigravity (`agy`) worker (`working` or idle state).
+- `next`: Text of the next task in the project queue.
+
+### task
+
+```bash
+agx task <project> "<what to do>"
+```
+
+Adds a task to a project backlog by posting an `add_task` request to the dashboard `/action` endpoint.
+
+```bash
+agx task my-project "Write unit tests for the auth router"
+```
+
+### run
+
+```bash
+agx run <project> [claude|agy|both]
+```
+
+Triggers autonomous agent execution on a project via the dashboard `/action` endpoint.
+
+- `claude`: Starts only the Claude Code worker (`action: run_claude`).
+- `agy`: Starts only the Antigravity worker (`action: run_agy`).
+- `both`: Starts both workers (default if omitted; `action: run_both`).
+
+```bash
+agx run my-project claude
+```
+
+### code
+
+```bash
+agx code [dir]
+```
+
+Launches the `opencode` coding agent CLI configured with AGX's environment:
+
+- Resolves the `opencode` binary using `providers.opencode_bin()`.
+- Generates configuration via `providers.opencode_config()`.
+- Picks the best available model via `providers.opencode_pick()`.
+- Replaces the current process (`os.execvpe`) with `opencode -m <model> [dir]`, setting the `OPENCODE_CONFIG` environment variable.
+
+```bash
+agx code ./backend
+```
+
+### api
+
+```bash
+agx api [--show-token]
+```
+
+Displays API connection details for external OpenAI-compatible clients:
+
+- Base URL: `http://127.0.0.1:<port>/v1` (or the Tailscale remote URL from `state/tailnet-host` if present).
+- API token: Masked by default (`tok…ken`); pass `--show-token` to print the full token.
+- Supported model aliases and image engine names.
+- Copy-pasteable integration examples using `curl` and the Python `openai` SDK.
+
+### web, up, and down
+
+```bash
+agx web
+agx up
+agx down
+```
+
+- `agx web`: Opens the dashboard URL in the default browser using `xdg-open`.
+- `agx up`: Starts the dashboard service via `systemctl --user start agent-dashboard`.
+- `agx down`: Stops the dashboard service via `systemctl --user stop agent-dashboard`.
+
+
+## Interactive chat mode
+
+### Launching and UI structure
+
+Start an interactive chat session with:
+
+```bash
+agx
+# or
+agx chat
+# or resume the previous session
+agx -c
+```
+
+When running in an interactive terminal with `rich` and `prompt_toolkit` available, `agx` renders:
+
+1. An introductory banner displaying available model providers, image engines, active model, and working directory.
+2. Formatted user prompts and streamed markdown assistant replies with syntax-highlighted code blocks.
+3. A bordered input box at the bottom of the screen with a model indicator, attachment status, and completion support.
+
+### Input box key bindings
+
+The bordered input box (`agxui.InputBox`) handles user input with the following key bindings:
+
+| Key binding | Action |
+|---|---|
+| `Enter` | Sends the current message. If the completion menu is open, applies the highlighted completion. If the completed command expects arguments, a trailing space is appended; if it requires no arguments, pressing `Enter` executes it. |
+| `Alt+Enter` | Inserts a newline character without submitting the text (multiline editing). |
+| `Escape` followed by `Enter` | Equivalent to `Alt+Enter`; inserts a newline. |
+| `Ctrl+J` | Inserts a newline character. |
+| `Ctrl+C` | If text is present in the input box, clears the text. If the input box is already empty, displays `press ctrl+c again to quit`. Pressing `Ctrl+C` a second time within 2.0 seconds exits the client. |
+| `Ctrl+D` | Exits the chat session when the input buffer is empty. |
+| `Tab` | Triggers or cycles through completion items in the popup menu. |
+| `/` | Opens the slash command completion menu when typed at the start of a line. |
+| `Up` / `Down` | Walks backward and forward through prompt history. |
+
+### Slash commands and aliases
+
+All slash commands can be typed directly into the prompt. The table below lists every command defined in `COMMANDS` along with aliases defined in `ALIASES`.
+
+| Command | Aliases | Description |
+|---|---|---|
+| `/img <prompt>` | `/imagine`, `/draw`, `/image` | Generates an image. Accepts aspect, engine, count, seed, and enhancement flags. |
+| `/remix [file\|last] <prompt>` | `/edit` | Redraws an image with specified changes. Uses `last` to reference the last drawn image, a specified file path, or the current attachment. |
+| `/see <file> [prompt]` | *(none)* | Inspects an image. If no prompt is provided, attaches the image for the next message. |
+| `/attach <file>` | *(none)* | Attaches an image file to the next user message and displays a terminal preview. |
+| `/drop` | *(none)* | Clears any currently attached image. |
+| `/model [name]` | `/m` | Displays the current model, or switches to a new model (e.g., `/model code`, `/model opencode/big-pickle`). |
+| `/models [filter]` | *(none)* | Lists available models and image engines with an optional search filter. |
+| `/system [prompt]` | *(none)* | Sets system instructions for the active chat session. Omitting the prompt clears instructions. |
+| `/new` | `/clear` | Clears conversation state and terminal screen, starting a new session. |
+| `/retry` | *(none)* | Retries the previous user prompt, discarding the previous assistant response. |
+| `/copy [img]` | *(none)* | Copies the last assistant text reply to the system clipboard (`wl-copy`, `xclip`, or `pbcopy`). `/copy img` copies the file path of the last generated image. |
+| `/save [file.md]` | *(none)* | Exports the current chat history to a Markdown file. Defaults to `agx-chat-<id>.md` if no filename is specified. |
+| `/history` | *(none)* | Lists recent chat sessions stored in `state/cli-chats`. |
+| `/load <number>` | *(none)* | Reopens a past chat session by its index from `/history`. Displays recent turns. |
+| `/gallery [n]` | *(none)* | Displays recent generated images in the terminal (defaults to 6 images). |
+| `/status` | *(none)* | Displays system health, providers, tier mappings, and dashboard state. |
+| `/crew` | *(none)* | Queries and displays current agent team projects, task counts, and agent states. |
+| `/web` | *(none)* | Launches the AGX web dashboard in the default browser. |
+| `/code` | *(none)* | Launches the `opencode` coding agent in the current terminal session. |
+| `/help` | `/h`, `/?` | Displays the command list and usage hints. |
+| `/exit` | `/quit`, `/q` | Leaves the chat session. |
+
+### Attaching images
+
+Images can be attached to messages using multiple methods:
+
+1. Drag-and-drop into the terminal:
+   - Dropping an image file path (or a `file://` URI generated by terminals such as Kitty) onto the prompt sets the file as the active attachment.
+   - If dropped as the only text on the line, the file is staged: `attached <name> - ask about it`. The next message submitted includes the image.
+   - If dropped followed by text (e.g., `~/shot.png what is wrong here?`), the message is submitted immediately with the image attached.
+   - Supported file extensions are `.png`, `.jpg`, `.jpeg`, `.webp`, and `.gif`.
+2. `/attach <path>`:
+   - Validates the image path, displays a 28-column terminal preview thumbnail, and stages the attachment for the next prompt.
+3. `/see <path> <question>`:
+   - Immediately submits the question with the image attached.
+4. `/drop`:
+   - Removes the staged image attachment without sending a message.
+
+When an image is attached, the top border of the input box shows `📎 <filename>` next to the model. Messages with attached images automatically route to the `vision` tier unless an explicit model is specified.
+
+
+## Image rendering in the terminal
+
+The `agx` client can render graphics directly inside modern terminal emulators using two rendering strategies implemented in `show_image()`:
+
+### Kitty graphics protocol
+
+When available, `agx` uses the Kitty Graphics Protocol to display images at full resolution:
+
+- Detection criteria: Standard output must be a TTY, `AGX_NO_IMAGES` must not be set, `TMUX` must not be set, and the terminal must be Kitty, Ghostty, or WezTerm (checked via `KITTY_WINDOW_ID`, `TERM`, or `TERM_PROGRAM`).
+- Image processing: The image is converted to PNG format, scaled down to a maximum bounding box of 1400x1400 pixels using Pillow (or `magick`/`convert` if Pillow is unavailable), and base64 encoded.
+- Transmission: Chunks of up to 4096 bytes are transmitted via terminal escape sequences:
+  `\x1b_Ga=T,f=100,q=2,c=<cols>,m=<more>;<chunk>\x1b\`
+- Quiet mode (`q=2`) is enabled to suppress terminal acknowledgment responses, preventing escape replies from appearing in the user input prompt.
+
+### Half-block fallback
+
+If the Kitty graphics protocol is not supported or falls through, `agx` falls back to 24-bit true-colour half-block characters:
+
+- Requires the Python `Pillow` (`PIL`) library.
+- The image is scaled to fit within the terminal width (up to 100 columns), with height scaled to an even number of rows.
+- Two vertical pixels `(x, y)` and `(x, y + 1)` are mapped to a single character cell using the upper half block `▀` (`\u2580`).
+- The upper pixel colour is assigned to the ANSI 24-bit foreground (`\x1b[38;2;R;G;Bm`) and the lower pixel colour is assigned to the ANSI 24-bit background (`\x1b[48;2;R;G;Bm`).
+- Colour attributes are reset at the end of each line (`\x1b[0m`).
+
+If standard output is not a terminal, if `AGX_NO_IMAGES` is set, or if neither protocol nor Pillow is available, graphic rendering is disabled and file paths are printed instead.
+
+
+## Remote operation
+
+`agx` can operate as a client against a remote AGX server (such as an AGX host reachable over a local network or a Tailscale tailnet).
+
+### Configuration
+
+Remote mode is triggered when a URL is supplied via either the `--remote` command-line flag or the `AGX_URL` environment variable:
+
+```bash
+# Using environment variables
+export AGX_URL="https://my-workstation.tailnet-name.ts.net"
+export AGX_TOKEN="your-agx-token"
+agx
+
+# Using command-line flags
+agx --remote "https://my-workstation.tailnet-name.ts.net" --token "your-agx-token"
+```
+
+To find the authentication token on the host machine, run:
+
+```bash
+agx api --show-token
+```
+
+### Remote backend behavior
+
+When connected to a remote instance, `agx` switches from the direct Python module backend (`Local`) to the HTTP client backend (`Remote`):
+
+- Chat completions are sent to `POST /v1/chat/completions` with streaming Server-Sent Events (SSE).
+- Image generation calls `POST /v1/images/generations`. Returned base64 images are written to a local cache directory at `~/.cache/agx/images/` and rendered in the local terminal.
+- Image remix calls `POST /v1/images/edits`.
+- Image gallery queries `GET /v1/images` and downloads image files on demand to `~/.cache/agx/images/`.
+- Model availability is queried from `GET /v1/models`.
+- System status queries `GET /v1/health`.
+- Crew and task actions (`agx crew`, `agx task`, `agx run`) send requests to the remote dashboard at `/api` and `/action` authenticated via the `X-AGX-Token` HTTP header.
+
+
+## Environment variables
+
+The behavior of `agx` and `agxui` can be customized using the following environment variables:
+
+| Variable | Description | Default |
+|---|---|---|
+| `AGX_MODEL` | Default model used when `-m` or `--model` is omitted. | `auto` |
+| `AGX_NO_ANIM` | When set to any non-empty value, disables all terminal animations, including the animated introductory logo, shimmering spinners, and pulsing glyphs. | Unset |
+| `AGX_NO_IMAGES` | When set to any non-empty value, disables image rendering in the terminal (both Kitty protocol and half blocks). | Unset |
+| `AGX_SIMPLE` | When set to any non-empty value, disables the bordered `InputBox` and falls back to a basic prompt. | Unset |
+| `AGX_DASH` | Base URL used to connect to the AGX dashboard for web and crew actions. | `http://127.0.0.1:<AGX_PORT>` |
+| `AGX_PORT` | Port number used to construct the default dashboard URL when `AGX_DASH` is not explicitly set. | `8765` |
+| `AGX_URL` | Base URL of a remote AGX server. When set, enables remote mode. | Unset |
+| `AGX_TOKEN` | Authentication bearer token used when connecting to a remote AGX server. | Unset |
+| `AGX_ANIM_SPEED` | Multiplier for intro animation playback speed (e.g., `0.5` for half speed, `2` for double speed). | `1` |
