@@ -3,8 +3,9 @@
 
 Engines, tried in this order by "auto":
   flux-fast     FLUX.2 klein 4B on NVIDIA NIM, 2-5 s, needs NVIDIA_API_KEY
+  hf-flux       FLUX.1 schnell on Black Forest Labs' Hugging Face Space, ~6 s;
+                runs on the daily ZeroGPU quota (HF_TOKEN raises it), no credits
   pollinations  Pollinations, no key at all, a few seconds, lower detail
-  hf-flux       FLUX.1 schnell on Hugging Face, needs a working HF_TOKEN
   flux-dev      FLUX.1 dev on NVIDIA NIM, about 45 s, the most detail
 
 Every image is saved in state/images with a JSON sidecar, so the web gallery,
@@ -40,12 +41,14 @@ ENGINES = {
                   "model": "black-forest-labs/flux.2-klein-4b"},
     "pollinations": {"label": "Pollinations", "note": "no key, lower detail",
                      "provider": "pollinations", "model": "default"},
-    "hf-flux": {"label": "FLUX.1 schnell", "note": "Hugging Face", "provider": "huggingface",
-                "model": "black-forest-labs/FLUX.1-schnell"},
+    # Hugging Face's own inference API retired FLUX.1 schnell (410) and bills
+    # the rest from a small monthly credit; the official Space does not.
+    "hf-flux": {"label": "FLUX.1 schnell", "note": "Hugging Face Space, ~6 s", "provider": "hf-space",
+                "model": "https://black-forest-labs-flux-1-schnell.hf.space"},
     "flux-dev": {"label": "FLUX.1 dev", "note": "most detail, ~45 s", "provider": "nvidia",
                  "model": "black-forest-labs/flux.1-dev"},
 }
-AUTO = ["flux-fast", "pollinations", "hf-flux", "flux-dev"]
+AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev"]
 
 
 class ImageError(Exception):
@@ -55,7 +58,7 @@ class ImageError(Exception):
 # ------------------------------------------------------------------ engines
 def ready(engine):
     prov = ENGINES[engine]["provider"]
-    if prov == "pollinations":
+    if prov in ("pollinations", "hf-space"):     # no key needed
         return True
     return bool(providers.key_for(prov))
 
@@ -81,9 +84,19 @@ def _sniff(raw):
 
 
 def _dims(raw):
-    """(width, height) of a PNG or JPEG without an imaging library."""
+    """(width, height) of a PNG, JPEG or WebP without an imaging library."""
     if raw.startswith(b"\x89PNG") and len(raw) > 24:
         return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" and len(raw) >= 30:
+        kind = raw[12:16]
+        if kind == b"VP8X":
+            return 1 + int.from_bytes(raw[24:27], "little"), 1 + int.from_bytes(raw[27:30], "little")
+        if kind == b"VP8 ":
+            return int.from_bytes(raw[26:28], "little") & 0x3FFF, int.from_bytes(raw[28:30], "little") & 0x3FFF
+        if kind == b"VP8L":
+            b = raw[21:25]
+            return (1 + (((b[1] & 0x3F) << 8) | b[0]),
+                    1 + (((b[3] & 0x0F) << 10) | (b[2] << 2) | ((b[1] & 0xC0) >> 6)))
     if raw.startswith(b"\xff\xd8"):
         i = 2
         while i + 9 < len(raw):
@@ -133,13 +146,44 @@ def _pollinations(prompt, w, h, seed):
     return raw
 
 
-def _huggingface(model, prompt, w, h, seed):
-    req = urllib.request.Request(
-        "https://router.huggingface.co/hf-inference/models/" + model,
-        data=json.dumps({"inputs": prompt, "parameters": {"width": w, "height": h, "seed": seed}}).encode(),
-        headers={"Content-Type": "application/json", "Accept": "image/png", "User-Agent": "AGX/1.0",
-                 "Authorization": f"Bearer {providers.key_for('huggingface')}"})
-    raw, _ = _open(req, 120)
+def _hf_space(space, prompt, w, h, seed):
+    """FLUX.1 schnell through the Space's Gradio API: queue the job, read
+    its event stream until it completes, then fetch the file it wrote. A
+    Hugging Face token counts the run against your own ZeroGPU quota."""
+    headers = {"User-Agent": "AGX/1.0", "Content-Type": "application/json"}
+    if providers.key_for("huggingface"):
+        headers["Authorization"] = f"Bearer {providers.key_for('huggingface')}"
+    body = {"data": [prompt[:1500], int(seed) % 2**31, False, w, h, 4]}
+    raw, _ = _open(urllib.request.Request(space + "/gradio_api/call/infer",
+                                          data=json.dumps(body).encode(), headers=headers), 60)
+    try:
+        event_id = json.loads(raw)["event_id"]
+    except (ValueError, KeyError):
+        raise ProviderError("the Space did not queue the job")
+    url, event = "", ""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(
+                f"{space}/gradio_api/call/infer/{event_id}", headers=headers), timeout=180) as r:
+            for line in r:
+                line = line.decode("utf-8", "replace").strip()
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                elif line.startswith("data:") and event in ("complete", "error"):
+                    data = line[5:].strip()
+                    if event == "error":            # usually the daily GPU quota
+                        raise ProviderError(f"HTTP 429: the Space refused: {data[:160]}")
+                    try:
+                        url = json.loads(data)[0]["url"]
+                    except (ValueError, KeyError, IndexError, TypeError):
+                        raise ProviderError("the Space sent no image")
+                    break
+    except ProviderError:
+        raise
+    except Exception as e:
+        raise ProviderError(f"unreachable: {e}")
+    if not url.startswith(space + "/"):
+        raise ProviderError("the Space pointed somewhere unexpected")
+    raw, _ = _open(urllib.request.Request(url, headers=headers), 60)
     return raw
 
 
@@ -150,7 +194,7 @@ def _draw(engine, prompt, w, h, seed):
     elif spec["provider"] == "pollinations":
         raw = _pollinations(prompt, w, h, seed)
     else:
-        raw = _huggingface(spec["model"], prompt, w, h, seed)
+        raw = _hf_space(spec["model"], prompt, w, h, seed)
     if not _sniff(raw):
         raise ProviderError("the reply was not an image")
     return raw
