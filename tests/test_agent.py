@@ -623,3 +623,62 @@ class TestProjects(unittest.TestCase):
         self.assertIn("write_file", names(approve=True))
         self.assertNotIn("project_note", names(approve=True))
         self.assertIn("project_note", names(approve=True, project="p"))
+
+
+class TestGoogleForms(unittest.TestCase):
+    @staticmethod
+    def page(data):
+        return ("<html><body><script>var FB_PUBLIC_LOAD_DATA_ = " + json.dumps(data)
+                + ";</script></body></html>")
+
+    def sample(self):
+        items = [
+            [101, "Binary search runs in", "", 2, [[201, [["O(n)"], ["O(log n)"], ["O(1)"]], 1]]],
+            [102, "Unit 2", "Data structures", 8, None],
+            [103, "Pick the linear structures", "choose all", 4, [[203, [["Stack"], ["Tree"], ["Queue"]], 0]]],
+            [104, "Your name", "", 0, [[204, None, 1]]],
+            [105, "", "", 11, None],
+        ]
+        return [None, ["Week 3 practice", items, None, None, None, None, None, None, "DSA quiz"], "/forms", "DSA quiz"]
+
+    def test_reads_title_questions_and_options(self):
+        form = agent.google_form(self.page(self.sample()))
+        self.assertEqual(form["title"], "DSA quiz")
+        self.assertEqual(form["description"], "Week 3 practice")
+        qs = [i for i in form["items"] if "question" in i]
+        self.assertEqual([q["question"] for q in qs], ["Binary search runs in", "Pick the linear structures", "Your name"])
+        self.assertEqual(qs[0]["options"], ["O(n)", "O(log n)", "O(1)"])
+        self.assertEqual((qs[0]["type"], qs[0]["required"]), ("multiple choice", True))
+        self.assertEqual(qs[1]["type"], "checkboxes")
+        self.assertEqual(qs[2]["options"], [])
+
+    def test_sections_are_kept_and_pictures_skipped(self):
+        form = agent.google_form(self.page(self.sample()))
+        self.assertIn({"section": "Unit 2", "help": "Data structures"}, form["items"])
+        self.assertEqual(len(form["items"]), 4)
+
+    def test_text_numbers_questions_and_letters_options(self):
+        text = agent.form_text(agent.google_form(self.page(self.sample())))
+        for part in ("Google Form: DSA quiz", "1. Binary search runs in (multiple choice, required)",
+                     "   B) O(log n)", "-- Unit 2 --", "2. Pick the linear structures (checkboxes)", "3. Your name"):
+            self.assertIn(part, text)
+
+    def test_not_a_form(self):
+        self.assertIsNone(agent.google_form("<html>hello</html>"))
+        self.assertIsNone(agent.google_form("<script>FB_PUBLIC_LOAD_DATA_ = not json;</script>"))
+
+    def test_odd_shapes_do_not_crash(self):
+        data = [None, ["", [[1, "Q", None, 2, [[9, [[None], ["ok"], "x"], None]]], [2], "junk"]]]
+        form = agent.google_form(self.page(data))
+        self.assertEqual(form["items"][0]["options"], ["ok"])
+
+    def test_read_url_returns_the_form_and_explains_sign_in(self):
+        page = self.page(self.sample()).encode()
+        with mock.patch("api._fetch", return_value=page):
+            r = agent.read_url("https://docs.google.com/forms/d/e/abc/viewform")
+        self.assertTrue(r["form"])
+        self.assertEqual(r["questions"], 3)
+        self.assertIn("B) O(log n)", r["text"])
+        with mock.patch("api._fetch", return_value=b"<html><body>Sign in to continue</body></html>"):
+            r = agent.read_url("https://docs.google.com/forms/d/e/abc/viewform")
+        self.assertIn("sign-in", r["error"])
