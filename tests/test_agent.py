@@ -1,0 +1,488 @@
+"""Offline unit tests for agent.py.  No network, no real models."""
+
+import json
+import os
+import shutil
+import stat
+import tempfile
+import unittest
+from unittest import mock
+
+import agent
+import providers
+
+
+# ------------------------------------------------------------------ code_blocks
+
+class TestCodeBlocks(unittest.TestCase):
+
+    def test_python_block(self):
+        text = "Here:\n```python\nprint('hi')\n```\nDone."
+        result = agent.code_blocks(text)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0], ("python", "print('hi')"))
+
+    def test_javascript_block(self):
+        text = "```javascript\nconsole.log(1);\n```"
+        result = agent.code_blocks(text)
+        self.assertEqual(result[0][0], "javascript")
+        self.assertEqual(result[0][1], "console.log(1);")
+
+    def test_bash_block(self):
+        text = "```bash\necho hello\n```"
+        self.assertEqual(agent.code_blocks(text)[0], ("bash", "echo hello"))
+
+    def test_cpp_block(self):
+        text = '```cpp\n#include <iostream>\nint main(){}\n```'
+        lang, code = agent.code_blocks(text)[0]
+        self.assertEqual(lang, "cpp")
+        self.assertIn("int main", code)
+
+    def test_no_language_tag(self):
+        text = "```\nplain text here\n```"
+        lang, code = agent.code_blocks(text)[0]
+        self.assertEqual(lang, "text")
+        self.assertEqual(code, "plain text here")
+
+    def test_multiple_blocks(self):
+        text = "```python\na=1\n```\nand\n```rust\nfn main(){}\n```"
+        result = agent.code_blocks(text)
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0][0], "python")
+        self.assertEqual(result[1][0], "rust")
+
+    def test_empty_input(self):
+        self.assertEqual(agent.code_blocks(""), [])
+        self.assertEqual(agent.code_blocks(None), [])
+
+
+# ------------------------------------------------------------------ artifacts
+
+class TestArtifacts(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self._orig = agent.ARTIFACTS
+        agent.ARTIFACTS = self.tmpdir
+
+    def tearDown(self):
+        agent.ARTIFACTS = self._orig
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_save_and_list_artifacts(self):
+        cid = "test-chat-001"
+        text = "```python\nprint(1)\n```\n```bash\necho ok\n```"
+        saved = agent.save_artifacts(cid, text)
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved[0]["n"], 1)
+        self.assertEqual(saved[1]["n"], 2)
+        self.assertEqual(saved[0]["language"], "python")
+        self.assertEqual(saved[1]["language"], "bash")
+        # runnable flag
+        self.assertTrue(saved[0]["runnable"])
+        self.assertTrue(saved[1]["runnable"])
+
+        listed = agent.artifacts(cid)
+        self.assertEqual(len(listed), 2)
+        self.assertEqual(listed[0]["n"], 1)
+        self.assertEqual(listed[1]["n"], 2)
+
+    def test_numbering_across_two_calls(self):
+        cid = "test-chat-002"
+        agent.save_artifacts(cid, "```python\na=1\n```")
+        second = agent.save_artifacts(cid, "```python\nb=2\n```")
+        self.assertEqual(second[0]["n"], 2)
+        all_arts = agent.artifacts(cid)
+        self.assertEqual(len(all_arts), 2)
+        self.assertEqual(all_arts[0]["n"], 1)
+        self.assertEqual(all_arts[1]["n"], 2)
+
+    def test_non_runnable_language(self):
+        cid = "test-chat-003"
+        saved = agent.save_artifacts(cid, "```html\n<p>hi</p>\n```")
+        self.assertFalse(saved[0]["runnable"])
+
+    def test_artifacts_empty_chat(self):
+        self.assertEqual(agent.artifacts("nonexistent-chat"), [])
+
+
+# ------------------------------------------------------------------ lang_of
+
+class TestLangOf(unittest.TestCase):
+
+    def test_canonical_names(self):
+        for name in ("python", "javascript", "bash", "c", "cpp", "java", "go", "rust"):
+            self.assertEqual(agent.lang_of(name), name)
+
+    def test_aliases(self):
+        self.assertEqual(agent.lang_of("py"), "python")
+        self.assertEqual(agent.lang_of("python3"), "python")
+        self.assertEqual(agent.lang_of("js"), "javascript")
+        self.assertEqual(agent.lang_of("node"), "javascript")
+        self.assertEqual(agent.lang_of("sh"), "bash")
+        self.assertEqual(agent.lang_of("shell"), "bash")
+        self.assertEqual(agent.lang_of("c++"), "cpp")
+        self.assertEqual(agent.lang_of("cc"), "cpp")
+        self.assertEqual(agent.lang_of("golang"), "go")
+        self.assertEqual(agent.lang_of("rs"), "rust")
+
+    def test_case_insensitive(self):
+        self.assertEqual(agent.lang_of("Python"), "python")
+        self.assertEqual(agent.lang_of("JS"), "javascript")
+
+    def test_unknown_language(self):
+        self.assertIsNone(agent.lang_of("fortran"))
+        self.assertIsNone(agent.lang_of(""))
+        self.assertIsNone(agent.lang_of(None))
+
+
+# ------------------------------------------------------------------ skills
+
+class TestSkills(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self._orig = agent.SKILL_DIRS
+        agent.SKILL_DIRS = [self.tmpdir]
+        # Create a skill with frontmatter
+        skill_dir = os.path.join(self.tmpdir, "my-skill")
+        os.makedirs(skill_dir)
+        with open(os.path.join(skill_dir, "SKILL.md"), "w") as f:
+            f.write('---\nname: myskill\ndescription: "A test skill"\n---\nDo the thing.\n')
+
+    def tearDown(self):
+        agent.SKILL_DIRS = self._orig
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_skills_parses_frontmatter(self):
+        sk = agent.skills()
+        self.assertIn("myskill", sk)
+        self.assertEqual(sk["myskill"]["description"], "A test skill")
+        self.assertEqual(sk["myskill"]["body"], "Do the thing.")
+
+    def test_use_skill_missing_name(self):
+        result = agent.use_skill("nonexistent-skill")
+        self.assertIn("error", result)
+        self.assertIn("no skill named", result["error"])
+
+
+# ------------------------------------------------------------------ memory
+
+class TestMemory(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self._orig_memory = agent.MEMORY
+        self._orig_state = agent.STATE
+        agent.MEMORY = os.path.join(self.tmpdir, "memory.md")
+        agent.STATE = self.tmpdir
+
+    def tearDown(self):
+        agent.MEMORY = self._orig_memory
+        agent.STATE = self._orig_state
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_remember_and_memory(self):
+        result = agent.remember("likes Python")
+        self.assertTrue(result["ok"])
+        items = agent.memory()
+        self.assertEqual(len(items), 1)
+        self.assertIn("likes Python", items[0])
+
+    def test_remember_deduplication(self):
+        agent.remember("likes Python")
+        result = agent.remember("likes Python")
+        self.assertEqual(result["note"], "already remembered")
+        self.assertEqual(len(agent.memory()), 1)
+
+    def test_forget_valid_index(self):
+        agent.remember("fact one")
+        agent.remember("fact two")
+        self.assertTrue(agent.forget(1))
+        items = agent.memory()
+        self.assertEqual(len(items), 1)
+        self.assertIn("fact two", items[0])
+
+    def test_forget_bad_index(self):
+        agent.remember("only fact")
+        self.assertFalse(agent.forget(0))
+        self.assertFalse(agent.forget(99))
+
+    def test_memory_empty(self):
+        self.assertEqual(agent.memory(), [])
+
+
+# ------------------------------------------------------------------ list_files / read_file path safety
+
+class TestFileAccess(unittest.TestCase):
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        # A normal text file
+        with open(os.path.join(self.root, "hello.txt"), "w") as f:
+            f.write("hello world")
+        # A binary file
+        with open(os.path.join(self.root, "binary.bin"), "wb") as f:
+            f.write(b"\x00\x01\x02binary content")
+        # A symlink pointing outside
+        self.outside = tempfile.mkdtemp()
+        with open(os.path.join(self.outside, "secret.txt"), "w") as f:
+            f.write("secret data")
+        os.symlink(
+            os.path.join(self.outside, "secret.txt"),
+            os.path.join(self.root, "escape_link"),
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+        shutil.rmtree(self.outside, ignore_errors=True)
+
+    def test_list_files_normal(self):
+        result = agent.list_files(".", self.root)
+        self.assertIn("files", result)
+        names = [f.split()[0] for f in result["files"]]
+        self.assertIn("hello.txt", names)
+
+    def test_list_files_parent_traversal(self):
+        result = agent.list_files("../", self.root)
+        self.assertIn("error", result)
+
+    def test_list_files_absolute_path(self):
+        result = agent.list_files("/etc", self.root)
+        self.assertIn("error", result)
+
+    def test_read_file_normal(self):
+        result = agent.read_file("hello.txt", self.root)
+        self.assertEqual(result["text"], "hello world")
+
+    def test_read_file_parent_traversal(self):
+        result = agent.read_file("../../../etc/passwd", self.root)
+        self.assertIn("error", result)
+
+    def test_read_file_absolute_path(self):
+        result = agent.read_file("/etc/passwd", self.root)
+        self.assertIn("error", result)
+
+    def test_read_file_symlink_outside(self):
+        result = agent.read_file("escape_link", self.root)
+        self.assertIn("error", result)
+
+    def test_list_files_symlink_outside(self):
+        os.symlink(self.outside, os.path.join(self.root, "link_dir"))
+        result = agent.list_files("link_dir", self.root)
+        self.assertIn("error", result)
+
+    def test_read_file_binary(self):
+        result = agent.read_file("binary.bin", self.root)
+        self.assertIn("error", result)
+        self.assertIn("binary", result["error"])
+
+
+# ------------------------------------------------------------------ _Text HTML parser
+
+class TestTextHTMLParser(unittest.TestCase):
+
+    def test_drops_script_and_style(self):
+        html = "<html><script>alert(1)</script><style>.x{}</style><p>Hello</p></html>"
+        p = agent._Text()
+        p.feed(html)
+        text = "".join(p.out)
+        self.assertNotIn("alert", text)
+        self.assertNotIn(".x{}", text)
+        self.assertIn("Hello", text)
+
+    def test_keeps_title(self):
+        html = "<html><head><title>My Page</title></head><body><p>body</p></body></html>"
+        p = agent._Text()
+        p.feed(html)
+        self.assertEqual(p.title.strip(), "My Page")
+        self.assertIn("body", "".join(p.out))
+
+
+# ------------------------------------------------------------------ save_setting
+
+class TestSaveSetting(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.config_path = os.path.join(self.tmpdir, "config.env")
+        self._orig_config = providers.CONFIG
+        providers.CONFIG = self.config_path
+
+    def tearDown(self):
+        providers.CONFIG = self._orig_config
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_unknown_setting_name(self):
+        result = agent.save_setting("unknown_key", "somevalue")
+        self.assertIn("unknown setting", result)
+
+    def test_value_with_spaces_rejected(self):
+        result = agent.save_setting("tavily", "has a space")
+        self.assertIn("does not look like", result)
+
+    def test_valid_save_creates_file_mode_600(self):
+        result = agent.save_setting("tavily", "tvly-abc123XYZ789")
+        self.assertIn("saved", result)
+        self.assertTrue(os.path.exists(self.config_path))
+        mode = stat.S_IMODE(os.stat(self.config_path).st_mode)
+        self.assertEqual(mode, 0o600)
+
+
+# ------------------------------------------------------------------ chat CRUD
+
+class TestChatCRUD(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self._orig_chats = agent.CHATS
+        self._orig_artifacts = agent.ARTIFACTS
+        agent.CHATS = self.tmpdir
+        agent.ARTIFACTS = os.path.join(self.tmpdir, "artifacts")
+
+    def tearDown(self):
+        agent.CHATS = self._orig_chats
+        agent.ARTIFACTS = self._orig_artifacts
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_save_and_get_chat(self):
+        chat = {
+            "id": "chat-0001",
+            "log": [{"role": "user", "content": "hi"}],
+        }
+        saved = agent.save_chat(chat)
+        self.assertEqual(saved["id"], "chat-0001")
+        got = agent.get_chat("chat-0001")
+        self.assertIsNotNone(got)
+        self.assertEqual(got["id"], "chat-0001")
+
+    def test_list_chats(self):
+        agent.save_chat({"id": "chat-aaaa", "log": [{"role": "user", "content": "a"}], "at": 1000})
+        agent.save_chat({"id": "chat-bbbb", "log": [{"role": "user", "content": "b"}], "at": 2000})
+        listing = agent.list_chats()
+        self.assertEqual(len(listing), 2)
+        # Newest first
+        self.assertEqual(listing[0]["id"], "chat-bbbb")
+
+    def test_delete_chat(self):
+        agent.save_chat({"id": "chat-del1", "log": []})
+        self.assertTrue(agent.delete_chat("chat-del1"))
+        self.assertIsNone(agent.get_chat("chat-del1"))
+
+    def test_data_image_dropped(self):
+        chat = {
+            "id": "chat-img1",
+            "log": [{"role": "assistant", "image": "data:image/png;base64,abc123"}],
+        }
+        saved = agent.save_chat(chat)
+        msg = saved["log"][0]
+        self.assertIsNone(msg["image"])
+        self.assertTrue(msg.get("imgGone"))
+
+    def test_bad_chat_id_raises(self):
+        with self.assertRaises(ValueError):
+            agent._chat_path("ab")  # too short
+        with self.assertRaises(ValueError):
+            agent._chat_path("bad id with spaces!!")
+
+
+# ------------------------------------------------------------------ summary
+
+class TestSummary(unittest.TestCase):
+
+    def test_web_search_summary(self):
+        s = agent.summary("web_search", {"query": "hello"}, {"engine": "Wikipedia", "results": [1, 2]})
+        self.assertIn("hello", s)
+        self.assertIn("2 results", s)
+
+    def test_read_url_summary(self):
+        s = agent.summary("read_url", {"url": "https://x.com"}, {"title": "X Page"})
+        self.assertIn("X Page", s)
+
+    def test_read_file_summary(self):
+        s = agent.summary("read_file", {"path": "foo.py"}, {})
+        self.assertIn("foo.py", s)
+
+    def test_list_files_summary(self):
+        s = agent.summary("list_files", {"path": "src"}, {"files": ["a", "b", "c"]})
+        self.assertIn("3 files", s)
+
+    def test_run_code_summary_with_exit(self):
+        s = agent.summary("run_code", {}, {"language": "python", "exit": 0, "seconds": 0.5})
+        self.assertIn("python", s)
+        self.assertIn("exit 0", s)
+
+    def test_run_code_summary_not_run(self):
+        s = agent.summary("run_code", {}, {"error": "not approved"})
+        self.assertIn("did not run", s)
+
+    def test_remember_summary(self):
+        s = agent.summary("remember", {"fact": "likes cats"}, {"ok": True})
+        self.assertIn("likes cats", s)
+
+    def test_use_skill_summary(self):
+        s = agent.summary("use_skill", {"name": "debug"}, {})
+        self.assertIn("debug", s)
+
+
+# ------------------------------------------------------------------ system_prompt
+
+class TestSystemPrompt(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self._orig_skill_dirs = agent.SKILL_DIRS
+        self._orig_memory = agent.MEMORY
+        agent.SKILL_DIRS = [self.tmpdir]
+        agent.MEMORY = os.path.join(self.tmpdir, "memory.md")
+
+    def tearDown(self):
+        agent.SKILL_DIRS = self._orig_skill_dirs
+        agent.MEMORY = self._orig_memory
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def test_mentions_only_passed_tools(self):
+        prompt = agent.system_prompt(tools=["web_search", "read_file"])
+        self.assertIn("web_search", prompt)
+        self.assertIn("read_file", prompt)
+        self.assertNotIn("run_code", prompt)
+        self.assertNotIn("remember", prompt)
+
+    def test_empty_tools(self):
+        prompt = agent.system_prompt(tools=[])
+        self.assertIn("AGX", prompt)
+        self.assertNotIn("web_search", prompt)
+        self.assertNotIn("run_code", prompt)
+
+    def test_run_code_mentioned_when_passed(self):
+        prompt = agent.system_prompt(tools=["run_code"])
+        self.assertIn("run_code", prompt)
+
+
+# ------------------------------------------------------------------ run_code (requires bwrap)
+
+@unittest.skipUnless(
+    shutil.which("bwrap") and shutil.which("python3"),
+    "bwrap and python3 required",
+)
+class TestRunCode(unittest.TestCase):
+
+    def test_python_hello_world(self):
+        result = agent.run_code("python", "print('hello world')")
+        self.assertEqual(result["exit"], 0)
+        self.assertIn("hello world", result["stdout"])
+
+    def test_python_reads_stdin(self):
+        code = "import sys; print(sys.stdin.read().strip().upper())"
+        result = agent.run_code("python", code, stdin="abc")
+        self.assertEqual(result["exit"], 0)
+        self.assertIn("ABC", result["stdout"])
+
+    def test_unsupported_language(self):
+        result = agent.run_code("cobol", "DISPLAY 'HI'.")
+        self.assertIn("error", result)
+        self.assertIn("unsupported", result["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()
