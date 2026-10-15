@@ -42,6 +42,7 @@ try:
     from rich.table import Table
     from rich.text import Text
     from rich.theme import Theme
+    import agxui
     RICH = True
 except ImportError:                      # plain output still works
     RICH = False
@@ -118,6 +119,9 @@ class Local:
 
     def ready(self):
         return [p for p in self.providers.PROVIDERS if self.providers.ready(p)]
+
+    def engines(self):
+        return [e["label"] for e in self.images.engines() if e["ready"] and not e["resting"]]
 
     def health(self):
         return self.api.health()
@@ -225,6 +229,9 @@ class Remote:
 
     def ready(self):
         return [p for p, ok in self.health()["providers"].items() if ok]
+
+    def engines(self):
+        return [k for k, ok in self.health()["images"].items() if ok]
 
     def health(self):
         return self._json("/v1/health")
@@ -344,6 +351,8 @@ def as_image_path(token):
 def wordmark():
     if not RICH:
         return "AGX"
+    if con.size.width >= 34:
+        return agxui.Logo().render(None)
     t = Text()
     t.append("  ▄▀█ █▀▀ ", style="fg")
     t.append("▀▄▀", style="acc")
@@ -398,26 +407,29 @@ def stream_reply(gen, label="AGX"):
             err.print(f"agx: {error}")
         return text, model, error
 
-    def view(spin_text):
+    sh = agxui.Shimmer(detail=lambda: short_model(model))
+
+    def view():
         if not text:
-            return Spinner("dots", text=Text(" " + spin_text, style="mute"), style="accent")
-        h = max(6, con.size.height - 4)
-        return Group(Text(f"● {label} · {model}", style="dim"),
-                     Markdown(_fit_tail(text, h, con.size.width), code_theme="monokai"))
+            return sh
+        sh.verb = "Writing"
+        h = max(6, con.size.height - 5)
+        body = Markdown(_fit_tail(text, h, con.size.width - 4), code_theme="monokai")
+        g = Table.grid(padding=0)
+        g.add_column(width=2)
+        g.add_column(ratio=1)
+        g.add_row(Text("● ", style="dim"), body)
+        return Group(g, Text(""), sh)
     stopped = False
-    with Live(view("thinking…"), console=con, transient=True, refresh_per_second=12,
-              vertical_overflow="crop") as live:
+    from rich.live import Live
+    with Live(console=con, transient=True, refresh_per_second=24, vertical_overflow="crop",
+              get_renderable=view):
         try:
-            last = 0.0
             for kind, val in gen:
                 if kind == "model":
                     model = val
-                    live.update(view(f"answering · {val}"))
                 elif kind == "delta":
                     text += val
-                    if time.time() - last > 0.06:
-                        live.update(view(""))
-                        last = time.time()
                 elif kind == "error":
                     error = val
         except KeyboardInterrupt:
@@ -427,30 +439,41 @@ def stream_reply(gen, label="AGX"):
             except Exception:
                 pass
     secs = time.time() - t0
-    head = Text()
-    head.append("● ", style="bad" if error and not text else "accent")
-    head.append(label, style="bold fg")
-    if model:
-        head.append(f"  {model}", style="mute")
-    head.append(f" · {secs:.1f} s", style="dim")
-    con.print(head)
+    toks = max(1, len(text) // 4)
+    foot = " · ".join(b for b in (short_model(model, full=True), f"{secs:.1f} s",
+                                  f"~{toks} tokens" if text else "") if b)
     if text:
-        con.print(Markdown(text, code_theme="monokai"), width=min(con.size.width, 110))
+        agxui.answer(con, text, foot)
     if stopped:
-        con.print("[warn]stopped[/warn]")
+        con.print("  [warn]⎿  stopped[/warn]\n")
         error = error or "stopped"
     elif error:
-        con.print(f"[bad]{'cut off: ' if text else ''}{error}[/bad]")
-    con.print()
+        con.print(f"  [bad]⎿  {'cut off: ' if text else ''}{error}[/bad]\n")
     return text, model, error
 
 
-def spin(label):
-    """A spinner for work with no streamed output (images, status)."""
-    if RICH and con.is_terminal:
-        return con.status(Text(label, style="mute"), spinner="dots", spinner_style="accent")
-    import contextlib
-    return contextlib.nullcontext()
+def short_model(ref, full=False):
+    """'nvidia/nvidia/nemotron-3-ultra-550b-a55b' -> 'nemotron-3-ultra-550b-a55b via nvidia'."""
+    if not ref:
+        return ""
+    prov, _, m = ref.partition("/")
+    name = m.rsplit("/", 1)[-1] if m else prov
+    return f"{name} via {prov}" if full and m else name
+
+
+import contextlib
+
+
+@contextlib.contextmanager
+def spin(label, verbs=None):
+    """The shimmering status line for work with no streamed output."""
+    if not (RICH and con.is_terminal):
+        yield
+        return
+    from rich.live import Live
+    sh = agxui.Shimmer(verbs=verbs or ["Working"], detail=label, hint="")
+    with Live(console=con, transient=True, refresh_per_second=24, get_renderable=lambda: sh):
+        yield
 
 
 # ================================================================== chats on disk
@@ -545,7 +568,7 @@ def draw(be, prompt, opt, show=True):
     for k in range(n):
         seed = opt["seed"] + k if opt["seed"] else None
         count = f" {k + 1}/{n}" if n > 1 else ""
-        with spin(f"drawing{count} · {prompt[:60]}"):
+        with spin(f"{prompt[:48]}{'…' if len(prompt) > 48 else ''}{count}", agxui.DRAW_VERBS if RICH else None):
             try:
                 meta = be.image(prompt, opt["engine"], opt["aspect"], seed, opt["enhance"])
             except RuntimeError as e:
@@ -617,7 +640,7 @@ def cmd_models(be, filt=""):
 
 
 def cmd_status(be):
-    with spin("checking providers…"):
+    with spin("providers and engines", ["Checking"] if RICH else None):
         h = be.health()
         try:
             urllib.request.urlopen(DASH + "/login", timeout=3)
@@ -746,23 +769,11 @@ ALIASES = {"/imagine": "/img", "/draw": "/img", "/image": "/img", "/quit": "/exi
            "/clear": "/new", "/m": "/model", "/h": "/help", "/?": "/help", "/edit": "/remix"}
 
 
-def make_session(be, s):
-    """A prompt_toolkit prompt with history, completion and a status bar,
-    or None to fall back to input()."""
-    if not sys.stdin.isatty():
-        return None
-    try:
-        from prompt_toolkit import PromptSession
-        from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
-        from prompt_toolkit.completion import Completer, Completion, PathCompleter
-        from prompt_toolkit.document import Document
-        from prompt_toolkit.formatted_text import HTML
-        from prompt_toolkit.history import FileHistory
-        from prompt_toolkit.key_binding import KeyBindings
-        from prompt_toolkit.styles import Style
-    except ImportError:
-        return None
-
+def make_completer(be):
+    """Slash commands with what they do, model names after /model, and file
+    paths after /see, /attach and /remix."""
+    from prompt_toolkit.completion import Completer, Completion, PathCompleter
+    from prompt_toolkit.document import Document
     paths = PathCompleter(expanduser=True)
     model_ids = []
 
@@ -789,6 +800,44 @@ def make_session(be, s):
             m = re.match(r"^/(see|attach|remix|edit)\s+(\S*)$", text)
             if m:
                 yield from paths.get_completions(Document(m.group(2)), ev)
+    return C()
+
+
+def make_box(be, s):
+    """The bordered input box (agxui.InputBox), or None to fall back."""
+    if not (RICH and sys.stdin.isatty() and sys.stdout.isatty()) or os.environ.get("AGX_SIMPLE"):
+        return None
+    try:
+        def title():
+            att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
+            return f"{s['model']}{att}{' · instructions set' if s.get('system') else ''}"
+
+        def status():
+            n = sum(1 for m in s["log"] if m["role"] == "user")
+            return [("class:label", "  agx"), ("class:hint", f"  {n} message{'s' if n != 1 else ''} · "
+                                                              f"{'remote ' + be.where if be.remote else 'local'}")]
+        os.makedirs(STATE, exist_ok=True)
+        return agxui.InputBox(os.path.join(STATE, "agx-history"), make_completer(be), title, status,
+                              placeholder="Ask anything · /img to draw · drop a picture to ask about it")
+    except Exception as e:                # an old prompt_toolkit: use the plain prompt
+        err.print(f"[dim](simple prompt: {e})[/dim]")
+        return None
+
+
+def make_session(be, s):
+    """A plain prompt_toolkit prompt with history, completion and a status
+    bar, or None to fall back to input()."""
+    if not sys.stdin.isatty():
+        return None
+    try:
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+        from prompt_toolkit.formatted_text import HTML
+        from prompt_toolkit.history import FileHistory
+        from prompt_toolkit.key_binding import KeyBindings
+        from prompt_toolkit.styles import Style
+    except ImportError:
+        return None
 
     kb = KeyBindings()
 
@@ -818,13 +867,23 @@ def make_session(be, s):
 
     os.makedirs(STATE, exist_ok=True)
     return PromptSession(history=FileHistory(os.path.join(STATE, "agx-history")),
-                         auto_suggest=AutoSuggestFromHistory(), completer=C(),
+                         auto_suggest=AutoSuggestFromHistory(), completer=make_completer(be),
                          complete_while_typing=True, key_bindings=kb, style=style,
                          bottom_toolbar=toolbar, message=HTML("<prompt>› </prompt>"),
                          enable_history_search=False, mouse_support=False)
 
 
 def banner(be, s):
+    if RICH and con.is_terminal:
+        con.print()
+        agxui.intro(con)
+        try:
+            ready, engines = be.ready(), be.engines()
+        except Exception as e:
+            ready, engines = [], []
+            con.print(f"  [bad]{e}[/bad]")
+        agxui.welcome(con, be.where, ready, engines, s["model"])
+        return
     con.print()
     con.print(wordmark())
     try:
@@ -858,21 +917,29 @@ def ask(be, s, text, attach=None):
 
 
 def repl(be, s):
-    session = make_session(be, s)
+    box = make_box(be, s)
+    session = None if box else make_session(be, s)
     banner(be, s)
     if s["log"]:
         con.print(f"[mute]carrying on: {s.get('title', '')} ({sum(m['role'] == 'user' for m in s['log'])} messages)[/mute]\n")
     while True:
         try:
-            line = session.prompt() if session else input("› ")
+            if box:
+                line = box.ask()
+                if line is None:
+                    raise EOFError
+            else:
+                line = session.prompt() if session else input("› ")
         except KeyboardInterrupt:
             continue
         except EOFError:
-            con.print("[dim]bye[/dim]")
+            con.print("[dim]  see you · agx -c picks this chat back up[/dim]")
             return
         line = line.strip()
         if not line:
             continue
+        if box:
+            agxui.you(con, line, s.get("attach") if not line.startswith("/") else None)
         if line.startswith("/"):
             if handle(be, s, line) == "exit":
                 return
@@ -927,7 +994,7 @@ def handle(be, s, line):
         if not src:
             con.print("[warn]nothing to remix: /remix pic.jpg make it night (or draw one with /img first)[/warn]")
             return
-        with spin(f"remixing {os.path.basename(src)} · reading it, then drawing"):
+        with spin(f"remixing {os.path.basename(src)}", ["Looking closely", "Describing it", "Redrawing"] if RICH else None):
             try:
                 meta = be.remix(src, " ".join(words))
             except (RuntimeError, OSError) as e:
@@ -1153,7 +1220,7 @@ def main(argv):
     elif cmd in ("remix", "edit"):
         if not sub or not os.path.exists(os.path.expanduser(sub[0])):
             die('agx remix <picture> "what to change"')
-        with spin("remixing · reading the picture, then drawing"):
+        with spin("remixing", ["Looking closely", "Describing it", "Redrawing"] if RICH else None):
             try:
                 meta = be.remix(os.path.expanduser(sub[0]), " ".join(sub[1:]))
             except (RuntimeError, OSError) as e:
