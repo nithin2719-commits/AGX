@@ -130,6 +130,9 @@ agx -c
 
 When agx starts, it shows the home screen:
 
+<img src="../assets/terminal-home.png" alt="The full-screen home: the AGX logo at the top left, the welcome line, a card with Start here, Ready and Recent, and the input box at the bottom" width="100%">
+
+
 - **Logo**: The AGX logo sits at the top left. The letters jump in one after another, bob in a wave, and a light sweeps across them. While nothing else is on screen the wave and light repeat every six seconds.
 - **Welcome line**: Below the logo: "Welcome to AGX".
 - **Info card**: A full-width card with three sections:
