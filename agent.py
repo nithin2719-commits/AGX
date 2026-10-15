@@ -636,6 +636,55 @@ def summary(name, args, result):
     return name
 
 
+# Some models, now and then, write a tool call as text instead of making it:
+#   <tool_call> <function=read_url> <parameter=url> https://… </tool_call>
+#   <tool_call>{"name": "read_url", "arguments": {"url": "https://…"}}</tool_call>
+MARKERS = ("<tool_call", "<function=")
+
+
+def shown_upto(text):
+    """How much of streamed text can be shown: everything before a written
+    tool call, and nothing that might turn out to be the start of one.
+    Returns (length, whether a tool call has started)."""
+    cut = min((text.find(m) for m in MARKERS if m in text), default=-1)
+    if cut >= 0:
+        return cut, True
+    for k in range(min(len(text), max(map(len, MARKERS)) - 1), 0, -1):
+        if any(m.startswith(text[-k:]) for m in MARKERS):
+            return len(text) - k, False
+    return len(text), False
+
+
+def text_tool_calls(text, known=None):
+    """Tool calls written as text, as [(name, args)]; only names in `known`."""
+    out = []
+    for block in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.S) or [text]:
+        block = block.strip()
+        m = re.search(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", block, re.S)
+        if m:
+            args = {}
+            for k, v in re.findall(r"<parameter=([\w.-]+)>\s*(.*?)\s*(?=</parameter>|<parameter=|</function>|$)",
+                                   m.group(2), re.S):
+                args[k] = int(v) if v.isdigit() else v
+            name = m.group(1)
+        else:
+            try:
+                j = json.loads(block)
+            except ValueError:
+                continue
+            if not isinstance(j, dict):
+                continue
+            name, args = j.get("name"), j.get("arguments") or j.get("parameters") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+        if name and (known is None or name in known) and isinstance(args, dict):
+            out.append((name, args))
+    return out
+
+
 def run(messages, tools=None, approve=None, cwd=None, max_steps=8):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
@@ -659,6 +708,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8):
     for step in range(max_steps):
         for prov, model in list(candidates):
             got_text, calls, t0 = False, None, time.time()
+            said, shown, held = "", 0, False
             try:
                 for kind, val in _stream_tools(prov, model, convo, schemas if step < max_steps - 1 else []):
                     if announced != (prov, model):
@@ -668,7 +718,12 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8):
                         yield "model", f"{prov}/{model}"
                     if kind == "delta":
                         got_text = True
-                        yield "delta", val
+                        said += val
+                        if not held:
+                            upto, held = shown_upto(said)
+                            if upto > shown:
+                                yield "delta", said[shown:upto]
+                                shown = upto
                     else:
                         calls = val
                 break
@@ -684,6 +739,14 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8):
         else:
             yield "error", "every tool-capable model failed just now; try again in a minute"
             return
+        rest = said[shown:]
+        if not calls and rest:
+            written = text_tool_calls(rest, set(names)) if held else []
+            if written:
+                calls = [{"id": f"text_{step}_{i}", "name": n, "arguments": json.dumps(a)}
+                         for i, (n, a) in enumerate(written)]
+            else:
+                yield "delta", rest
         if not calls:
             yield "done", ""
             return
