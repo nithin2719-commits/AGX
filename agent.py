@@ -114,13 +114,32 @@ TOOLS = {
                 {"items": {"type": "array", "items": {"type": "object", "properties": {
                     "text": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "doing", "done"]}},
                     "required": ["text", "status"]}}}, ["items"]),
+    "search_chats": _fn("search_chats", "Search the user's earlier chats (terminal, web and phone) for words, to "
+                        "recall what was discussed or decided before. Returns matching chats with a snippet.",
+                        {"query": {"type": "string"}}, ["query"]),
+    "delegate": _fn("delegate", "Hand up to three independent subtasks to helper agents that work in parallel, "
+                    "each with a fresh context and read-only tools (web search, reading pages and files, searching "
+                    "code, past chats). Each returns its own answer. Use it for research with separate parts; give "
+                    "every task all the context it needs, as the helpers cannot see this chat.",
+                    {"tasks": {"type": "array", "items": {"type": "string"}}}, ["tasks"]),
+    "make_skill": _fn("make_skill", "Save a reusable skill: instructions for a kind of task you have just worked "
+                      "out how to do well, so you (and the user, as /name) can use it next time. name: lowercase "
+                      "words joined by hyphens. Write the instructions as steps, general rather than about this one "
+                      "case. Saving under an existing name of your own updates it.",
+                      {"name": {"type": "string"}, "description": {"type": "string", "description": "one line"},
+                       "instructions": {"type": "string"}}, ["name", "description", "instructions"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
                     "functions and methods, one per line. Call it first on a coding task in a folder you have not "
                     "seen; focus (part of a path) narrows it.", {"focus": {"type": "string"}}, []),
 }
 # Plan mode: look, never touch.
 PLAN_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
-              "todo", "use_skill")
+              "todo", "use_skill", "search_chats", "delegate")
+# What a helper agent from delegate may use: read-only, and no helpers of its own.
+HELPER_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
+                "search_chats", "use_skill")
+HELPERS, HELPER_STEPS = 3, 10
+USER_SKILLS = os.path.expanduser("~/.agx/skills")
 PLAN_PROMPT = ("You are in PLAN MODE: do not change anything. Investigate with your read-only tools, then answer "
                "with a short, numbered plan: what you would change, in which files, and how you would check it "
                "works. Keep the plan in the todo checklist too. The user leaves plan mode to carry it out.")
@@ -1023,7 +1042,8 @@ def artifacts(cid):
 
 
 # ------------------------------------------------------------------ settings
-SETTINGS = {"tavily": "TAVILY_API_KEY", "brave": "BRAVE_API_KEY", "searxng": "SEARXNG_URL"}
+SETTINGS = {"tavily": "TAVILY_API_KEY", "brave": "BRAVE_API_KEY", "searxng": "SEARXNG_URL",
+            "telegram": "TELEGRAM_BOT_TOKEN"}
 
 
 def save_setting(name, value):
@@ -1033,7 +1053,7 @@ def save_setting(name, value):
     value = (value or "").strip()
     if not var:
         return f"unknown setting {name!r} (one of {', '.join(SETTINGS)})"
-    if not re.match(r"^[A-Za-z0-9._~+/=:-]{6,400}$", value):
+    if not re.match(r"^[A-Za-z0-9._~+/=:_-]{6,400}$", value):
         return "that does not look like a key or URL"
     try:
         with open(providers.CONFIG, encoding="utf-8") as f:
@@ -1083,6 +1103,14 @@ def system_prompt(cwd=None, tools=()):
     if "edit_file" in tools or "write_file" in tools:
         lines.append("- after each edit or write a quick syntax check runs; if its result says the check failed, "
                      "fix that before going on.")
+    if "search_chats" in tools:
+        lines.append("- search_chats when the user refers to something from an earlier conversation.")
+    if "delegate" in tools:
+        lines.append("- delegate to split research with separate parts across helper agents working in parallel.")
+    if "make_skill" in tools:
+        lines.append("- make_skill after you have worked out a method for a kind of task that will come up again "
+                     "(and the user is likely to want it), so it is a skill next time. Do not save one for "
+                     "trivial or one-off things.")
     if "todo" in tools:
         lines.append("- todo for any task with three or more steps: write the checklist first, keep exactly one "
                      "item doing, tick items off as you finish them, and do not stop while items are left unless "
@@ -1212,7 +1240,103 @@ def _check(result, root):
     return result
 
 
+def search_chats(query, limit=8, skip=None):
+    """Earlier chats that contain the words of `query`, best first, each
+    with a snippet around the first match."""
+    words = [w for w in re.findall(r"\w+", (query or "").lower()) if len(w) > 1][:8]
+    if not words:
+        return {"error": "say what to look for"}
+    try:
+        names = [n for n in os.listdir(CHATS) if n.endswith(".json")]
+    except OSError:
+        names = []
+    hits = []
+    for n in names:
+        try:
+            with open(os.path.join(CHATS, n), encoding="utf-8") as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if skip and c.get("id") == skip:
+            continue
+        parts = [str(c.get("title") or "")] + [m.get("content") for m in c.get("log", [])
+                                                 if isinstance(m.get("content"), str)]
+        text = "\n".join(parts)
+        low = text.lower()
+        score = sum(low.count(w) for w in words) + 3 * sum(w in str(c.get("title") or "").lower() for w in words)
+        if not score or not all(w in low for w in words[:3]):
+            continue
+        at = low.find(words[0])
+        snippet = re.sub(r"\s+", " ", text[max(0, at - 120):at + 200]).strip()
+        hits.append((score, c.get("at") or 0, {"id": c.get("id"), "title": c.get("title"), "project": c.get("project"),
+                                                "when": time.strftime("%Y-%m-%d", time.localtime((c.get("at") or 0) / 1000)),
+                                                "snippet": snippet}))
+    hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
+    return {"query": query, "count": len(hits), "results": [h[2] for h in hits[:limit]]}
+
+
+def delegate(tasks, cwd=None):
+    """Run up to HELPERS subtasks at once, each a fresh agent with read-only
+    tools, and return what each found."""
+    import threading
+    tasks = [str(t).strip()[:4000] for t in (tasks if isinstance(tasks, list) else [tasks]) if str(t).strip()][:HELPERS]
+    if not tasks:
+        return {"error": "give one to three tasks"}
+    out = [None] * len(tasks)
+
+    def work(i, task):
+        text, used, error = "", [], ""
+        try:
+            for kind, val in run([{"role": "user", "content": task}], tools=HELPER_TOOLS, cwd=cwd,
+                                 max_steps=HELPER_STEPS):
+                if kind == "delta":
+                    text += val
+                elif kind == "tool_done":
+                    used.append(val["summary"])
+                elif kind == "error":
+                    error = val
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+        out[i] = {"task": task[:200], "answer": text.strip()[:12000] or f"(no answer: {error or 'empty'})",
+                  "steps": used[:20]}
+    threads = [threading.Thread(target=work, args=(i, t), daemon=True) for i, t in enumerate(tasks)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=600)
+    return {"results": [r or {"task": tasks[i][:200], "answer": "(still working after 10 minutes)"}
+                        for i, r in enumerate(out)]}
+
+
+def make_skill(name, description, instructions):
+    """Save (or update) one of the assistant's own skills in ~/.agx/skills.
+    Built-in skills are never overwritten."""
+    slug = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")[:40]
+    body = (instructions or "").strip()
+    desc = re.sub(r"\s+", " ", (description or "").strip())[:200]
+    if not slug or not body or not desc:
+        return {"error": "a skill needs a name, a one-line description and instructions"}
+    if len(body) > 12000:
+        return {"error": "keep a skill under 12 000 characters"}
+    builtin = os.path.join(SKILL_DIRS[0], slug)
+    if os.path.isdir(builtin):
+        return {"error": f"{slug} is a built-in skill; pick another name"}
+    d = os.path.join(USER_SKILLS, slug)
+    existed = os.path.isfile(os.path.join(d, "SKILL.md"))
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write(f"---\nname: {slug}\ndescription: {json.dumps(desc)[1:-1]}\n---\n{body}\n")
+    return {"name": slug, "updated" if existed else "created": True, "path": os.path.join(d, "SKILL.md"),
+            "use": f"/{slug} in agx, or use_skill"}
+
+
 def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
+    if name == "search_chats":
+        return search_chats(args.get("query", ""), skip=(ctx or {}).get("chat_id"))
+    if name == "delegate":
+        return delegate(args.get("tasks"), cwd)
+    if name == "make_skill":
+        return make_skill(args.get("name", ""), args.get("description", ""), args.get("instructions", ""))
     if name == "todo":
         items = todo_items(args.get("items"))
         if ctx is not None:
@@ -1279,6 +1403,15 @@ def summary(name, args, result):
     if name == "todo":
         items = result.get("items") or []
         return f"checklist · {sum(i['status'] == 'done' for i in items)}/{len(items)} done"
+    if name == "search_chats":
+        return f"searched past chats for “{args.get('query', '')}” · {result.get('count', 0)} found"
+    if name == "delegate":
+        rs = result.get("results") or []
+        return f"handed {len(rs)} task{'s' if len(rs) != 1 else ''} to helper agents" if rs else "could not delegate"
+    if name == "make_skill":
+        if result.get("error"):
+            return f"did not save the skill: {result['error'][:80]}"
+        return f"{'updated' if result.get('updated') else 'saved'} the skill /{result.get('name')}"
     if name == "repo_map":
         if result.get("error"):
             return "could not map the code"
