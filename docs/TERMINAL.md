@@ -91,6 +91,22 @@ agx "Explain the difference between TCP and UDP."
 
 When standard input or standard output is not a terminal (for example, in a pipeline or a script), `agx` answers once and exits without entering the full-screen interface.
 
+### One coding task from a script: `agx exec`
+
+`agx exec` gives the assistant one task in the current folder and asks no
+questions, for scripts, git hooks and CI. On its own it may read, search and
+answer but changes nothing; `--auto` lets it create and edit files; `--yes` also
+lets it run commands (tests, builds, git). `--plan` makes it plan without
+changing anything, and `--json` prints `{"text", "model", "tools", "todo",
+"error"}` instead of streaming. The task can come on stdin, and `@path` works in
+it. It exits with 1 when no model could answer.
+
+```bash
+agx exec --yes "the tests fail: fix the code, not the tests, and run them until they pass"
+agx exec --plan "how would you add OAuth login to this app?"
+git diff | agx exec --json "review this diff for bugs" | jq -r .text
+```
+
 ### Piping standard input
 
 When `agx` detects that standard input is not a terminal, it reads stdin and appends it to the prompt inside a fenced code block:
@@ -237,6 +253,8 @@ Resizing the terminal window, switching tabs, or switching splits causes a full 
 | Ctrl+C | Clears the input box. Pressing Ctrl+C twice on an empty box quits. While a reply is streaming, stops the reply. |
 | Ctrl+D | Quits when the input box is empty. |
 | Esc | Stops a reply in progress. |
+| Shift+Tab | Switches how much the assistant may do alone: **ask** (asks before each edit and command), **auto** (makes edits without asking and shows each diff; still asks before commands), **plan** (reads and plans, changes nothing). The mode shows on the input box. |
+| `@` | Completes a file path; `@path` in a message pulls that file into it (up to six files, 40 000 characters each, only inside the working folder). |
 | Mouse wheel | Scrolls the conversation. |
 | PgUp / PgDn | Pages through the conversation. |
 | Ctrl+Home | Jumps to the top of the conversation. |
@@ -514,6 +532,9 @@ All slash commands can be typed directly into the input box. Typing `/` at the s
 | `/projects` | *(none)* | Lists projects with their goals. |
 | `/routines` | *(none)* | Lists routines: schedule, next run, last result. |
 | `/routine add name \| when \| what` | *(none)* | Adds a routine; `/routine run`, `log`, `on`, `off`, `delete name` manage it ([ROUTINES.md](ROUTINES.md)). |
+| `/mode [ask\|auto\|plan]` | *(none)* | Shows or sets the mode; with no name it moves to the next one, like Shift+Tab. |
+| `/todo [clear]` | *(none)* | Shows the assistant's checklist for this chat, or clears it. |
+| `/map [part of a path]` | *(none)* | Shows the map of the code in the working folder: each source file with its classes and functions. |
 | `/goal [text]` | *(none)* | Sets or shows the open project's goal. |
 | `/note [text]` | *(none)* | Adds a note to the open project, or lists its notes. |
 | `/retry` | *(none)* | Retries the previous user prompt, discarding the previous assistant response. |

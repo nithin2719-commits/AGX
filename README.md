@@ -100,13 +100,19 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
   `/code-review`, `/write-tests`, `/diagram` (drawn as a Mermaid diagram in the
   web app), `/webapp`, `/learn`, `/study`, `/sql`, `/git` … and your own in
   `~/.agx/skills`.
-- **A coding agent**: searches the codebase, writes and edits files as diffs you
-  approve, runs your tests and git, reads your `AGENTS.md`, and `/undo`s its last
-  change.
+- **A coding agent**: searches the codebase and maps it, writes and edits files
+  as diffs, runs your tests and git, reads your `AGENTS.md`, and `/undo`s its last
+  change. <kbd>Shift</kbd>+<kbd>Tab</kbd> switches **ask** / **auto** (edits
+  without asking) / **plan** (changes nothing); it keeps a live **checklist** on
+  long tasks, syntax-checks every file it touches, works up to 40 steps per
+  message, and `@file` pulls a file into a message. `agx exec --yes "fix the
+  failing tests"` does a task with no questions, for scripts and CI.
 - **Projects** that keep a goal, notes, files and chats together:
   `agx project lab-records` picks up where you stopped, any day, and the web
   app's Projects page shows the same ones.
 - **Saved conversations** shared by the terminal and the web app.
+
+<img src="assets/terminal-coding.png" alt="agx in auto mode after a task: a ticked-off checklist, the variance and stdev functions it added, the four tests it wrote and the passing test run, on a free NVIDIA model" width="100%">
 
 Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
 
@@ -325,6 +331,7 @@ bash stop.sh                        # stop every agent
 - [x] Assistant with web search, files, sandboxed code, memory and skills
 - [x] Projects and scheduled routines
 - [x] Coding agent: search, diff edits, run tests, undo
+- [x] Plan and auto modes, a live checklist, repo map, checks after edits, `agx exec`
 - [x] Projects and routines in the web app
 - [ ] Ask a whole folder of notes and PDFs, with cited answers
 - [ ] Compare models side by side

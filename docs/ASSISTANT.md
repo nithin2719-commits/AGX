@@ -107,6 +107,33 @@ backed up first, so **`/undo`** takes back the last one (`/undo list` shows
 recent ones). The web app and the API don't write files or run commands, and
 routines never run commands.
 
+What makes it hold up on long tasks, with free models:
+
+- **Modes** (Shift+Tab or `/mode`): *ask* asks before each edit and command;
+  *auto* makes edits without asking and shows each diff, but still asks before
+  commands; *plan* only reads and searches, then writes a numbered plan.
+- **A checklist** (`todo`): for anything with three or more steps it writes a
+  checklist first and ticks items off as it goes. You see one live copy;
+  `/todo` shows it later, and it is saved with the chat, so `agx -c` carries on
+  with it.
+- **Up to 40 tool steps per message** (`AGX_STEPS`). At the limit it stops
+  calling tools and says what is done and what is left, so "go on" continues.
+- **It remembers its own work**: each new message tells it which tools it used
+  on earlier turns (what it read, edited and ran), not only what it said.
+- **A repo map** (`repo_map`, `/map`): every source file with its classes and
+  functions, so a small model sees the shape of the codebase before it reads.
+- **Checks after every change** (`checks.py`): Python, JSON, TOML, YAML, HTML,
+  shell and JavaScript files are syntax-checked as soon as they are written or
+  edited; a failed check goes straight back to it to fix.
+- **Edits that land**: when the text it quotes is off by indentation or spaces
+  at the ends of lines, the edit is still applied if it matches exactly one
+  place (re-indented to fit), and it is told so; two possible places are
+  refused.
+- **Context that fits**: on a long run the oldest tool output is shortened
+  first (`AGX_CONTEXT_CHARS`, 160 000 by default); the latest six stay whole.
+- **`@file`** in a message pulls that file in; **`agx exec`** runs one task
+  with no questions for scripts and CI (see [TERMINAL.md](TERMINAL.md)).
+
 ## Projects
 
 A project keeps its context so you can come back to it any day:
