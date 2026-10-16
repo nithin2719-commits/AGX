@@ -12,6 +12,10 @@ from unittest import mock
 import agent
 import providers
 
+# Every file the tests write goes through the undo backup: keep those backups
+# in a throwaway folder, never in the real state/undo.
+agent.UNDO = os.path.join(tempfile.mkdtemp(prefix="agx-test-undo-"), "undo")
+
 
 # ------------------------------------------------------------------ code_blocks
 
@@ -682,3 +686,99 @@ class TestGoogleForms(unittest.TestCase):
         with mock.patch("api._fetch", return_value=b"<html><body>Sign in to continue</body></html>"):
             r = agent.read_url("https://docs.google.com/forms/d/e/abc/viewform")
         self.assertIn("sign-in", r["error"])
+
+
+class TestCodingTools(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.old_undo = agent.UNDO
+        agent.UNDO = os.path.join(self.root, ".undo-store")
+        os.makedirs(os.path.join(self.root, "src"))
+        with open(os.path.join(self.root, "src", "calc.py"), "w") as f:
+            f.write("def add(a, b):\n    return a - b\n\n\ndef twice(x):\n    return add(x, x)\n")
+        with open(os.path.join(self.root, "README.md"), "w") as f:
+            f.write("# calc\nadd numbers\n")
+
+    def tearDown(self):
+        agent.UNDO = self.old_undo
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_search_finds_file_and_line(self):
+        r = agent.search_files(r"def \w+", ".", self.root)
+        self.assertIn("src/calc.py:1:def add(a, b):", r["matches"])
+        self.assertEqual(r["count"], 2)
+        self.assertEqual(agent.search_files("add", ".", self.root, glob="*.md")["matches"], ["README.md:2:add numbers"])
+        self.assertIn("error", agent.search_files("x", "../..", self.root))
+
+    def test_search_without_ripgrep(self):
+        with mock.patch("shutil.which", return_value=None):
+            r = agent.search_files("RETURN", ".", self.root, ignore_case=True)
+        self.assertEqual(sorted(r["matches"]), ["src/calc.py:2:    return a - b", "src/calc.py:6:    return add(x, x)"])
+
+    def test_find_files(self):
+        self.assertEqual(agent.find_files("**/*.py", self.root)["files"], ["src/calc.py"])
+        self.assertEqual(agent.find_files("*.md", self.root)["files"], ["README.md"])
+
+    def test_read_a_range(self):
+        r = agent.read_file("src/calc.py", self.root, offset=5, limit=2)
+        self.assertEqual((r["first_line"], r["last_line"], r["lines"]), (5, 6, 6))
+        self.assertEqual(r["text"], "def twice(x):\n    return add(x, x)\n")
+
+    def test_edit_replaces_once_and_returns_a_diff(self):
+        r = agent.edit_file("src/calc.py", "return a - b", "return a + b", self.root)
+        self.assertEqual((r["added"], r["removed"], r["replacements"]), (1, 1, 1))
+        self.assertIn("+    return a + b", r["diff"])
+        with open(os.path.join(self.root, "src", "calc.py")) as f:
+            self.assertIn("return a + b", f.read())
+
+    def test_edit_refuses_missing_or_ambiguous_text(self):
+        self.assertIn("not in the file", agent.edit_file("src/calc.py", "nope", "x", self.root)["error"])
+        self.assertIn("2 times", agent.edit_file("src/calc.py", "return", "yield", self.root)["error"])
+        self.assertEqual(agent.edit_file("src/calc.py", "return", "yield", self.root, replace_all=True)["replacements"], 2)
+        self.assertIn("error", agent.edit_file("../x.py", "a", "b", self.root))
+
+    def test_edit_needs_approval_and_shows_the_diff_first(self):
+        seen = {}
+
+        def approve(kind, args):
+            seen.update(args)
+            return False
+        r = agent.run_tool("edit_file", {"path": "src/calc.py", "old_text": "a - b", "new_text": "a + b"}, approve, self.root)
+        self.assertIn("error", r)
+        self.assertIn("+    return a + b", seen["diff"])
+        with open(os.path.join(self.root, "src", "calc.py")) as f:
+            self.assertIn("a - b", f.read())
+
+    def test_undo_restores_an_edit_and_removes_a_new_file(self):
+        agent.edit_file("src/calc.py", "a - b", "a + b", self.root)
+        agent.write_file("new.txt", "hello", self.root)
+        self.assertTrue(agent.undo_last()["removed"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "new.txt")))
+        self.assertTrue(agent.undo_last()["restored"])
+        with open(os.path.join(self.root, "src", "calc.py")) as f:
+            self.assertIn("a - b", f.read())
+        self.assertIsNone(agent.undo_last())
+
+    def test_run_command_output_exit_and_folder(self):
+        r = agent.run_command("pwd && echo out && exit 3", self.root)
+        self.assertEqual(r["exit"], 3)
+        self.assertIn(os.path.realpath(self.root), r["stdout"])
+        self.assertIn("out", r["stdout"])
+        r = agent.run_command("sleep 5", self.root, timeout=1)
+        self.assertIn("stopped after 1 s", r["error"])
+        self.assertIn("error", agent.run_command("  ", self.root))
+
+    def test_run_command_needs_approval(self):
+        r = agent.run_tool("run_command", {"command": "touch made"}, lambda k, a: False, self.root)
+        self.assertIn("error", r)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "made")))
+
+    def test_project_instructions_are_read(self):
+        with open(os.path.join(self.root, "AGENTS.md"), "w") as f:
+            f.write("Use tabs. Run make test.")
+        self.assertIn("Use tabs. Run make test.", agent.system_prompt(self.root, ["read_file"]))
+        self.assertNotIn("Use tabs", agent.system_prompt(self.root, ["web_search"]))
+
+    def test_routines_never_get_shell_commands(self):
+        self.assertNotIn("run_command", agent.UNATTENDED)
+        self.assertIn("edit_file", agent.UNATTENDED)
