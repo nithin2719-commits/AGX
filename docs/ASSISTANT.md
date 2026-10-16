@@ -201,6 +201,28 @@ Every fenced code block in an answer is saved as an artifact under
 In the web app each runnable block has **Run**, HTML blocks have **Preview**,
 and Mermaid blocks are drawn as diagrams (with **Code** to see the source).
 
+## Like a personal agent
+
+Beyond one chat, the assistant works the way personal agents do:
+
+- **It recalls earlier chats** (`search_chats`): "what did we decide about the
+  thesis references?" finds the chat, from the terminal, the web or the phone,
+  and quotes it.
+- **It hands out work** (`delegate`): research with separate parts goes to up
+  to three helper agents that work in parallel, each with a fresh context and
+  read-only tools (web, pages, files, code search, past chats); it then checks
+  and combines what they found. Helpers cannot change anything or start helpers
+  of their own.
+- **It learns skills** (`make_skill`): after working out how to do a kind of
+  task that will come up again, it saves the method as a skill in
+  `~/.agx/skills/<name>/SKILL.md`. Next time it loads it, and you can call it
+  as `/name`. It never overwrites a built-in skill; delete the folder to drop
+  one.
+- **It is on your phone**: a Telegram bot that only answers chats you paired,
+  with the same memory, skills and past chats ([TELEGRAM.md](TELEGRAM.md)).
+- **It works on a schedule** with [routines](ROUTINES.md), and remembers
+  things about you (below).
+
 ## Memory
 
 The assistant keeps a short list of facts about you in `state/memory.md` and

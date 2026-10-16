@@ -1,0 +1,62 @@
+# AGX on Telegram
+
+Text your AGX from your phone, wherever you are, like messaging a person. The
+dashboard service answers, so your machine just needs to be on and online; no
+public address, port forwarding or webhook (it long-polls Telegram).
+
+## Set it up (two minutes)
+
+1. In Telegram, open **@BotFather**, send `/newbot`, pick a name and a
+   username, and copy the token it gives you (`123456789:AA…`).
+2. On your machine:
+
+   ```bash
+   agx telegram setup 123456789:AA…     # checks the token with Telegram, saves it to config.env (mode 600)
+   agx down && agx up                   # restart the dashboard service so it starts answering
+   agx telegram pair                    # prints a six-digit code, good for 10 minutes
+   ```
+
+3. Open your bot in Telegram and send it the code. It answers "Paired ✓".
+
+That chat now talks to your AGX. Pair more chats (a second phone, a group) the
+same way. `agx telegram status` shows the bot and the paired chats;
+`agx telegram unpair` removes them all (or `unpair <chat id>` one).
+
+## Who it answers
+
+Only paired chats. Anyone else who finds the bot gets one line saying it is
+private (at most once every ten minutes), and nothing they send reaches the
+assistant or your machine. A pairing code works once and expires after ten
+minutes.
+
+## What it can do from the phone
+
+The assistant gets its safe tools: web search and reading pages, memory,
+skills, searching your past chats, helper agents for research with several
+parts, its checklist, and saving new skills. It does **not** write files, edit
+code or run commands from a phone; do that in `agx`, where you see and approve
+each change.
+
+| Send | Does |
+|---|---|
+| any message | a reply from the assistant with its tools; the tools it used are listed under the answer |
+| a photo (with a question as the caption) | a vision model looks at it |
+| `/img a fox in the snow, watercolour` | draws it and sends the picture |
+| `/routines` | your routines and when they run next |
+| `/run morning-brief` | runs a routine now and sends its report |
+| `/new` | starts a fresh chat |
+| `/stop` | stops the reply in progress |
+| `/help` | this list |
+
+Phone chats are saved with the others (state/chats), so they show up in the
+web app's sidebar with a paper-plane icon, and the assistant can recall them
+from any device with `search_chats`.
+
+## Running it
+
+The dashboard service runs the gateway whenever a token is set
+(`AGX_TELEGRAM=0` turns it off). Only one gateway runs at a time: a second one
+(say `agx telegram run` in a terminal, which answers in the foreground) sees
+the lock and stops. Replies are sent as Telegram HTML (tgformat.py turns the
+Markdown into it and splits long answers), and as plain text if Telegram
+refuses the markup.

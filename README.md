@@ -49,6 +49,9 @@ images). A free NVIDIA key adds the fastest models and FLUX image generation.
   pick up any day where you stopped, in the terminal or the web app.
 - **It works while you don't.** [Routines](#routines) run on a schedule:
   "every day at 8am, put today's AI news in brief.md".
+- **It's a personal agent.** Text it on [Telegram](docs/TELEGRAM.md) (paired
+  chats only); it recalls your earlier chats, splits research across helper
+  agents working in parallel, and saves what it learns as new skills.
 - **One install, three ways in.** A full-screen terminal app, a web app with
   image mode and a gallery, and an OpenAI-compatible API for anything else.
 - **Pictures too.** FLUX images in seconds, drawn right in the terminal.
@@ -110,11 +113,28 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
 - **Projects** that keep a goal, notes, files and chats together:
   `agx project lab-records` picks up where you stopped, any day, and the web
   app's Projects page shows the same ones.
-- **Saved conversations** shared by the terminal and the web app.
+- **Saved conversations** shared by the terminal, the web app and Telegram, and
+  searchable by the assistant itself.
+- **Helper agents** for research with several parts, and **skills it writes
+  itself** (`~/.agx/skills`) once it has worked out how to do something.
 
 <img src="assets/terminal-coding.png" alt="agx in auto mode after a task: a ticked-off checklist, the variance and stdev functions it added, the four tests it wrote and the passing test run, on a free NVIDIA model" width="100%">
 
 Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
+
+## On your phone
+
+Make a bot with @BotFather, then:
+
+```bash
+agx telegram setup <token>     # checks and saves it
+agx telegram pair              # a six-digit code: send it to your bot
+```
+
+Now you can text your AGX from anywhere: ask, `/img` a picture, send a photo
+with a question, `/run` a routine. Only paired chats are answered, and from a
+phone it never writes files or runs commands. More in
+[docs/TELEGRAM.md](docs/TELEGRAM.md).
 
 ## Routines
 
@@ -332,6 +352,7 @@ bash stop.sh                        # stop every agent
 - [x] Projects and scheduled routines
 - [x] Coding agent: search, diff edits, run tests, undo
 - [x] Plan and auto modes, a live checklist, repo map, checks after edits, `agx exec`
+- [x] Telegram, helper agents, skills it writes itself, searching past chats
 - [x] Projects and routines in the web app
 - [ ] Ask a whole folder of notes and PDFs, with cited answers
 - [ ] Compare models side by side
