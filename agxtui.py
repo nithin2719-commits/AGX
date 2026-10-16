@@ -22,7 +22,7 @@ still coming is queued).
 """
 import asyncio, io, os, queue, random, re, shutil, subprocess, sys, threading, time
 
-from prompt_toolkit.application import Application
+from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import ANSI, to_formatted_text
@@ -953,18 +953,32 @@ class TUI:
             return [("class:border", "╭─"), ("class:glyph", f" {g}"),
                     ("class:label", f" {s.get('model', 'auto')}{att}{' · instructions set' if s.get('system') else ''} ")]
 
+        names = {}
+
+        def project_name():
+            """The open project by its name (s keeps the slug)."""
+            slug = s.get("project")
+            if slug and slug not in names:
+                rec = agx._store().get_project(slug)
+                names[slug] = rec["name"] if rec else slug
+            return names.get(slug, "")
+
         def hints_left():
             if self.note_text and time.time() - self.last_cc < 2.0:
                 return [("class:warn", "  " + self.note_text)]
             self.note_text = ""
             n = sum(1 for m in s.get("log") or [] if m.get("role") == "user")
             where = "remote " + self.be.where if self.be.remote else "local"
-            proj = [("class:brandx", "  ◆ "), ("class:label", s["project"])] if s.get("project") else []
+            proj = [("class:brandx", "  ◆ "), ("class:label", project_name())] if s.get("project") else []
             return [("class:label", "  agx")] + proj + [("class:hint", f"  {n} message{'s' if n != 1 else ''} · {where}")]
 
         def hints_right():
             pairs = ([("esc", "stop"), ("pgup", "scroll"), ("enter", "queue")] if self.busy else
                      [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("drag", "copy"), ("pgup", "scroll")])
+            # drop hints from the end rather than run into the left side
+            room = get_app().output.get_size().columns - sum(get_cwidth(t) for _, t in hints_left()) - 3
+            while pairs and sum(len(k) + len(v) + 3 for k, v in pairs) > room:
+                pairs = pairs[:-1]
             out = []
             for k, v in pairs:
                 out += [("class:key", k), ("class:hint", f" {v}  ")]
@@ -987,7 +1001,7 @@ class TUI:
             g = agxui.GLYPHS[int(t / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
             out = [("", " " * (MARGIN + 1)), ("class:glyph", g + " "), ("class:brand", "AG"), ("class:brandx", "X")]
             if s.get("project"):
-                out += [("class:hint", "  ·  "), ("class:brandx", "◆ "), ("class:label", s["project"])]
+                out += [("class:hint", "  ·  "), ("class:brandx", "◆ "), ("class:label", project_name())]
             title = (s.get("title") or "").strip()
             if title:
                 out += [("class:hint", "  ·  "), ("class:label", title[:70] + ("…" if len(title) > 70 else ""))]
