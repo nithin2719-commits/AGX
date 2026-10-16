@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-10-16
+
+### Added
+- Telegram (tgbot.py, docs/TELEGRAM.md): text your AGX from your phone. `agx telegram setup <token>`, `pair` (a one-time six-digit code), `status`, `unpair`, `run`. The dashboard service answers paired chats only, by long polling; strangers get one line that the bot is private. From a phone the assistant has its safe tools (web, pages, memory, skills, past chats, helpers, checklist) and never writes files or runs commands. `/img`, photos with a question, `/routines`, `/run`, `/new`, `/stop`. Replies are Telegram HTML (tgformat.py), split to fit.
+- `search_chats`: the assistant searches your earlier chats (terminal, web, phone) to recall what was said or decided.
+- `delegate`: up to three helper agents work on separate parts of a task in parallel, each with a fresh context and read-only tools, and report back.
+- `make_skill`: the assistant saves a method it worked out as a new skill in `~/.agx/skills` (never over a built-in one), usable as `/name` next time.
+- The web chat gets search_chats, delegate, make_skill and the checklist too; phone chats show with their own icon in the sidebar.
+- tests/test_agents.py and tests/test_tgformat.py.
+
 ## [0.8.0] - 2026-10-16
 
 ### Added
