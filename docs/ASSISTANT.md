@@ -134,6 +134,15 @@ done; its file tools work in the project's folder.
 | `/note text` | adds a note; `/note` alone lists them |
 | `agx -p name` | starts agx in a project |
 
+The web app shows the same projects on its **Projects** page. A project's page
+has its goal (click Edit to change it), an **Ask about this project** box that
+starts a chat inside it, its chats, a notes timeline you can add to, its files
+(click one to read it) and its routines. In a web chat inside a project the
+assistant reads the goal, the notes and the file list, can list, read and
+search the project's own folder (no other folder), and adds notes; it does not
+write files from the web, which stays with the terminal, where you approve each
+change.
+
 ## Routines
 
 The assistant can also work on a schedule, with nobody watching: see

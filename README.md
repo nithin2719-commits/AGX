@@ -46,8 +46,7 @@ images). A free NVIDIA key adds the fastest models and FLUX image generation.
   edits files as diffs you approve, runs your tests and git, and can undo its
   own changes — plus web search, a sandbox, memory and 28 skills.
 - **It keeps your work.** Projects hold a goal, notes, files and chats, so you
-  pick up any day where you stopped. Chats are shared by the terminal and the
-  web app.
+  pick up any day where you stopped, in the terminal or the web app.
 - **It works while you don't.** [Routines](#routines) run on a schedule:
   "every day at 8am, put today's AI news in brief.md".
 - **One install, three ways in.** A full-screen terminal app, a web app with
@@ -105,7 +104,8 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
   approve, runs your tests and git, reads your `AGENTS.md`, and `/undo`s its last
   change.
 - **Projects** that keep a goal, notes, files and chats together:
-  `agx project lab-records` picks up where you stopped, any day.
+  `agx project lab-records` picks up where you stopped, any day, and the web
+  app's Projects page shows the same ones.
 - **Saved conversations** shared by the terminal and the web app.
 
 Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
@@ -128,6 +128,12 @@ agx routine run morning-brief    # run one now and watch it
 Nobody is there to approve, so a routine writes files only in its own folder
 (or its project's) and runs code only in the sandbox. More in
 [docs/ROUTINES.md](docs/ROUTINES.md).
+
+The web app has the same routines on its **Routines** page: switch one on or
+off, run it now, read its reports, or write a new one. The form reads the
+schedule as you type and tells you when the first run will be.
+
+<img src="assets/web-routines.png" alt="The Routines page: each routine with an on/off switch, its schedule, the next and last run with a coloured status, and Run now, Reports, edit and delete" width="100%">
 
 ## The terminal
 
@@ -187,6 +193,14 @@ The full guide is in [docs/TERMINAL.md](docs/TERMINAL.md).
 <td align="center"><sub><b>The crew.</b> Each project as a conversation with its agents, with tasks, plan and commits beside it.</sub></td>
 </tr>
 <tr>
+<td width="50%"><img src="assets/web-projects.png" alt="A project page: its goal, an ask box, its chats and routines, a notes timeline and its files"></td>
+<td width="50%"><img src="assets/web-routine-form.png" alt="The new routine form: name, a schedule read back as Mon, Thu at 19:00 with the first run date, example schedules, what to do and an optional project"></td>
+</tr>
+<tr>
+<td align="center"><sub><b>Projects.</b> A goal, notes, files and chats that carry over; ask inside one and the assistant reads all of it.</sub></td>
+<td align="center"><sub><b>Routines</b> in plain words, checked as you type.</sub></td>
+</tr>
+<tr>
 <td width="50%"><img src="assets/web-lightbox.jpg" alt="An image opened large with its prompt, engine, model, size, seed and time, and Download, Vary, Remix, Ask about it, Use prompt and Delete"></td>
 <td width="50%" align="center"><img src="assets/web-mobile.jpg" alt="The gallery on a phone, two columns of pictures with short captions" width="62%"></td>
 </tr>
@@ -198,8 +212,9 @@ The full guide is in [docs/TERMINAL.md](docs/TERMINAL.md).
 
 Replies stream with a live "thinking" line and can be stopped with <kbd>Esc</kbd>;
 the last exchange can be retried or edited; Markdown renders tables, task lists,
-links and code with copy and live HTML preview. Chats are kept in the browser,
-grouped by day. It works on a phone too.
+links and code with copy and live HTML preview. Chats are saved on your machine,
+shared with the terminal and grouped by day. <kbd>Ctrl</kbd>+<kbd>K</kbd> jumps to any
+page, project, routine or chat. It works on a phone too.
 
 ## The API
 
@@ -310,7 +325,7 @@ bash stop.sh                        # stop every agent
 - [x] Assistant with web search, files, sandboxed code, memory and skills
 - [x] Projects and scheduled routines
 - [x] Coding agent: search, diff edits, run tests, undo
-- [ ] Projects and routines in the web app
+- [x] Projects and routines in the web app
 - [ ] Ask a whole folder of notes and PDFs, with cited answers
 - [ ] Compare models side by side
 - [ ] Full-resolution pictures in Ghostty and WezTerm's full-screen mode

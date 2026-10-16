@@ -18,6 +18,13 @@ agx routine off morning-brief      # pause it (on resumes, delete removes it)
 Inside `agx` the same commands work as `/routines` and `/routine run …`; add one
 with `/routine add name | every day at 8am | what to do`.
 
+In the web app (`localhost:8765`) they are on the **Routines** page: each one
+with an on/off switch, its schedule, when it runs next and how the last run
+went, **Run now**, its **Reports** (newest first, rendered) and edit and delete.
+**New routine** opens a form that reads the schedule as you type and shows the
+first run, or says what is wrong with it. A project's page lists its routines
+and has an **Add routine** button.
+
 ## Schedules
 
 Write them the way you would say them:
