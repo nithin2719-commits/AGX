@@ -47,6 +47,14 @@
   <symbol id="i-chat2" viewBox="0 0 24 24"><path d="M5 18.5l-1.5 2V6.5a2 2 0 012-2h13a2 2 0 012 2v9a2 2 0 01-2 2H6z"/><path d="M8 9.5h8M8 13h5"/></symbol>
   <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5S14.4 18.1 12 20.5M12 3.5C9.6 5.9 8.4 8.7 8.4 12s1.2 6.1 3.6 8.5"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-9 8.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 012-2h4l2 2.5h7a2 2 0 012 2v7.5a2 2 0 01-2 2h-13a2 2 0 01-2-2z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4.5 11V9.5a3 3 0 013-3h11.5M16 3.5l3 3-3 3M19.5 13v1.5a3 3 0 01-3 3H5M8 20.5l-3-3 3-3"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M6.5 3.5h11a2 2 0 012 2v9l-6 6h-7a2 2 0 01-2-2v-13a2 2 0 012-2z"/><path d="M19.5 14.5h-4a2 2 0 00-2 2v4M8.5 8.5h7M8.5 12h4"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5.5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3.5H7.5a2 2 0 00-2 2v13a2 2 0 002 2h9a2 2 0 002-2V8z"/><path d="M14 3.5V8h4.5M9 12.5h6M9 16h4"/></symbol>
 </svg>
 
 <div class="boot" id="boot" aria-hidden="true">
@@ -59,11 +67,15 @@
 <aside class="side" id="side" aria-label="AGX">
   <div class="side-top">
     <a class="brand" href="#/" aria-label="AGX home"><span class="mark">AG<span class="x">X</span></span></a>
+    <span class="grow"></span>
+    <button class="ibtn" data-do="kOpen" aria-label="Go to (Ctrl+K)" data-tip="Go to · Ctrl K"><svg class="i"><use href="#i-search"/></svg></button>
     <button class="ibtn" data-do="toggleSide" aria-label="Close sidebar" data-tip="Close sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
   </div>
   <button class="newchat" data-do="newChat"><svg class="i"><use href="#i-pen"/></svg>New chat</button>
   <nav class="side-nav" aria-label="Views">
     <a class="nav" href="#/" data-nav="chat"><svg class="i"><use href="#i-chat"/></svg>Chat</a>
+    <a class="nav" href="#/projects" data-nav="projects"><svg class="i"><use href="#i-folder"/></svg>Projects<span class="nav-count" id="projcount"></span></a>
+    <a class="nav" href="#/routines" data-nav="routines"><svg class="i"><use href="#i-repeat"/></svg>Routines<span class="nav-count" id="rtcount"></span><span class="nav-badge" id="rtbadge" hidden></span></a>
     <a class="nav" href="#/images" data-nav="images"><svg class="i"><use href="#i-image"/></svg>Images<span class="nav-count" id="imgcount"></span></a>
     <a class="nav" href="#/crew" data-nav="crew"><svg class="i"><use href="#i-pulse"/></svg>Crew<span class="nav-badge" id="crewbadge" hidden></span></a>
     <a class="nav" href="#/api" data-nav="api"><svg class="i"><use href="#i-code"/></svg>API &amp; terminal</a>
@@ -74,8 +86,8 @@
       <div id="sideagents"></div>
     </section>
     <section class="side-sec" aria-labelledby="h-projects">
-      <h2 class="side-h" id="h-projects">Projects
-        <button class="ibtn xs" data-do="openAdd" aria-label="Add project" data-tip="Add project"><svg class="i"><use href="#i-plus"/></svg></button></h2>
+      <h2 class="side-h" id="h-projects">Crew repos
+        <button class="ibtn xs" data-do="openAdd" aria-label="Add a repo for the crew" data-tip="Add a repo"><svg class="i"><use href="#i-plus"/></svg></button></h2>
       <div id="sideprojects"></div>
     </section>
     <section class="side-sec" aria-labelledby="h-chats">
@@ -95,7 +107,7 @@
   <section class="view" id="view-chat" aria-label="Chat">
     <header class="vbar clean">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
-      <div class="vtitle"><b id="chattitle">New chat</b><span id="chatmode"></span></div>
+      <div class="vtitle"><b id="chattitle">New chat</b><a class="projtag" id="chatproj" hidden></a><span id="chatmode"></span></div>
       <button class="ibtn" data-do="newChat" aria-label="New chat" data-tip="New chat"><svg class="i"><use href="#i-pen"/></svg></button>
       <button class="ibtn" data-do="toggleKeys" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
     </header>
@@ -103,7 +115,7 @@
       <div class="chat-scroll" id="chatscroll">
         <div class="greet" id="greet">
           <h1 id="greeth">Good evening</h1>
-          <p>Your own free models, picked for the job. Choose what you're working on below.</p>
+          <p id="greetp">Your own free models, picked for the job. Choose what you're working on below.</p>
         </div>
         <div class="wslog" id="wslog" aria-live="polite"></div>
       </div>
@@ -179,7 +191,7 @@
           <button class="btn primary" data-act="cycle"><svg class="i"><use href="#i-cycle"/></svg>Auto cycle</button>
           <button class="btn" data-act="team"><svg class="i"><use href="#i-play"/></svg>Run team</button>
           <a class="btn" href="/office" target="_blank" rel="noopener"><svg class="i"><use href="#i-grid"/></svg>Pixel office</a>
-          <button class="btn" data-do="openAdd"><svg class="i"><use href="#i-plus"/></svg>Add project</button>
+          <button class="btn" data-do="openAdd"><svg class="i"><use href="#i-plus"/></svg>Add repo</button>
           <button class="btn" data-do="openModels"><svg class="i"><use href="#i-sliders"/></svg>Agent models</button>
           <span class="grow"></span>
           <button class="btn danger" data-act="stop_all"><svg class="i"><use href="#i-stop"/></svg>Stop all</button>
@@ -194,6 +206,112 @@
           <section class="card" aria-labelledby="h-queue"><h2 id="h-queue">Queue</h2><div id="tasklist"></div></section>
           <section class="card" aria-labelledby="h-feed"><h2 id="h-feed">Activity</h2><div id="feed"></div></section>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Projects: a goal, notes, files and chats that carry over (the ones agx project opens) -->
+  <section class="view" id="view-projects" aria-label="Projects" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Projects</b><span>Shared with agx project in the terminal</span></div>
+      <button class="btn primary sm" data-do="newProject"><svg class="i"><use href="#i-plus"/></svg>New project</button>
+    </header>
+    <div class="vscroll">
+      <div class="pwrap">
+        <div class="phero">
+          <h1>Projects</h1>
+          <p>Each one keeps a goal, running notes, its own folder of files and its chats. The assistant reads all of it
+            when you ask inside a project, and picks up where the notes leave off.</p>
+        </div>
+        <div class="pgrid" id="projgrid" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- One project -->
+  <section class="view" id="view-project" aria-label="Project" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <a class="ibtn" href="#/projects" aria-label="All projects" data-tip="All projects"><svg class="i"><use href="#i-back"/></svg></a>
+      <div class="vtitle"><b id="pjtitle">Project</b><span id="pjsub"></span></div>
+      <button class="ibtn" data-do="projDelete" aria-label="Delete project" data-tip="Delete project"><svg class="i"><use href="#i-trash"/></svg></button>
+      <button class="btn sm" data-do="rtNewForProject"><svg class="i"><use href="#i-repeat"/></svg>Add routine</button>
+    </header>
+    <div class="vscroll">
+      <div class="pwrap pj" id="pjpage">
+        <div class="pj-hero">
+          <p class="pj-kicker"><svg class="i"><use href="#i-folder"/></svg>Project</p>
+          <h1 id="pjname"></h1>
+          <div class="pj-goal" id="pjgoal">
+            <div class="pj-goal-show">
+              <svg class="i"><use href="#i-target"/></svg>
+              <p id="pjgoaltext"></p>
+              <button class="btn sm plain" data-do="goalEdit">Edit</button>
+            </div>
+            <div class="pj-goal-edit" hidden>
+              <label class="sr" for="pjgoalin">Goal</label>
+              <textarea id="pjgoalin" rows="2" placeholder="What is this project for? The assistant works towards it."></textarea>
+              <div class="row"><span class="grow"></span>
+                <button class="btn sm" data-do="goalCancel">Cancel</button>
+                <button class="btn sm primary" data-do="goalSave">Save goal</button></div>
+            </div>
+          </div>
+        </div>
+        <div class="pj-ask">
+          <label class="sr" for="pjq">Ask inside this project</label>
+          <textarea id="pjq" rows="1" placeholder="Ask about this project…"></textarea>
+          <button class="c-send" data-do="projAsk" aria-label="Start a chat in this project"><svg class="i"><use href="#i-up"/></svg></button>
+        </div>
+        <p class="pj-askhint">Starts a chat that reads the goal, the notes and the files, and adds notes as it goes.</p>
+        <div class="pj-cols">
+          <div class="pj-main">
+            <section class="card" aria-labelledby="h-pjchats"><h2 id="h-pjchats">Chats</h2><div id="pjchats"></div></section>
+            <section class="card" aria-labelledby="h-pjrt"><h2 id="h-pjrt">Routines</h2><div id="pjroutines"></div></section>
+          </div>
+          <div class="pj-side">
+            <section class="card" aria-labelledby="h-pjnotes"><h2 id="h-pjnotes">Notes</h2>
+              <div class="pj-noteadd">
+                <label class="sr" for="pjnote">Add a note</label>
+                <input type="text" id="pjnote" placeholder="Add a note: a decision, what was done…">
+                <button class="ibtn" data-do="noteAdd" aria-label="Add note"><svg class="i"><use href="#i-plus"/></svg></button>
+              </div>
+              <ol class="pj-notes" id="pjnotes"></ol>
+            </section>
+            <section class="card" aria-labelledby="h-pjfiles"><h2 id="h-pjfiles">Files</h2>
+              <div id="pjfiles"></div>
+              <p class="pj-folder"><code id="pjfolder"></code>
+                <button class="ibtn xs" data-do="copyFolder" aria-label="Copy the folder path" data-tip="Copy path"><svg class="i"><use href="#i-copy"/></svg></button></p>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Routines: work the assistant does on its own, on a schedule -->
+  <section class="view" id="view-routines" aria-label="Routines" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Routines</b><span>Work AGX does on its own, on a schedule</span></div>
+      <button class="btn primary sm" data-do="rtNew"><svg class="i"><use href="#i-plus"/></svg>New routine</button>
+    </header>
+    <div class="vscroll">
+      <div class="pwrap">
+        <div class="phero">
+          <h1 id="rthead">Routines</h1>
+          <p id="rtsub"></p>
+        </div>
+        <div class="rlist" id="rtlist" aria-live="polite"></div>
+        <aside class="rt-how">
+          <h2>How a routine runs</h2>
+          <ul>
+            <li><svg class="i"><use href="#i-globe"/></svg><span>It searches the web, reads pages, remembers and uses skills, like a chat on Auto.</span></li>
+            <li><svg class="i"><use href="#i-folder"/></svg><span>Files go only in its own folder, or its project's. Code runs in the sandbox: no network, no home folder.</span></li>
+            <li><svg class="i"><use href="#i-term"/></svg><span>It never runs shell commands. Nobody is there to say yes.</span></li>
+            <li><svg class="i"><use href="#i-doc"/></svg><span>Each run saves a report here and sends a desktop notification. A project's routine adds a note to it.</span></li>
+          </ul>
+        </aside>
       </div>
     </div>
   </section>
@@ -248,7 +366,7 @@
 
 <div class="modal" id="m-add" role="dialog" aria-modal="true" aria-labelledby="m-add-t" hidden>
   <div class="modal-card">
-    <div class="modal-h"><h2 id="m-add-t">Add a project</h2>
+    <div class="modal-h"><h2 id="m-add-t">Add a repo for the crew</h2>
       <button class="ibtn" data-do="closeModal" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
     <div class="row">
       <input type="text" id="newpath" class="grow" placeholder="Path to a git repo, e.g. ~/Projects/mailflow" aria-label="Path of a project to add">
@@ -275,6 +393,55 @@
   </div>
 </div>
 
+<div class="modal" id="m-proj" role="dialog" aria-modal="true" aria-labelledby="m-proj-t" hidden>
+  <div class="modal-card narrow">
+    <div class="modal-h"><h2 id="m-proj-t">New project</h2>
+      <button class="ibtn" data-do="closeModal" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="form">
+      <label for="npname">Name</label>
+      <input type="text" id="npname" placeholder="e.g. Thesis literature review" maxlength="60" autocomplete="off">
+      <label for="npgoal">Goal <small>optional</small></label>
+      <textarea id="npgoal" rows="3" placeholder="What should it get done? The assistant works towards it and keeps notes."></textarea>
+      <div class="row form-acts"><span class="grow"></span>
+        <button class="btn" data-do="closeModal">Cancel</button>
+        <button class="btn primary" data-do="projCreate">Create project</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="m-rt" role="dialog" aria-modal="true" aria-labelledby="m-rt-t" hidden>
+  <div class="modal-card">
+    <div class="modal-h"><h2 id="m-rt-t">New routine</h2>
+      <button class="ibtn" data-do="closeModal" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="form">
+      <label for="rtname">Name</label>
+      <input type="text" id="rtname" placeholder="e.g. Morning brief" maxlength="60" autocomplete="off">
+      <label for="rtwhen">When</label>
+      <input type="text" id="rtwhen" placeholder="every day at 8am" autocomplete="off" aria-describedby="rtwhenp">
+      <p class="rt-when" id="rtwhenp" aria-live="polite"></p>
+      <div class="rt-eg" id="rteg"></div>
+      <label for="rtprompt">What it should do</label>
+      <textarea id="rtprompt" rows="5" placeholder="Search the news for new AI model releases and summarise the top 5 with links."></textarea>
+      <label for="rtproj">Project <small>optional: it reads the project and adds a note after each run</small></label>
+      <select id="rtproj"><option value="">None</option></select>
+      <div class="row form-acts"><span class="grow"></span>
+        <button class="btn" data-do="closeModal">Cancel</button>
+        <button class="btn primary" data-do="rtSave" id="rtsave">Save routine</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="m-rep" role="dialog" aria-modal="true" aria-labelledby="m-rep-t" hidden>
+  <div class="modal-card wide rep">
+    <div class="modal-h"><h2 id="m-rep-t">Reports</h2>
+      <button class="ibtn" data-do="closeModal" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="rep-cols">
+      <nav class="rep-list" id="replist" aria-label="Runs"></nav>
+      <article class="rep-body md" id="repbody"></article>
+    </div>
+  </div>
+</div>
+
 <div class="modal lightbox" id="m-img" role="dialog" aria-modal="true" aria-labelledby="m-img-t" hidden>
   <div class="lb-card">
     <div class="lb-pic"><img id="lbimg" alt=""></div>
@@ -285,6 +452,18 @@
       <dl class="lb-meta" id="lbmeta"></dl>
       <div class="lb-acts" id="lbacts"></div>
     </div>
+  </div>
+</div>
+
+<div class="modal kpal" id="m-k" role="dialog" aria-modal="true" aria-label="Go to" hidden>
+  <div class="k-card">
+    <div class="k-in"><svg class="i"><use href="#i-search"/></svg>
+      <label class="sr" for="kq">Go to</label>
+      <input type="text" id="kq" placeholder="Go to a project, routine, chat or page…" autocomplete="off"
+        role="combobox" aria-expanded="true" aria-controls="klist" aria-autocomplete="list">
+      <kbd>esc</kbd></div>
+    <div class="k-list" id="klist" role="listbox" aria-label="Places"></div>
+    <p class="k-foot"><kbd>↑</kbd><kbd>↓</kbd> move · <kbd>enter</kbd> open · <kbd>ctrl</kbd><kbd>k</kbd> anywhere</p>
   </div>
 </div>
 
