@@ -722,7 +722,7 @@ class TUI:
                 used.append(val["summary"])
                 with self.lock:
                     reply.note(Text("  ⎿  " + val["summary"], style="#f87171" if val.get("error") else DIM))
-                    if val["name"] == "run_code":
+                    if val["name"] in ("run_code", "run_command"):
                         panel = agx.run_panel(val.get("result") or {})
                         if panel is not None:
                             reply.note(panel)
@@ -827,6 +827,7 @@ class TUI:
         kb = KeyBindings()
         no_args = {"/help", "/new", "/models", "/status", "/history", "/crew", "/web", "/exit", "/retry",
                    "/copy", "/drop", "/gallery", "/code", "/clear", "/quit", "/artifacts", "/memory", "/skills",
+                   "/undo", "/routines", "/projects",
                    "/search", "/tools"}
 
         @kb.add("enter", filter=~asking)

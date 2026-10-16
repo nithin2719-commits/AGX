@@ -801,7 +801,7 @@ class InputBox:
             style="class:input", focus_on_click=True)
         kb = KeyBindings()
         no_args = {"/help", "/new", "/models", "/status", "/history", "/crew", "/web", "/exit",
-                   "/retry", "/copy", "/drop", "/gallery", "/code", "/clear", "/quit"}
+                   "/retry", "/copy", "/drop", "/gallery", "/code", "/clear", "/quit", "/undo", "/routines", "/projects"}
 
         @kb.add("enter")
         def _(e):

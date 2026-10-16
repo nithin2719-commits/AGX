@@ -22,8 +22,10 @@
   agx api [--show-token]       the API address, token and examples
   agx web | up | down          open the dashboard, start it, stop it
 
-The assistant has tools: it searches the web, reads and creates your files
-(after you say yes), runs code in a sandbox, remembers things and loads skills. Code blocks it
+The assistant has tools: it searches the web, searches and reads your files,
+writes and edits them and runs your tests and git (you approve each change),
+runs code in a sandbox, remembers things and loads skills. /undo takes back
+the last file change. Code blocks it
 writes are saved as artifacts: /artifacts, /run 1, /show 1, /write 1 file.
 Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
 
@@ -44,7 +46,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -510,7 +512,7 @@ def stream_reply(gen, label="AGX", info=None):
                 sh.verb, sh.detail = None, (lambda: short_model(model))
                 used.append(val["summary"])
                 view.note(Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
-                if val["name"] == "run_code":
+                if val["name"] in ("run_code", "run_command"):
                     panel = run_panel(val.get("result") or {})
                     if panel is not None:
                         view.note(panel)
@@ -628,6 +630,14 @@ def _approval(s, kind, args):
     root = work_root(s)
     path = args.get("path", "")
     where = root.replace(os.path.expanduser("~"), "~", 1)
+    if kind == "run_command":
+        cmd = args.get("command", "")
+        return (cmd, "bash"), f"Run this command in {where}?", "cmd:" + (cmd.split() or [""])[0]
+    if kind == "edit_file":
+        diff = args.get("diff", "")
+        plus = sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        minus = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
+        return (diff, "diff"), f"Apply this edit to {path} (+{plus} −{minus})?", "autowrite"
     if kind == "make_dir":
         return None, f"Create the folder {path} in {where}?", "autowrite"
     content = args.get("content", "")
@@ -644,6 +654,44 @@ def _approval(s, kind, args):
     return (shown, lexer), f"{what} {path} in {where} ({len(lines)} line{'s' if len(lines) != 1 else ''})?", "autowrite"
 
 
+def _ask_tui(preview, question, always):
+    from rich.syntax import Syntax
+    from rich.padding import Padding
+    if preview is not None:
+        TUI.note(Padding(Syntax(preview[0], preview[1], theme="monokai", line_numbers=preview[1] != "diff",
+                                word_wrap=True, background_color="default"), (0, 0, 0, 2)))
+    ans = TUI.confirm(question)
+    if ans == "a":
+        always()
+    return ans in ("y", "a")
+
+
+def _ask_inline(preview, question, always):
+    if not sys.stdin.isatty():
+        return False
+    live = LIVE["live"]
+    if live:
+        live.stop()
+    try:
+        if preview is not None:
+            if RICH:
+                from rich.syntax import Syntax
+                con.print(Syntax(preview[0], preview[1], theme="monokai", line_numbers=preview[1] != "diff",
+                                 word_wrap=True))
+            else:
+                print(preview[0])
+        ans = input(f"  {question} [Y/n/a=always] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        ans = "n"
+    finally:
+        if live:
+            live.start()
+    if ans in ("a", "always"):
+        always()
+        return True
+    return ans in ("", "y", "yes")
+
+
 def approver(s):
     """Ask before the assistant runs code, or creates or changes a file or a
     folder. The sandbox has no network and no access to your files, and file
@@ -651,6 +699,13 @@ def approver(s):
     do and say yes first. "a" stops asking for that kind for this chat."""
     def approve(kind, args):
         preview, question, switch = _approval(s, kind, args)
+        if switch.startswith("cmd:"):                   # "a" for a command allows that program for this chat
+            allowed = s.setdefault("allow_cmds", [])
+            if switch[4:] and switch[4:] in allowed:
+                return True
+            if TUI:
+                return _ask_tui(preview, question, lambda: allowed.append(switch[4:]))
+            return _ask_inline(preview, question, lambda: allowed.append(switch[4:]))
         if s.get(switch):
             return True
         if TUI:
@@ -1108,6 +1163,7 @@ COMMANDS = {
     "/write": "copy an artifact to a file: /write 1 main.py",
     "/tools": "the assistant's tools on or off: /tools off",
     "/autorun": "run code without asking each time: /autorun on",
+    "/undo": "take back the assistant's last file change (/undo list shows recent ones)",
     "/memory": "what AGX remembers about you",
     "/remember": "add to memory: /remember I use Arch and kitty",
     "/forget": "remove a memory: /forget 2",
@@ -1602,6 +1658,23 @@ def handle(be, s, line):
             return
         name, _, goal = arg.partition(":")               # /project lab-records: finish the DSA record
         open_project(be, s, name.strip(), goal.strip())
+    elif cmd == "/undo":
+        A = _store()
+        if arg == "list":
+            hist = A.undo_history(10)
+            if not hist:
+                con.print("[mute]nothing to undo[/mute]")
+            for i, e in enumerate(hist, 1):
+                when = time.strftime("%H:%M:%S", time.localtime(e["at"]))
+                con.print(f"  [acc]{i:>2}[/acc]  {e['path'].replace(os.path.expanduser('~'), '~', 1)}  "
+                          f"[dim]{when} · {'changed' if e['existed'] else 'created'}[/dim]")
+            return
+        done = A.undo_last()
+        if not done:
+            con.print("[mute]nothing to undo[/mute]")
+        else:
+            where = done["path"].replace(os.path.expanduser("~"), "~", 1)
+            con.print(f"[ok]↶[/ok] {'restored' if done.get('restored') else 'removed (it was new)'} {where}")
     elif cmd in ("/routines", "/routine"):
         if cmd == "/routines" or not arg:
             routine_cmd(be, s, ["list"])
