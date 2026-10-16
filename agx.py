@@ -9,6 +9,9 @@
   agx -m code "question"       pick the model: auto, a kind of work (code reason
                                cyber quick write), a size (small big vision) or an
                                exact model such as opencode/big-pickle
+  agx exec "task" [--auto|--yes] [--plan] [--json]   one coding task with no
+                               questions, for scripts and CI: alone it reads and
+                               answers; --auto edits files; --yes also runs commands
   agx img "prompt" [-a 16:9] [-e flux-dev] [-n 2] [--enhance] [-o out.jpg]
   agx remix pic.jpg "make it night"     redraw a picture with a change
   agx see pic.png ["question"]          ask about a picture
@@ -40,13 +43,17 @@ assistant does on its own, on a schedule (the dashboard service runs them):
   agx routine add <name> "every day at 8am" "what to do"   [-p project]
   agx routine run|log|on|off|delete <name> · agx routines lists them
 
+Coding: shift+tab switches ask / auto (edits without asking) / plan (changes
+nothing) · @path pulls a file into a message · /todo shows its checklist ·
+/map shows the code's files and symbols · /undo takes back the last change.
+
 Remote (another machine on your tailnet):
   AGX_URL=https://<machine>.<tailnet>.ts.net AGX_TOKEN=<token> agx
 """
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -136,11 +143,12 @@ class Local:
         import agent
         return bool(agent.tool_models())
 
-    def agent(self, messages, approve=None, cwd=None, project=None):
+    def agent(self, messages, approve=None, cwd=None, project=None, mode=None, ctx=None):
         """The assistant with tools: web search, your files, sandboxed code,
         memory, skills and projects (agent.py)."""
         import agent
-        yield from agent.run(messages, approve=approve, cwd=cwd, project=project)
+        yield from agent.run(messages, approve=approve, cwd=cwd, project=project, max_steps=AGENT_STEPS,
+                             mode=mode, ctx=ctx)
 
     def image(self, prompt, engine="auto", aspect="1:1", seed=None, enhance=False):
         try:
@@ -248,7 +256,7 @@ class Remote:
     def has_agent(self):
         return True
 
-    def agent(self, messages, approve=None, cwd=None, project=None):
+    def agent(self, messages, approve=None, cwd=None, project=None, mode=None, ctx=None):
         """On a remote AGX the tools run on that machine (web search, memory,
         skills); your files, projects and the sandbox stay local-only."""
         yield from self.chat(messages, "agx/agent")
@@ -440,9 +448,73 @@ def _fit_tail(text, height, width):
 
 
 LIVE = {"live": None}        # the live region, paused while agx asks you something
+AGENT_STEPS = int(os.environ.get("AGX_STEPS", "40"))   # tool rounds per message before it stops to report
+# How much the assistant may do without asking: shift+tab (or /mode) cycles them.
+MODES = {"ask": "asks before each edit and command",
+         "auto": "makes edits without asking, still asks before commands",
+         "plan": "reads and plans, changes nothing"}
+MENTION = re.compile(r"(?<![\w@])@([\w./~+-]+[\w/+-])")
+MENTION_MAX = 40000          # characters of one @file pulled into a message
 TUI = None                   # the full-screen app (agxtui.TUI) while it runs
 TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Reading", "list_files": "Looking",
-             "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill"}
+             "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill", "todo": "Planning",
+             "repo_map": "Mapping", "search_files": "Searching", "find_files": "Looking", "edit_file": "Editing",
+             "write_file": "Writing", "run_command": "Running"}
+
+
+def todo_panel(items):
+    """The assistant's checklist, as it ticks things off."""
+    if not RICH or not items:
+        return None
+    done = sum(i["status"] == "done" for i in items)
+    g = Table.grid(padding=(0, 1))
+    g.add_column(no_wrap=True)
+    g.add_column()
+    for i in items:
+        if i["status"] == "done":
+            g.add_row(Text("✓", style="ok"), Text.assemble((i["text"], "dim strike")))   # strike the words only
+        elif i["status"] == "doing":
+            g.add_row(Text("›", style="acc"), Text(i["text"], style=f"bold {THEME['fg']}"))
+        else:
+            g.add_row(Text("○", style="dim"), Text(i["text"], style="fg2"))
+    head = Text.assemble(("  checklist ", "mute"), (f"{done}/{len(items)}", "ok" if done == len(items) else "acc"))
+    from rich.padding import Padding
+    return Group(head, Padding(g, (0, 0, 0, 4)))
+
+
+def mentions(text, root=None):
+    """Files named with @path in a message that exist under `root`, as
+    (path, contents) - pulled into the message so the assistant has them."""
+    root = os.path.realpath(root or os.getcwd())
+    out, seen = [], set()
+    for m in MENTION.finditer(text or ""):
+        rel = m.group(1)
+        p = os.path.realpath(os.path.join(root, os.path.expanduser(rel)))
+        if p in seen or not os.path.isfile(p) or not (p == root or p.startswith(root + os.sep)):
+            continue
+        seen.add(p)
+        try:
+            with open(p, "rb") as f:
+                raw = f.read(MENTION_MAX + 1)
+        except OSError:
+            continue
+        if b"\0" in raw[:4000]:
+            continue
+        body = raw[:MENTION_MAX].decode("utf-8", "replace")
+        out.append((rel, body + ("\n… (cut here; read_file for the rest)" if len(raw) > MENTION_MAX else "")))
+        if len(out) >= 6:
+            break
+    return out
+
+
+def agent_ctx(s):
+    """What the assistant carries between turns: its checklist and a short
+    trace of the tools it used on earlier turns of this chat."""
+    trace = []
+    for m in s["log"]:
+        if m.get("role") == "assistant" and m.get("tools"):
+            trace += [t for t in m["tools"] if isinstance(t, str)]
+    return {"todo": s.get("todo") or [], "trace": trace[-30:]}
 
 
 def run_panel(result):
@@ -521,7 +593,11 @@ def stream_reply(gen, label="AGX", info=None):
             elif kind == "tool_done":
                 sh.verb, sh.detail = None, (lambda: short_model(model))
                 used.append(val["summary"])
-                view.note(Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
+                panel = todo_panel((val.get("result") or {}).get("items")) if val["name"] == "todo" else None
+                if panel is not None:
+                    view.note(panel)
+                else:
+                    view.note(Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
                 if val["name"] in ("run_code", "run_command"):
                     panel = run_panel(val.get("result") or {})
                     if panel is not None:
@@ -607,7 +683,7 @@ def save_chat(s):
         return
     rec = _store().save_chat({"id": s["id"], "title": s.get("title"), "at": int(time.time() * 1000),
                               "source": "cli", "model": s.get("model", ""), "system": s.get("system", ""),
-                              "log": s["log"], "project": s.get("project")})
+                              "log": s["log"], "project": s.get("project"), "todo": s.get("todo") or None})
     s["title"] = rec["title"]
 
 
@@ -709,6 +785,15 @@ def approver(s):
     do and say yes first. "a" stops asking for that kind for this chat."""
     def approve(kind, args):
         preview, question, switch = _approval(s, kind, args)
+        if s.get("mode") == "plan":                     # plan mode changes nothing (its tools cannot, either)
+            return False
+        if s.get("mode") == "auto" and kind in ("edit_file", "write_file", "make_dir"):
+            if kind == "edit_file" and preview is not None and RICH:   # show the change, do not ask
+                from rich.syntax import Syntax
+                from rich.padding import Padding
+                shown = Padding(Syntax(preview[0], "diff", theme="monokai", background_color="default"), (0, 0, 0, 2))
+                TUI.note(shown) if TUI else con.print(shown)
+            return True
         if switch.startswith("cmd:"):                   # "a" for a command allows that program for this chat
             allowed = s.setdefault("allow_cmds", [])
             if switch[4:] and switch[4:] in allowed:
@@ -810,10 +895,10 @@ def load_project(s, name, goal="", resume=True):
         last = A.list_chats(1, project=rec["slug"])
         c = A.get_chat(last[0]["id"]) if last else None
         if c:
-            fresh.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
+            fresh.update({k: c[k] for k in ("id", "title", "model", "system", "log", "todo") if k in c})
             fresh["model"] = fresh.get("model") or "auto"
             resumed = f"{c.get('title', '')} ({sum(1 for m in c.get('log', []) if m.get('role') == 'user')} messages)"
-    for k in ("tools", "autorun", "autowrite"):           # keep this session's switches
+    for k in ("tools", "autorun", "autowrite", "mode"):   # keep this session's switches
         if k in s:
             fresh[k] = s[k]
     s.clear()
@@ -1243,6 +1328,9 @@ def cmd_code(target):
 
 # ================================================================== the chat REPL
 COMMANDS = {
+    "/mode": "how much it may do alone: ask, auto (edits without asking) or plan (changes nothing) · shift+tab",
+    "/todo": "the assistant's checklist for this chat · /todo clear",
+    "/map": "a map of the code here: files with their classes and functions · /map <part of a path>",
     "/img": "draw: /img a fox in snow --wide --dev -n 2 --enhance",
     "/remix": "redraw a picture: /remix [file|last] make it night",
     "/see": "ask about a picture: /see shot.png what is wrong here?",
@@ -1288,6 +1376,17 @@ ALIASES = {"/imagine": "/img", "/draw": "/img", "/image": "/img", "/quit": "/exi
            "/clear": "/new", "/m": "/model", "/h": "/help", "/?": "/help", "/edit": "/remix"}
 
 
+def next_mode(s):
+    order = list(MODES)
+    cur = s.get("mode") or "ask"
+    return order[(order.index(cur) + 1) % len(order)] if cur in order else "ask"
+
+
+def mode_line(s):
+    m = s.get("mode") or "ask"
+    return f"[acc]{m} mode[/acc] [mute]· {MODES[m]} · shift+tab switches[/mute]"
+
+
 def make_completer(be):
     """Slash commands with what they do, model names after /model, and file
     paths after /see, /attach and /remix."""
@@ -1325,6 +1424,10 @@ def make_completer(be):
             m = re.match(r"^/(see|attach|remix|edit)\s+(\S*)$", text)
             if m:
                 yield from paths.get_completions(Document(m.group(2)), ev)
+                return
+            m = re.search(r"(?:^|\s)@([\w./~+-]*)$", text)      # @file pulls a file into the message
+            if m:
+                yield from paths.get_completions(Document(m.group(1)), ev)
     return C()
 
 
@@ -1335,7 +1438,8 @@ def make_box(be, s):
     try:
         def title():
             att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
-            return f"{s['model']}{att}{' · instructions set' if s.get('system') else ''}"
+            mode = f" · {s['mode']} mode" if s.get("mode") not in (None, "ask") else ""
+            return f"{s['model']}{att}{' · instructions set' if s.get('system') else ''}{mode}"
 
         def status():
             n = sum(1 for m in s["log"] if m["role"] == "user")
@@ -1459,10 +1563,16 @@ def ask(be, s, text, attach=None, skill=None):
     if skill:                                   # /plan, /research ... for this message
         body = _store().skills().get(skill, {}).get("body", "")
         msgs.insert(0, {"role": "system", "content": f"Follow the '{skill}' skill for this request:\n{body}"})
-    info = {}
-    gen = (be.agent(msgs, approver(s), os.getcwd(), project=s.get("project")) if uses_tools(be, s)
-           else be.chat(msgs, s["model"]))
+    files = mentions(text, work_root(s)) if not be.remote else []
+    if files and isinstance(msgs[-1].get("content"), str):
+        msgs[-1]["content"] += "".join(f"\n\n<file path=\"{p}\">\n{body}\n</file>" for p, body in files)
+        con.print("[dim]  ⎿  with " + ", ".join(f"@{p}" for p, _ in files) + "[/dim]")
+    info, ctx = {}, agent_ctx(s)
+    gen = (be.agent(msgs, approver(s), os.getcwd(), project=s.get("project"), mode=s.get("mode"), ctx=ctx)
+           if uses_tools(be, s) else be.chat(msgs, s["model"]))
     reply, model, error = stream_reply(gen, info=info)
+    if ctx.get("todo") != (s.get("todo") or []):
+        s["todo"] = ctx["todo"]
     s["log"].append({"role": "assistant", "content": reply or error, "kind": "text", "model": model,
                      "err": bool(error and not reply), "tools": info.get("tools") or None})
     save_chat(s)
@@ -1731,7 +1841,7 @@ def handle(be, s, line):
         c = _store().get_chat(chats[int(arg) - 1]["id"]) or {}
         s.clear()
         s.update(new_chat())
-        s.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
+        s.update({k: c[k] for k in ("id", "title", "model", "system", "log", "todo") if k in c})
         s["model"] = s.get("model") or "auto"
         s["attach"], s["project"] = None, c.get("project")
         if TUI:
@@ -1804,6 +1914,30 @@ def handle(be, s, line):
             routine_cmd(be, s, ["add", parts[0], parts[1], " | ".join(parts[2:])])
         else:
             routine_cmd(be, s, [word] + rest.split())
+    elif cmd == "/mode":
+        want = arg.strip().lower()
+        if want and want not in MODES:
+            con.print("[warn]/mode ask | auto | plan[/warn]")
+            return
+        s["mode"] = want or next_mode(s)
+        con.print(mode_line(s))
+    elif cmd == "/todo":
+        if arg.strip().lower() in ("clear", "reset", "done"):
+            s["todo"] = []
+            con.print("[mute]checklist cleared[/mute]")
+            return
+        panel = todo_panel(s.get("todo") or [])
+        con.print(panel if panel is not None else
+                  "[mute]no checklist yet · the assistant keeps one for tasks with several steps[/mute]")
+    elif cmd == "/map":
+        try:
+            import repomap
+        except ImportError:
+            con.print("[warn]repo maps need repomap.py next to agx[/warn]")
+            return
+        got = repomap.repo_map(work_root(s), focus=arg.strip() or None)
+        con.print(Text(got["map"] or "no source files here", style="fg2"))
+        con.print(f"[dim]{got['files']} files · the assistant gets this with its repo_map tool[/dim]")
     elif cmd == "/projects":
         recs = _store().list_projects()
         if not recs:
@@ -1932,6 +2066,63 @@ def handle(be, s, line):
 
 
 # ================================================================== entry
+def cmd_exec(be, model, words):
+    """agx exec "task": one task with no questions asked, for scripts and CI.
+    On its own it reads, searches and answers but changes nothing; --auto
+    lets it edit files, --yes also run commands; --plan only plans; --json
+    prints the result as JSON. The task can also come on stdin."""
+    flags = {w for w in words if w.startswith("--")}
+    task = " ".join(w for w in words if not w.startswith("--")).strip()
+    if not task and not sys.stdin.isatty():
+        task = sys.stdin.read().strip()
+    unknown = flags - {"--auto", "--yes", "--plan", "--json"}
+    if not task or unknown:
+        die('agx exec "what to do" [--auto | --yes] [--plan] [--json]'
+            + (f"  (unknown: {' '.join(sorted(unknown))})" if unknown else ""))
+    if be.remote:
+        die("agx exec works on this machine's files: run it on the machine with the code")
+    if not be.has_agent():
+        die("no tool-capable model is ready (agx status)")
+    edits, cmds = "--auto" in flags or "--yes" in flags, "--yes" in flags
+
+    def approve(kind, args):
+        if kind in ("edit_file", "write_file", "make_dir", "run_code"):
+            return edits
+        return cmds if kind == "run_command" else False
+    s = new_chat(model)
+    s["title"] = "exec: " + task[:70]
+    s["log"].append({"role": "user", "content": task, "kind": "text", "at": time.strftime("%H:%M")})
+    msgs = messages_for(s)
+    files = mentions(task)
+    if files:
+        msgs[-1]["content"] += "".join(f"\n\n<file path=\"{p}\">\n{body}\n</file>" for p, body in files)
+    ctx = {"todo": [], "trace": []}
+    gen = be.agent(msgs, approve, os.getcwd(), mode="plan" if "--plan" in flags else None, ctx=ctx)
+    if "--json" in flags:
+        text, model, error, used = "", "", "", []
+        for kind, val in gen:
+            if kind == "delta":
+                text += val
+            elif kind == "model":
+                model = val
+            elif kind == "tool_done":
+                used.append(val["summary"])
+            elif kind == "error":
+                error = val
+        print(json.dumps({"text": text, "model": model, "tools": used, "todo": ctx.get("todo") or [],
+                          "error": error or None}, ensure_ascii=False))
+    else:
+        info = {}
+        text, model, error = stream_reply(gen, info=info)
+        used = info.get("tools") or []
+    s["todo"] = ctx.get("todo") or None
+    s["log"].append({"role": "assistant", "content": text or error, "kind": "text", "model": model,
+                     "err": bool(error and not text), "tools": used or None})
+    save_chat(s)
+    if error and not text:
+        sys.exit(1)
+
+
 def one_shot(be, model, question, attach=None):
     piped = "" if sys.stdin.isatty() else sys.stdin.read()
     if piped.strip():
@@ -2107,12 +2298,14 @@ def main(argv):
             chats = list_chats(1)
             c = _store().get_chat(chats[0]["id"]) if chats else None
             if c:
-                s.update({k: c[k] for k in ("id", "title", "model", "system", "log") if k in c})
+                s.update({k: c[k] for k in ("id", "title", "model", "system", "log", "todo", "project") if k in c})
                 s["model"] = s.get("model") or "auto"
                 s["attach"] = None
         if args.model != "auto":
             s["model"] = args.model
         repl(be, s, inline=args.inline)
+    elif cmd == "exec":
+        cmd_exec(be, args.model, sub)
     else:
         one_shot(be, args.model, " ".join(rest))
 
