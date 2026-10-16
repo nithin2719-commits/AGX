@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-10-16
+
+### Added
+- Modes for the coding agent: Shift+Tab (or `/mode`) switches ask (asks before each edit and command), auto (edits without asking and shows each diff, still asks before commands) and plan (read-only tools, ends with a numbered plan). The mode shows on the input box.
+- A checklist tool (`todo`): the assistant writes one for tasks with three or more steps and ticks items off; the terminal shows a single live copy, `/todo` shows it, and it is saved with the chat.
+- A repo map (`repomap.py`, the `repo_map` tool and `/map`): each source file with its classes, functions and methods, for 20+ languages, respecting .gitignore.
+- Checks after every write and edit (`checks.py`): Python, JSON, TOML, YAML, HTML, shell and JavaScript syntax; a failed check is sent back to the assistant and shown in amber.
+- `@path` in a message pulls that file in (with completion), only from inside the working folder.
+- `agx exec "task"` for scripts and CI: read-only by default, `--auto` edits files, `--yes` also runs commands, `--plan`, `--json`, the task can come on stdin.
+- tests/test_coding_agent.py (the loop with a scripted model), tests/test_checks.py and tests/test_repomap.py.
+
+### Changed
+- The terminal assistant may take up to 40 tool steps per message (`AGX_STEPS`), was 8; on the last step it reports what is done and what is left instead of stopping with an error.
+- Each message tells the assistant which tools it used earlier in the chat, so it no longer forgets what it read, changed and ran.
+- On long runs the oldest tool output is shortened first so the conversation fits the model (`AGX_CONTEXT_CHARS`).
+- An edit whose quoted text is off only by indentation or spaces at line ends still applies when it matches exactly one place, re-indented to fit.
+- `agx -c` carries on in the last chat's project, with its checklist.
+
 ## [0.7.0] - 2026-10-16
 
 ### Added
