@@ -42,9 +42,9 @@ images). A free NVIDIA key adds the fastest models and FLUX image generation.
 - **It costs nothing.** Every model and image comes from a free tier or your own
   machine, behind one router that picks the best one and falls back when one is
   busy, slow or out of quota. It even works with no keys at all.
-- **It does things, not just chat.** It searches the web, reads and writes your
-  files (after you say yes), runs code in a sandbox, remembers you and has 28
-  skills, from `/plan` to `/mcq`.
+- **It writes code, not just chat.** A coding agent that searches your codebase,
+  edits files as diffs you approve, runs your tests and git, and can undo its
+  own changes — plus web search, a sandbox, memory and 28 skills.
 - **It keeps your work.** Projects hold a goal, notes, files and chats, so you
   pick up any day where you stopped. Chats are shared by the terminal and the
   web app.
@@ -101,7 +101,9 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
   `/code-review`, `/write-tests`, `/diagram` (drawn as a Mermaid diagram in the
   web app), `/webapp`, `/learn`, `/study`, `/sql`, `/git` … and your own in
   `~/.agx/skills`.
-- **Creates files and folders** in your working folder (or a project's), after you approve each one.
+- **A coding agent**: searches the codebase, writes and edits files as diffs you
+  approve, runs your tests and git, reads your `AGENTS.md`, and `/undo`s its last
+  change.
 - **Projects** that keep a goal, notes, files and chats together:
   `agx project lab-records` picks up where you stopped, any day.
 - **Saved conversations** shared by the terminal and the web app.
@@ -307,6 +309,7 @@ bash stop.sh                        # stop every agent
 - [x] Full-screen terminal app with mouse selection and pictures
 - [x] Assistant with web search, files, sandboxed code, memory and skills
 - [x] Projects and scheduled routines
+- [x] Coding agent: search, diff edits, run tests, undo
 - [ ] Projects and routines in the web app
 - [ ] Ask a whole folder of notes and PDFs, with cited answers
 - [ ] Compare models side by side

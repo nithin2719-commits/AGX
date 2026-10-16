@@ -18,8 +18,12 @@ a plain chat with that model instead.
 | `read_url` | Reads a public web page as text | To check a search result properly before relying on it |
 | `list_files` | Lists the folder you started `agx` in (two levels deep) | Questions about "this project", "my code" |
 | `read_file` | Reads a text, code or PDF file from that folder | Reviewing, explaining or fixing your files |
-| `write_file` | Creates or replaces a file in that folder, after you approve | Building things for you: code, notes, pages |
+| `search_files` | Searches the code for a pattern (ripgrep) | Finding where something is defined or used |
+| `find_files` | Finds files by name (globs) | Locating files before reading them |
+| `write_file` | Creates or replaces a file, after you approve | Building things: code, notes, pages |
+| `edit_file` | Changes part of a file, shown as a diff you approve | Small, precise code changes |
 | `make_dir` | Creates a folder there, after you approve | Setting up a project's structure |
+| `run_command` | Runs a command (tests, build, git), after you approve | Running your tests and fixing what fails |
 | `run_code` | Compiles and runs code in a sandbox, after you approve | Testing code before presenting it, checking maths, analysing data |
 | `remember` | Saves a lasting fact to long-term memory | When you tell it something about yourself or your work |
 | `use_skill` | Loads a skill's instructions | Before a kind of task a skill covers |
@@ -80,19 +84,28 @@ In `agx`, when the assistant wants to run code it shows the code and asks
 `/autorun on`) stops it asking for the rest of the chat; it still runs in the
 sandbox.
 
-## Creating files and folders
+## Working with code
 
-In `agx` the assistant can create and change files and folders, but only
-inside the folder you started it in (or the open project's folder): paths
-with `../`, absolute paths and symlinks that lead outside are refused. Before
-every write you see the file, highlighted, and where it goes:
+In `agx` the assistant is a coding agent: it searches the codebase
+(`search_files`, `find_files`), reads files (whole or by line range), writes
+new ones (`write_file`), makes small edits to existing ones (`edit_file`, shown
+as a diff), and runs your tests, builds and git (`run_command`). It reads a
+project's own `AGENTS.md` (or `AGX.md`, `CLAUDE.md`) and follows it.
+
+Everything that changes your machine needs your yes first, and only inside the
+folder you started it in (or the open project's folder) — paths with `../`,
+absolute paths and symlinks that lead outside are refused:
 
 ```text
-? Create site/index.html in ~/my-site (21 lines)?   y yes  n no  a always
+? Apply this edit to src/app.py (+4 −1)?        y yes  n no  a always
+? Run this command in ~/my-app?  pytest -q      y yes  n no  a always
 ```
 
-`a` stops asking about files for the rest of the chat (code has its own
-`a`). The web app and the API cannot write files.
+For a command, `a` allows that one program (e.g. `pytest`) for the rest of the
+chat; for a file, `a` stops asking about file changes. Every file change is
+backed up first, so **`/undo`** takes back the last one (`/undo list` shows
+recent ones). The web app and the API don't write files or run commands, and
+routines never run commands.
 
 ## Projects
 

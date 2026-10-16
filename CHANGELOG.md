@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-10-16
+
+### Added
+- The assistant is now a coding agent: search_files (ripgrep, with a pure-Python fallback) and find_files to search the codebase; read_file by line range; edit_file for small changes shown as a diff you approve; run_command to run tests, builds and git (each approved); and it reads a project's AGENTS.md / AGX.md / CLAUDE.md.
+- /undo takes back the assistant's last file change (/undo list shows recent ones); every change is backed up first.
+- Approving a command with "a" allows that one program for the rest of the chat.
+
+### Changed
+- Routines never run shell commands (nobody is there to approve), only the other tools.
+
 ## [0.5.0] - 2026-10-15
 
 ### Added
