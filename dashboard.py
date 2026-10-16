@@ -1085,6 +1085,11 @@ if __name__ == "__main__":
         routines.start_scheduler()
     except Exception as e:
         print(f"routines are off: {e}")
+    try:                                         # and the Telegram gateway, when a bot token is set
+        import tgbot as telegram
+        telegram.start_gateway()
+    except Exception as e:
+        print(f"telegram is off: {e}")
     with srv as s:
         print(f"Agent Team dashboard -> http://localhost:{PORT}  (Ctrl+C to stop)")
         try:
