@@ -209,9 +209,11 @@ class AgxSide(unittest.TestCase):
     def test_agent_ctx_collects_earlier_tool_steps(self):
         s = {"log": [{"role": "user", "content": "a"},
                      {"role": "assistant", "content": "b", "tools": ["read app.py", "edited app.py · +1 −0"]},
-                     {"role": "assistant", "content": "c"}], "todo": [{"text": "t", "status": "doing"}]}
+                     {"role": "assistant", "content": "c"}], "todo": [{"text": "t", "status": "doing"}],
+             "id": "20261016-101010"}
         self.assertEqual(agx.agent_ctx(s), {"todo": [{"text": "t", "status": "doing"}],
-                                            "trace": ["read app.py", "edited app.py · +1 −0"]})
+                                            "trace": ["read app.py", "edited app.py · +1 −0"],
+                                            "chat_id": "20261016-101010"})
 
     def test_modes_cycle(self):
         s = {}
