@@ -276,6 +276,10 @@ class Reply(Item):
     def note(self, renderable):
         self.parts.append(["note", renderable])
 
+    def todo(self, renderable):
+        """The checklist: one copy, moved down to where the work is now."""
+        self.parts = [p for p in self.parts if p[0] != "todo"] + [["todo", renderable]]
+
     def _md(self, ui, text, width, first):
         out, lines = [], text.split("\n")
         found = agxui.blocks(text) if text.strip() else []
@@ -720,8 +724,15 @@ class TUI:
             elif kind == "tool_done":
                 sh.verb, sh.detail = None, (lambda: agx.short_model(model))
                 used.append(val["summary"])
+                res = val.get("result") or {}
+                failed = isinstance(res.get("check"), dict) and not res["check"].get("ok")
                 with self.lock:
-                    reply.note(Text("  ⎿  " + val["summary"], style="#f87171" if val.get("error") else DIM))
+                    panel = agx.todo_panel(res.get("items")) if val["name"] == "todo" else None
+                    if panel is not None:                 # the checklist says it all, once
+                        reply.todo(panel)
+                    else:
+                        reply.note(Text("  ⎿  " + val["summary"],
+                                        style="#f87171" if val.get("error") else "#fbbf24" if failed else DIM))
                     if val["name"] in ("run_code", "run_command"):
                         panel = agx.run_panel(val.get("result") or {})
                         if panel is not None:
@@ -827,7 +838,7 @@ class TUI:
         kb = KeyBindings()
         no_args = {"/help", "/new", "/models", "/status", "/history", "/crew", "/web", "/exit", "/retry",
                    "/copy", "/drop", "/gallery", "/code", "/clear", "/quit", "/artifacts", "/memory", "/skills",
-                   "/undo", "/routines", "/projects",
+                   "/undo", "/routines", "/projects", "/todo", "/map", "/mode",
                    "/search", "/tools"}
 
         @kb.add("enter", filter=~asking)
@@ -854,6 +865,11 @@ class TUI:
         @kb.add("c-j", filter=~asking)
         def _(e):
             self.ta.buffer.insert_text("\n")
+
+        @kb.add("s-tab", filter=~asking)
+        def _(e):                                 # ask -> auto -> plan, like other coding agents
+            s["mode"] = agx.next_mode(s)
+            self.toast(f"{s['mode']} mode · {agx.MODES[s['mode']]}", secs=2.5)
 
         for key in ("y", "n", "a"):
             @kb.add(key, filter=asking)
@@ -950,8 +966,11 @@ class TUI:
         def label():
             g = agxui.GLYPHS[int(time.time() / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
             att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
+            mode = s.get("mode") or "ask"
             return [("class:border", "╭─"), ("class:glyph", f" {g}"),
-                    ("class:label", f" {s.get('model', 'auto')}{att}{' · instructions set' if s.get('system') else ''} ")]
+                    ("class:label", f" {s.get('model', 'auto')}{att}{' · instructions set' if s.get('system') else ''} ")] + (
+                [("class:border", "─ "), (f"class:mode-{mode}", f"{mode} mode "),
+                 ("class:hint", "⇧tab ")] if mode != "ask" else [])
 
         names = {}
 
@@ -974,7 +993,8 @@ class TUI:
 
         def hints_right():
             pairs = ([("esc", "stop"), ("pgup", "scroll"), ("enter", "queue")] if self.busy else
-                     [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("drag", "copy"), ("pgup", "scroll")])
+                     [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("@", "file"), ("⇧tab", "mode"),
+                      ("drag", "copy"), ("pgup", "scroll")])
             # drop hints from the end rather than run into the left side
             room = get_app().output.get_size().columns - sum(get_cwidth(t) for _, t in hints_left()) - 3
             while pairs and sum(len(k) + len(v) + 3 for k, v in pairs) > room:
@@ -1025,6 +1045,7 @@ class TUI:
             "brand": f"bold {FG}", "brandx": f"bold {BLUE}",
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
             "warn": "#fbbf24 bold", "ok": "#4ade80", "auto-suggestion": DIM,
+            "mode-auto": "#fbbf24 bold", "mode-plan": "#6cc6ff bold",
             "completion-menu": "bg:#0e1219", "completion-menu.completion": f"bg:#0e1219 {FG2}",
             "completion-menu.completion.current": "bg:#1b2a45 #ffffff bold",
             "completion-menu.meta.completion": f"bg:#0e1219 {DIM}",
