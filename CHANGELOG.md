@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-10-16
+
+### Added
+- Projects in the web app: a Projects page of cards (goal, chats, notes, files) and a page for each project with its goal (editable), an "ask about this project" box, its chats, a notes timeline you can add to, its files (open one to read it) and its routines. The same projects `agx project` opens.
+- Chats inside a project from the web: the assistant gets the project's goal, notes and file list, can read and search the project's own folder, and keeps its notes. The chat is tagged with the project in the sidebar and on the project page.
+- Routines in the web app: each routine with an on/off switch, its schedule, next and last run, Run now, its reports (rendered, newest first), edit and delete; a form that reads the schedule as you type ("Mon, Thu at 19:00 · first run Mon 19 Oct 19:00") or says what is wrong with it; starter ideas when there are none.
+- Ctrl+K in the web app (or the search button in the sidebar) jumps to any page, project, routine, crew repo or chat as you type.
+- The terminal home card lists /project and /routine, and your projects.
+- tests/test_workspace_web.py: the web app's project and routine actions, and project chats.
+
+### Changed
+- The sidebar's crew list is now "Crew repos", so the crew's git repos and your projects are not confused.
+- `/projects` and `/routines` in the terminal are aligned tables that never wrap; the project card shows how long ago each note was written.
+
+### Fixed
+- The terminal status bar no longer runs into the key hints when a project is open in a narrow window; hints drop off from the end instead.
+- The terminal header and status bar show the project's name instead of its folder name.
+- An open dialog in the web app closes when you go to another page.
+
 ## [0.6.0] - 2026-10-16
 
 ### Added
