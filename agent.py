@@ -8,8 +8,13 @@ remember you. Here the model is given tools and AGX runs them:
   read_url     read a public web page as text
   list_files   list the folder you started agx in
   read_file    read a file there (text, code, PDF)
-  write_file   create or change a file there - only after you approve it
+  search_files search the code there for a pattern (ripgrep), find_files by name
+  write_file   create or replace a file there - only after you approve it
+  edit_file    change part of a file, shown as a diff - only after you approve it
   make_dir     create a folder there - only after you approve it
+  run_command  run a command there (tests, builds, git) - only after you approve it
+
+Every file change is backed up first, so /undo takes the last one back.
   run_code     run code in a bubblewrap sandbox (no network, a throwaway
                folder, a time limit) - only after you approve it
   remember     keep a fact in long-term memory (state/memory.md)
@@ -38,6 +43,8 @@ CHATS = os.path.join(STATE, "chats")
 ARTIFACTS = os.path.join(STATE, "artifacts")
 MEMORY = os.path.join(STATE, "memory.md")
 PROJECTS = os.path.join(STATE, "projects")
+UNDO = os.path.join(STATE, "undo")
+INSTRUCTION_FILES = ("AGENTS.md", "AGX.md", "CLAUDE.md")     # a project's own instructions, read like opencode does
 SKILL_DIRS = [os.path.join(BASE, "skills"), os.path.expanduser("~/.agx/skills")]
 
 # Models that answered a tool call correctly in a test on 2026-10-15, best
@@ -63,8 +70,27 @@ TOOLS = {
                     {"url": {"type": "string"}}, ["url"]),
     "list_files": _fn("list_files", "List files in the user's working folder (or a subfolder of it).",
                       {"path": {"type": "string", "description": "relative path, default ."}}, []),
-    "read_file": _fn("read_file", "Read a text, code or PDF file from the user's working folder.",
-                     {"path": {"type": "string"}}, ["path"]),
+    "read_file": _fn("read_file", "Read a text, code or PDF file from the user's working folder. For a long "
+                     "file, read part of it with offset (first line, from 1) and limit (number of lines).",
+                     {"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}},
+                     ["path"]),
+    "search_files": _fn("search_files", "Search the files in the working folder for a regular expression and get "
+                        "file:line: text matches (respects .gitignore). Use it to find where something is defined "
+                        "or used before reading or editing.",
+                        {"pattern": {"type": "string"}, "path": {"type": "string", "description": "folder or file, default ."},
+                         "glob": {"type": "string", "description": "only files matching this, e.g. *.py"},
+                         "ignore_case": {"type": "boolean"}}, ["pattern"]),
+    "find_files": _fn("find_files", "Find files in the working folder whose path matches a glob, e.g. **/*.py or "
+                      "src/**/test_*.js (respects .gitignore).", {"pattern": {"type": "string"}}, ["pattern"]),
+    "edit_file": _fn("edit_file", "Change part of a file: replace old_text (copied exactly from the file, with "
+                     "enough lines around it to be unique) with new_text. Read the file first. The user sees the "
+                     "diff and approves it. replace_all changes every occurrence.",
+                     {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"},
+                      "replace_all": {"type": "boolean"}}, ["path", "old_text", "new_text"]),
+    "run_command": _fn("run_command", "Run a shell command in the working folder - tests, builds, linters, git - "
+                       "and get its output and exit code. The user approves each command. Not interactive: no "
+                       "editors or prompts. Default time limit 120 s (at most 600).",
+                       {"command": {"type": "string"}, "timeout": {"type": "integer"}}, ["command"]),
     "run_code": _fn("run_code", "Run a program in a sandbox (no network, empty folder, 20 s limit) and get its "
                     "output. Languages: python, javascript, bash, c, cpp, java, go, rust. The user approves each run.",
                     {"language": {"type": "string"}, "code": {"type": "string"},
@@ -293,7 +319,7 @@ def list_files(path=".", root=None):
     return {"root": root, "files": out[:300], "truncated": len(out) > 300}
 
 
-def read_file(path, root=None):
+def read_file(path, root=None, offset=None, limit=None):
     root = root or os.getcwd()
     p = _inside(path, root)
     if not p or not os.path.isfile(p):
@@ -304,11 +330,239 @@ def read_file(path, root=None):
         text = subprocess.run(["pdftotext", "-layout", p, "-"], capture_output=True, text=True, timeout=60).stdout
     else:
         with open(p, "rb") as f:
-            raw = f.read(400_000)
+            raw = f.read(4_000_000)
         if b"\0" in raw[:4000]:
             return {"error": "that looks like a binary file"}
         text = raw.decode("utf-8", "replace")
-    return {"path": os.path.relpath(p, root), "text": text[:60000], "truncated": len(text) > 60000}
+    out = {"path": os.path.relpath(p, root)}
+    if offset or limit:                            # part of a long file
+        lines = text.splitlines(keepends=True)
+        start = max(1, int(offset or 1))
+        end = min(len(lines), start - 1 + max(1, int(limit or 400)))
+        text = "".join(lines[start - 1:end])
+        out.update({"first_line": start, "last_line": end, "lines": len(lines)})
+    out.update({"text": text[:60000], "truncated": len(text) > 60000})
+    if out["truncated"]:
+        out["hint"] = "read the rest with offset and limit"
+    return out
+
+
+# ------------------------------------------------------------------ code search
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build",
+             ".next", "target"}
+
+
+def search_files(pattern, path=".", root=None, glob=None, ignore_case=False, limit=200):
+    """Lines matching a regular expression, as 'file:line: text'."""
+    root = root or os.getcwd()
+    p = _inside(path or ".", root)
+    if not p or not os.path.exists(p):
+        return {"error": "not a path inside the working folder"}
+    if not (pattern or "").strip():
+        return {"error": "empty pattern"}
+    matches = []
+    if shutil.which("rg"):
+        cmd = ["rg", "--line-number", "--no-heading", "--color", "never", "--max-columns", "300",
+               "--max-columns-preview", "--max-count", "50", "-e", pattern]
+        if glob:
+            cmd += ["-g", glob]
+        if ignore_case:
+            cmd.append("-i")
+        target = os.path.relpath(p, root)
+        r = subprocess.run(cmd + ([] if target == "." else [target]), cwd=root, capture_output=True, text=True,
+                           timeout=60)
+        if r.returncode == 2 and not r.stdout:
+            return {"error": "ripgrep: " + r.stderr.strip()[:200]}
+        matches = [m[2:] if m.startswith("./") else m for m in r.stdout.splitlines()]
+    else:
+        import fnmatch
+        try:
+            rx = re.compile(pattern, re.I if ignore_case else 0)
+        except re.error as e:
+            return {"error": f"bad pattern: {e}"}
+        def walk():
+            if os.path.isfile(p):
+                yield p
+                return
+            for d, dirs, fs in os.walk(p):
+                dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not x.startswith(".")]
+                for f in fs:
+                    yield os.path.join(d, f)
+        for fp in walk():
+            rel = os.path.relpath(fp, root)
+            if glob and not fnmatch.fnmatch(os.path.basename(rel), glob) and not fnmatch.fnmatch(rel, glob):
+                continue
+            try:
+                with open(fp, encoding="utf-8", errors="strict") as f:
+                    for n, line in enumerate(f, 1):
+                        if rx.search(line):
+                            matches.append(f"{rel}:{n}:{line.rstrip()[:300]}")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if len(matches) > limit:
+                break
+    return {"pattern": pattern, "matches": matches[:limit], "count": len(matches), "truncated": len(matches) > limit}
+
+
+def find_files(pattern, root=None, limit=300):
+    """Files whose path (relative to the root) matches a glob."""
+    root = root or os.getcwd()
+    pattern = (pattern or "").strip() or "**/*"
+    if shutil.which("rg"):
+        r = subprocess.run(["rg", "--files", "-g", pattern], cwd=root, capture_output=True, text=True, timeout=60)
+        files = sorted(r.stdout.splitlines())
+    else:
+        import fnmatch
+        files = []
+        for d, dirs, fs in os.walk(root):
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not x.startswith(".")]
+            for f in fs:
+                rel = os.path.relpath(os.path.join(d, f), root)
+                if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(f, pattern):
+                    files.append(rel)
+        files.sort()
+    return {"pattern": pattern, "files": files[:limit], "count": len(files), "truncated": len(files) > limit}
+
+
+# ------------------------------------------------------------------ undo
+def _backup(p):
+    """Keep a file's current content (or that it did not exist) before a change."""
+    os.makedirs(UNDO, exist_ok=True)
+    rid = str(time.time_ns())
+    rec = {"id": rid, "path": p, "existed": os.path.isfile(p), "at": time.time()}
+    if rec["existed"]:
+        shutil.copy2(p, os.path.join(UNDO, rid + ".bak"))
+    with open(os.path.join(UNDO, "log.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+    _prune_undo()
+
+
+def _undo_log():
+    try:
+        with open(os.path.join(UNDO, "log.jsonl"), encoding="utf-8") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def _write_undo_log(entries):
+    os.makedirs(UNDO, exist_ok=True)
+    with open(os.path.join(UNDO, "log.jsonl"), "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(e) + "\n" for e in entries)
+
+
+def _prune_undo(keep=300):
+    entries = _undo_log()
+    if len(entries) > keep:
+        for e in entries[:-keep]:
+            try:
+                os.remove(os.path.join(UNDO, e["id"] + ".bak"))
+            except OSError:
+                pass
+        _write_undo_log(entries[-keep:])
+
+
+def undo_last():
+    """Take back the last file change the assistant made. Returns what was
+    undone ({"path", "restored" | "removed"}) or None."""
+    entries = _undo_log()
+    if not entries:
+        return None
+    e = entries.pop()
+    bak = os.path.join(UNDO, e["id"] + ".bak")
+    if e["existed"] and os.path.exists(bak):
+        os.makedirs(os.path.dirname(e["path"]), exist_ok=True)
+        shutil.copy2(bak, e["path"])
+        os.remove(bak)
+        done = {"path": e["path"], "restored": True}
+    else:
+        if os.path.isfile(e["path"]):
+            os.remove(e["path"])
+        done = {"path": e["path"], "removed": True}
+    _write_undo_log(entries)
+    return done
+
+
+def undo_history(n=10):
+    return list(reversed(_undo_log()[-n:]))
+
+
+# ------------------------------------------------------------------ editing and commands
+def _diff(old, new, name):
+    import difflib
+    d = list(difflib.unified_diff(old.splitlines(), new.splitlines(), f"a/{name}", f"b/{name}", lineterm="", n=2))
+    return "\n".join(d)
+
+
+def edit_plan(path, old_text, new_text, root=None, replace_all=False):
+    """Work out an edit without making it: (new content, diff) or {"error"}.
+    The approval shows this diff, and edit_file applies the same plan."""
+    root = root or os.getcwd()
+    p = _inside(path, root) if (path or "").strip() else None
+    if not p or not os.path.isfile(p):
+        return {"error": "no such file inside the working folder (create it with write_file)"}
+    with open(p, encoding="utf-8") as f:
+        text = f.read()
+    if not old_text:
+        return {"error": "old_text is empty; to write a whole file use write_file"}
+    n = text.count(old_text)
+    if n == 0:
+        hint = ""
+        first = old_text.strip().splitlines()[0].strip() if old_text.strip() else ""
+        if first and first in text:
+            hint = " (the first line is there, so the rest differs: read the file again and copy it exactly)"
+        return {"error": "old_text is not in the file" + hint}
+    if n > 1 and not replace_all:
+        return {"error": f"old_text is in the file {n} times; add lines around it to make it unique, or set replace_all"}
+    new = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
+    return {"path": p, "rel": os.path.relpath(p, root), "new": new, "count": n if replace_all else 1,
+            "diff": _diff(text, new, os.path.relpath(p, root))}
+
+
+def edit_file(path, old_text, new_text, root=None, replace_all=False):
+    plan = edit_plan(path, old_text, new_text, root, replace_all)
+    if "error" in plan:
+        return plan
+    _backup(plan["path"])
+    tmp = plan["path"] + ".agx-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(plan["new"])
+    shutil.copymode(plan["path"], tmp)
+    os.replace(tmp, plan["path"])
+    added = sum(1 for l in plan["diff"].splitlines() if l.startswith("+") and not l.startswith("+++"))
+    removed = sum(1 for l in plan["diff"].splitlines() if l.startswith("-") and not l.startswith("---"))
+    return {"path": plan["rel"], "replacements": plan["count"], "added": added, "removed": removed,
+            "diff": plan["diff"][:6000]}
+
+
+def run_command(command, root=None, timeout=120):
+    """Run a shell command in `root`; output and exit code. Never interactive."""
+    import signal
+    root = root or os.getcwd()
+    command = (command or "").strip()
+    if not command:
+        return {"error": "empty command"}
+    timeout = max(1, min(int(timeout or 120), 600))
+    t0 = time.time()
+    proc = subprocess.Popen(["bash", "-c", command], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True,
+                            env={**os.environ, "CI": "1", "GIT_PAGER": "cat", "PAGER": "cat", "TERM": "dumb"})
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, _ = proc.communicate()
+        code = None
+    text = out.decode("utf-8", "replace")
+    cut = len(text) > 20000
+    if cut:                                        # the end usually holds the error
+        text = text[:4000] + f"\n… {len(text) - 18000} characters left out …\n" + text[-14000:]
+    res = {"command": command, "exit": code if code is not None else -9, "stdout": text, "stderr": "",
+           "seconds": round(time.time() - t0, 2), "stage": "command", "truncated": cut}
+    if code is None:
+        res["error"] = f"stopped after {timeout} s"
+    return res
 
 
 WRITE_LIMIT = 2_000_000                       # bytes in one write_file
@@ -328,6 +582,7 @@ def write_file(path, content, root=None):
         return {"error": "that file is too large to write (2 MB at most)"}
     existed = os.path.exists(p)
     os.makedirs(os.path.dirname(p), exist_ok=True)
+    _backup(p)
     tmp = p + ".agx-tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(data)
@@ -753,9 +1008,18 @@ def system_prompt(cwd=None, tools=()):
                      "unsure of; cite the pages you used as Markdown links.")
     if "read_file" in tools:
         lines.append(f"- list_files and read_file for the user's working folder: {cwd or os.getcwd()}")
+    if "search_files" in tools:
+        lines.append("- search_files (regex, file:line results) and find_files (globs) to find code before you "
+                     "read or change it.")
     if "write_file" in tools:
-        lines.append("- write_file and make_dir to create or change files and folders there; the user approves "
-                     "each one, so write whole, finished files.")
+        lines.append("- write_file and make_dir to create files and folders there; the user approves each one.")
+    if "edit_file" in tools:
+        lines.append("- edit_file for changes to existing files: read the file first, copy old_text exactly with "
+                     "enough context to be unique, keep each edit small and focused. Prefer it to rewriting a "
+                     "whole file. The user can take any change back with /undo.")
+    if "run_command" in tools:
+        lines.append("- run_command to run the project's tests, builds, linters and git in the working folder. "
+                     "After changing code, run its tests and fix what fails before saying it works.")
     if "project_note" in tools:
         lines.append("- project_note to keep the open project's notes up to date.")
     if "run_code" in tools:
@@ -768,6 +1032,17 @@ def system_prompt(cwd=None, tools=()):
                      + "; ".join(f"{k} ({v['description']})" for k, v in sk.items()))
     lines.append("Answer in Markdown. Put code in fenced blocks with a language tag; each block is saved as an "
                  "artifact the user can run, so make programs complete and runnable.")
+    if "read_file" in tools:
+        root = cwd or os.getcwd()
+        for name in INSTRUCTION_FILES:
+            p = os.path.join(root, name)
+            if os.path.isfile(p):
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        lines.append(f"The project's own instructions ({name}) - follow them:\n" + f.read()[:8000])
+                except OSError:
+                    pass
+                break
     if mem:
         lines.append("What you remember about the user:\n" + "\n".join(f"- {m}" for m in mem))
     return "\n".join(lines)
@@ -841,16 +1116,32 @@ def run_tool(name, args, approve=None, cwd=None, project=None):
     if name == "list_files":
         return list_files(args.get("path", "."), cwd)
     if name == "read_file":
-        return read_file(args.get("path", ""), cwd)
+        return read_file(args.get("path", ""), cwd, args.get("offset"), args.get("limit"))
+    if name == "search_files":
+        return search_files(args.get("pattern", ""), args.get("path") or ".", cwd, args.get("glob"),
+                            bool(args.get("ignore_case")))
+    if name == "find_files":
+        return find_files(args.get("pattern", ""), cwd)
     if name == "run_code":
         if not approve or not approve("run_code", args):
             return {"error": "the user did not approve running this code"}
         return run_code(args.get("language", ""), args.get("code", ""), args.get("stdin", ""))
-    if name in ("write_file", "make_dir"):
+    if name == "edit_file":                       # check it first, so the user approves a real diff
+        plan = edit_plan(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
+                         bool(args.get("replace_all")))
+        if "error" in plan:
+            return plan
+        if not approve or not approve(name, {**args, "diff": plan["diff"]}):
+            return {"error": "the user did not approve this edit"}
+        return edit_file(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
+                         bool(args.get("replace_all")))
+    if name in ("write_file", "make_dir", "run_command"):
         if not approve or not approve(name, args):
             return {"error": "the user did not approve this"}
         if name == "write_file":
             return write_file(args.get("path", ""), args.get("content", ""), cwd)
+        if name == "run_command":
+            return run_command(args.get("command", ""), cwd, args.get("timeout") or 120)
         return make_dir(args.get("path", ""), cwd)
     if name == "remember":
         return remember(args.get("fact", ""))
@@ -878,6 +1169,20 @@ def summary(name, args, result):
         if "exit" in result:
             return f"ran {result.get('language')} · exit {result['exit']} · {result.get('seconds')} s"
         return "did not run the code"
+    if name == "search_files":
+        if result.get("error"):
+            return f"could not search for “{args.get('pattern', '')}”"
+        return f"searched the code for “{args.get('pattern', '')}” · {result.get('count', 0)} matches"
+    if name == "find_files":
+        return f"found {result.get('count', 0)} files matching {args.get('pattern', '')}"
+    if name == "edit_file":
+        if result.get("error"):
+            return f"did not edit {args.get('path', '')}: {result['error'][:80]}"
+        return f"edited {result.get('path')} · +{result.get('added', 0)} −{result.get('removed', 0)}"
+    if name == "run_command":
+        if "exit" not in result:
+            return f"did not run `{args.get('command', '')[:60]}`"
+        return f"ran `{args.get('command', '')[:60]}` · exit {result['exit']} · {result.get('seconds')} s"
     if name == "write_file":
         if result.get("error"):
             return f"did not write {args.get('path', '')}"
@@ -942,7 +1247,8 @@ def text_tool_calls(text, known=None):
     return out
 
 
-NEEDS_APPROVAL = ("run_code", "write_file", "make_dir")     # change something, so the user says yes first
+NEEDS_APPROVAL = ("run_code", "write_file", "edit_file", "make_dir", "run_command")   # the user says yes first
+UNATTENDED = [t for t in TOOLS if t != "run_command"]       # routines: never shell commands with nobody watching
 
 
 def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None):
