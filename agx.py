@@ -46,7 +46,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -96,6 +96,16 @@ class Plain:
 
 con = Console(theme=Theme(THEME), highlight=False) if RICH else Plain()
 err = Console(theme=Theme(THEME), stderr=True, highlight=False) if RICH else Plain()
+
+
+def _ago(at):
+    if RICH:
+        return agxui._ago(at)
+    s = max(0, time.time() - (at or 0) / 1000)
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= n:
+            return f"{int(s // n)}{unit} ago"
+    return "just now"
 
 
 def die(msg, code=1):
@@ -756,13 +766,36 @@ def project_card(rec, resumed=None):
     g.add_column(style="mute", no_wrap=True)
     g.add_column(style="fg2")
     g.add_row("goal", Text(rec.get("goal") or "not set yet · /goal …", style="fg" if rec.get("goal") else "dim"))
-    g.add_row("notes", "\n".join(f"· {n}" for n in notes[-5:]) if notes else Text("none yet · /note …", style="dim"))
+    note_lines = []
+    for n in notes[-5:]:
+        m = re.search(r"\s*\((\d{4}-\d{2}-\d{2} \d{2}:\d{2})\)$", n)
+        if m:
+            text = n[:m.start()].strip()
+            try:
+                t = time.strptime(m.group(1), "%Y-%m-%d %H:%M")
+                ms = int(time.mktime(t) * 1000)
+                ago = agxui._ago(ms)
+            except Exception:
+                ago = ""
+        else:
+            text = n
+            ago = ""
+        line = Text(no_wrap=True, overflow="ellipsis")
+        line.append("· ", style="dim")
+        line.append(text, style="fg2")
+        if ago:
+            line.append(f"  {ago}", style="dim")
+        note_lines.append(line)
+    g.add_row("notes", Group(*note_lines) if note_lines else Text("none yet · /note …", style="dim"))
     g.add_row("files", (", ".join(f.split("  (")[0] for f in files[:8]) + (f" … {len(files) - 8} more" if len(files) > 8 else ""))
               if files else Text("empty · the assistant can create files here", style="dim"))
-    g.add_row("folder", rec["files"].replace(os.path.expanduser("~"), "~", 1))
+    folder = rec["files"].replace(os.path.expanduser("~"), "~", 1)
+    if len(folder) > 60:
+        folder = "…" + folder[-59:]
+    g.add_row("folder", folder)
     g.add_row("chat", Text(f"carrying on: {resumed}" if resumed else "a new chat", style="dim"))
     return Panel(g, box=rbox.ROUNDED, border_style="accent", padding=(0, 1),
-                 title=Text.assemble(("◆ ", "acc"), (rec["name"], "bold fg"), (" project", "mute")), title_align="left")
+                 title=Text.assemble(("◆ ", "acc"), (rec["name"], f"bold {THEME['fg']}"), (" project", "mute")), title_align="left")
 
 
 def load_project(s, name, goal="", resume=True):
@@ -820,6 +853,14 @@ def dashboard_up():
         return False
 
 
+def _until(ts):
+    s = max(0, (ts or 0) - time.time())
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= n:
+            return f"in {int(s // n)}{unit}"
+    return "in 1m"
+
+
 def routine_cmd(be, s, words, project=None):
     """agx routine … and /routine …: add, run, log, on, off, delete, list."""
     import routines as R
@@ -830,15 +871,80 @@ def routine_cmd(be, s, words, project=None):
         if not recs:
             con.print('[mute]no routines yet · agx routine add morning-brief "every day at 8am" '
                       '"summarise today\'s tech news in five bullets"[/mute]')
+            return
+
+        def _when_cell(r):
+            slug = r["slug"]
+            if R.running(slug):
+                return Text("running", style="ok"), "running"
+            if not r.get("enabled", True):
+                return Text("off", style="warn"), "off"
+            nxt = r.get("next_run")
+            if nxt and nxt <= time.time():
+                return Text("due now", style="warn"), "due now"
+            if (r.get("schedule") or {}).get("kind") == "manual" or not nxt:
+                return Text("on demand", style="dim"), "on demand"
+            rel = f"next {_until(nxt)}"
+            return Text(rel, style="dim"), rel
+
+        def _last_cell(r):
+            lr = r.get("last_run")
+            if not lr:
+                return Text("never run", style="dim"), "never run"
+            st = r.get("last_status") or "ok"
+            st_col = "ok" if st == "ok" else "bad" if st == "error" else "warn"
+            ago = _ago(lr * 1000)
+            txt = Text.assemble(("last ", "dim"), (st, st_col), (f" {ago}", "dim"))
+            return txt, f"last {st} {ago}"
+
+        def _proj_cell(r):
+            pslug = r.get("project")
+            if not pslug:
+                return Text(""), ""
+            pname = pslug
+            try:
+                p = _store().get_project(pslug)
+                if p and p.get("name"):
+                    pname = p["name"]
+            except Exception:
+                pass
+            return Text(f"◆ {pname}", style="acc"), f"◆ {pname}"
+
+        if not RICH:
+            for r in recs:
+                _, when_str = _when_cell(r)
+                _, last_str = _last_cell(r)
+                _, proj_str = _proj_cell(r)
+                proj = f"  {proj_str}" if proj_str else ""
+                print(f"  {r['name']}  {R.describe(r.get('schedule'))}  {when_str}  {last_str}{proj}")
+                w = shutil.get_terminal_size().columns
+                pr = " ".join(r.get("prompt", "").split())
+                print(f"    {pr[:w - 6] + '…' if len(pr) > w - 6 else pr}")
+            if recs and not dashboard_up():
+                print("the dashboard service is not running, so routines will not start on their own "
+                      "(agx up starts it)")
+            return
+
+        w_name = max(len(r["name"]) for r in recs)
+        w_sched = max(len(R.describe(r.get("schedule"))) for r in recs)
+        w_when = max(len(_when_cell(r)[1]) for r in recs)
+        w_last = max(len(_last_cell(r)[1]) for r in recs)
+
         for r in recs:
-            nxt = time.strftime("%a %d %b %H:%M", time.localtime(r["next_run"])) if r.get("next_run") else "not scheduled"
-            last = (f"last {time.strftime('%d %b %H:%M', time.localtime(r['last_run']))} · {r.get('last_status')}"
-                    if r.get("last_run") else "never run")
-            off = "  [warn]off[/warn]" if not r.get("enabled", True) else ""
-            proj = f"  [acc]◆ {r['project']}[/acc]" if r.get("project") else ""
-            con.print(f"  [acc]{r['name']}[/acc]  [fg2]{R.describe(r['schedule'])}[/fg2]  [dim]next {nxt} · {last}[/dim]"
-                      f"{proj}{off}")
-            con.print(f"     [dim]{r['prompt'][:110]}{'…' if len(r['prompt']) > 110 else ''}[/dim]")
+            when_cell, _ = _when_cell(r)
+            last_cell, _ = _last_cell(r)
+            proj_cell, _ = _proj_cell(r)
+            g = Table.grid(padding=(0, 2))
+            g.add_column(width=w_name, style=f"bold {THEME['fg']}", no_wrap=True)
+            g.add_column(width=w_sched, style="fg2", no_wrap=True)
+            g.add_column(width=w_when, no_wrap=True)
+            g.add_column(width=w_last, no_wrap=True)
+            g.add_column(no_wrap=True)
+            g.add_row(r["name"], R.describe(r.get("schedule")), when_cell, last_cell, proj_cell)
+            con.print(g)
+            pr = " ".join(r.get("prompt", "").split())
+            con.print(Text(f"    {pr}", style="dim", no_wrap=True, overflow="ellipsis"))
+
         if recs and not dashboard_up():
             con.print("[warn]the dashboard service is not running, so routines will not start on their own "
                       "(agx up starts it)[/warn]")
@@ -1292,6 +1398,14 @@ def make_session(be, s):
                          enable_history_search=False, mouse_support=False)
 
 
+def project_names(n=4):
+    """The newest projects' names, for the home card."""
+    try:
+        return [r["name"] for r in _store().list_projects()[:n]]
+    except Exception:
+        return []
+
+
 def banner(be, s):
     if TUI:
         try:
@@ -1299,14 +1413,15 @@ def banner(be, s):
         except Exception:
             recent = []
         TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION,
-                      "recent": recent}, lambda: {"providers": be.ready(), "engines": be.engines()})
+                      "recent": recent, "projects": project_names()}, lambda: {"providers": be.ready(), "engines": be.engines()})
         return
     if RICH and con.is_terminal:
         try:
             recent = [c for c in list_chats(4) if c.get("id") != s.get("id")][:3]
         except Exception:
             recent = []
-        info = {"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION, "recent": recent}
+        info = {"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION, "recent": recent,
+                "projects": project_names()}
 
         def fetch():
             return {"providers": be.ready(), "engines": be.engines()}
@@ -1694,12 +1809,34 @@ def handle(be, s, line):
         if not recs:
             con.print("[mute]no projects yet · /project <name> starts one; its goal, notes, files and chats "
                       "stay together for next time[/mute]")
+            return
+        if not RICH:
+            for r in recs:
+                mark = "◆" if r["slug"] == s.get("project") else "·"
+                goal = r.get("goal") or "no goal yet"
+                n_notes = len(_store().project_notes(r["slug"]))
+                files = _store().list_files(".", r["files"]).get("files", []) if r.get("files") else []
+                ago = _ago(r.get("updated"))
+                print(f"  {mark} {r['name']}  {goal}  {n_notes} note{'s' if n_notes != 1 else ''} · "
+                      f"{len(files)} file{'s' if len(files) != 1 else ''}  {ago}")
+            print("/project <name> opens one · its goal, notes and files carry over")
+            return
+        g = Table.grid(padding=(0, 2), expand=True)
+        g.add_column(no_wrap=True)
+        g.add_column(style=f"bold {THEME['fg']}", no_wrap=True)
+        g.add_column(style="fg2", ratio=1, no_wrap=True, overflow="ellipsis")
+        g.add_column(style="dim", no_wrap=True)
+        g.add_column(style="dim", justify="right", no_wrap=True)
         for r in recs:
-            when = time.strftime("%d %b %H:%M", time.localtime((r.get("updated") or 0) / 1000))
-            n = len(_store().project_notes(r["slug"]))
-            mark = "◆" if r["slug"] == s.get("project") else "·"
-            con.print(f"  [acc]{mark} {r['name']}[/acc]  [fg2]{(r.get('goal') or '')[:70]}[/fg2]  "
-                      f"[dim]{when} · {n} note{'s' if n != 1 else ''}[/dim]")
+            mark = Text("◆", style="acc") if r["slug"] == s.get("project") else Text("·", style="dim")
+            goal = Text(r.get("goal") or "no goal yet", style="fg2" if r.get("goal") else "dim")
+            n_notes = len(_store().project_notes(r["slug"]))
+            files = _store().list_files(".", r["files"]).get("files", []) if r.get("files") else []
+            counts = f"{n_notes} note{'s' if n_notes != 1 else ''} · {len(files)} file{'s' if len(files) != 1 else ''}"
+            ago = agxui._ago(r.get("updated"))
+            g.add_row(mark, r["name"], goal, counts, ago)
+        con.print(g)
+        con.print("[dim]/project <name> opens one · its goal, notes and files carry over[/dim]")
     elif cmd in ("/goal", "/note"):
         A = _store()
         rec = A.get_project(s["project"]) if s.get("project") else None
