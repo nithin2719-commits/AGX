@@ -232,8 +232,8 @@ NAMES = {"nvidia": "NVIDIA", "opencode": "OpenCode", "openrouter": "OpenRouter",
          "ovh": "OVH", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
          "groq": "Groq", "cerebras": "Cerebras", "mistral": "Mistral", "zai": "Z.ai",
          "chatanywhere": "ChatAnywhere"}
-TIPS = [("/img", "draw a picture"), ("/see", "ask about an image"), ("/plan · /research", "skills as commands"),
-        ("/model", "pick a model"), ("/help", "everything else")]
+TIPS = [("/img", "draw a picture"), ("/see", "ask about an image"), ("/project", "goal, notes and files"),
+        ("/routine", "work on a schedule"), ("/model", "pick a model"), ("/help", "skills and the rest")]
 
 
 def _ago(at):
@@ -242,6 +242,43 @@ def _ago(at):
         if s >= n:
             return f"{int(s // n)}{unit} ago"
     return "just now"
+
+
+def pack(names, width):
+    """Names joined with " · " into lines of at most `width` cells, breaking
+    only between names (Rich would also break inside "Hugging Face")."""
+    lines, cur = [], ""
+    for n in names:
+        nxt = f"{cur} · {n}" if cur else n
+        if cur and cell_len(nxt) > width:
+            lines.append(cur)
+            nxt = n
+        cur = nxt
+    return "\n".join(lines + [cur] if cur else lines)
+
+
+def ready(info, width):
+    """What is ready, as label / value rows; `width` is the room for the
+    whole block (the card's right column: width minus its borders, padding
+    and left column). A long value goes on under itself, not under its label."""
+    if info.get("pending"):
+        return Text("checking models and keys…", style=DIM)
+    g = Table.grid(padding=(0, 2))
+    label = 8 if info.get("projects") else 6
+    g.add_column(style=MUTE, no_wrap=True, width=label)
+    g.add_column(style=FG2, no_wrap=True, overflow="ellipsis")
+    room = max(16, width - label - 2)
+    prov = [NAMES.get(p, p) for p in info.get("providers") or []]
+    if prov:
+        g.add_row("models", pack(prov, room))
+    else:
+        g.add_row("models", Text("no keys yet · agx key or agx status", style="#f87171"))
+    if info.get("engines"):
+        g.add_row("images", pack(info["engines"], room))
+    if info.get("projects"):
+        line = " · ".join(info["projects"][:4])
+        g.add_row("projects", line if cell_len(line) <= room else line[:room - 1].rstrip(" ·") + "…")
+    return g
 
 
 DIVIDER = rbox.Box("    \n  │ \n    \n  │ \n    \n    \n  │ \n    \n")
@@ -270,14 +307,7 @@ def welcome_card(con, info, t=None, width=None):
         right.add_row(Text.assemble((k, FG2), ("  " + v, DIM)))
     right.add_row(Text(""))
     right.add_row(head("Ready"))
-    if info.get("pending"):
-        right.add_row(Text("checking models and keys…", style=DIM))
-    else:
-        prov = " · ".join(NAMES.get(p, p) for p in info.get("providers") or [])
-        right.add_row(Text.assemble(("models  ", MUTE), (prov, FG2)) if prov
-                      else Text("no model keys yet · agx key or agx status", style="#f87171"))
-        if info.get("engines"):
-            right.add_row(Text.assemble(("images  ", MUTE), (" · ".join(info["engines"]), FG2)))
+    right.add_row(ready(info, width - 43 if width >= 84 else width - 6))
     recent = info.get("recent") or []
     if recent:
         right.add_row(Text(""))
@@ -311,9 +341,9 @@ def home(info, t=None, idle=None, width=100):
         return Group(small_mark(), Text(""))
     logo = Logo(headroom=1).render(t, idle, indent=1)
     tag = Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}"),
-                        ("  ·  every free model, images and your crew in one terminal", MUTE))
+                        ("  ·  every free model, images and your crew in one terminal" if width >= 84
+                         else "  ·  free models in one terminal", MUTE))
     cw = width
-    keep = lambda names: " · ".join(n.replace(" ", "\u00a0") for n in names)   # break between names only
     tips = Table.grid(padding=(0, 2))
     tips.add_column(style=FG2, no_wrap=True)
     tips.add_column(style=DIM)
@@ -323,14 +353,7 @@ def home(info, t=None, idle=None, width=100):
     right.add_column()
     head = lambda x: Text(x, style=f"bold {BLUE}")
     right.add_row(head("Ready"))
-    if info.get("pending"):
-        right.add_row(Text("checking models and keys…", style=DIM))
-    else:
-        prov = keep(NAMES.get(p, p) for p in info.get("providers") or [])
-        right.add_row(Text.assemble(("models  ", MUTE), (prov, FG2)) if prov
-                      else Text("no model keys yet · agx key or agx status", style="#f87171"))
-        if info.get("engines"):
-            right.add_row(Text.assemble(("images  ", MUTE), (keep(info["engines"]), FG2)))
+    right.add_row(ready(info, cw - 47 if cw >= 84 else cw - 6))
     recent = info.get("recent") or []
     if recent:
         right.add_row(Text(""))
@@ -351,6 +374,9 @@ def home(info, t=None, idle=None, width=100):
     card = Panel(body, box=rbox.ROUNDED, border_style=LINE, padding=(0, 1), width=cw, title=title, title_align="left")
     where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
     remote = info.get("where") not in (None, "this machine")
+    room = cw - len(info.get("model", "auto")) - len("remote " + info["where"] if remote else "local") - 8
+    if len(where) > room > 10:
+        where = "…" + where[-(room - 1):]
     foot = Text.assemble((" " + info.get("model", "auto"), f"bold {BLUE}"),
                          (f" · {'remote ' + info['where'] if remote else 'local'} · {where}", DIM))
     return Group(logo, tag, Text(""), card, foot)
