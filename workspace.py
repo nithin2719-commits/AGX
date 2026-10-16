@@ -184,9 +184,11 @@ def _resolve(body):
     return msgs, tier, prefer
 
 
-# Tools the web chat may use on its own. Reading files and running code need
-# the user in the loop (agx asks; the web runs code only on a click).
+# Tools the web chat may use on its own. Reading the user's files and running
+# code need the user in the loop (agx asks; the web runs code only on a click);
+# a project's own folder, under state/projects, is the one place it may read.
 WEB_TOOLS = ("web_search", "read_url", "remember", "use_skill")
+PROJECT_TOOLS = ("list_files", "read_file", "search_files", "find_files", "project_note")
 
 
 def _sources(name, result):
@@ -211,10 +213,14 @@ def chat_stream(body):
     sk = agent.skills().get(skill) if skill else None
     if sk:
         msgs.insert(1, {"role": "system", "content": f"Follow the '{skill}' skill for this request:\n{sk['body']}"})
+    proj = agent.get_project(str(body.get("project") or "")) if body.get("project") else None
     if body.get("tools", True) and not body.get("image") and not body.get("model") and not body.get("task") \
             and agent.tool_models():
         convo = [m for m in msgs if not (m["role"] == "system" and m["content"] == SYSTEM)]
-        for kind, val in agent.run(convo, tools=WEB_TOOLS):
+        # In a project the assistant also reads its folder (only that folder)
+        # and keeps its notes; agent.run adds the project's brief.
+        tools = WEB_TOOLS + (PROJECT_TOOLS if proj else ())
+        for kind, val in agent.run(convo, tools=tools, project=proj["slug"] if proj else None):
             if kind == "model":
                 yield {"model": val}
             elif kind == "delta":
@@ -229,6 +235,8 @@ def chat_stream(body):
             elif kind == "error":
                 yield {"error": val}
         return
+    if proj:
+        msgs.insert(1, {"role": "system", "content": agent.project_brief(proj["slug"])})
     for kind, val in providers.chat_stream(msgs, tier=tier, prefer=prefer):
         if kind == "model":
             yield {"model": val}
@@ -466,8 +474,185 @@ def memory_edit(body):
     return assistant_state(body)
 
 
+# ------------------------------------------------------------------ projects
+# The same projects agx opens (agent.py, state/projects/<slug>): a goal, notes,
+# a folder of files and the chats tagged with it.
+NOTE_AT = re.compile(r"^(.*?)\s*\((\d{4}-\d\d-\d\d \d\d:\d\d)\)$")
+
+
+def _note(line):
+    m = NOTE_AT.match(line)
+    return {"text": m.group(1), "at": m.group(2)} if m else {"text": line, "at": ""}
+
+
+def _files(A, rec):
+    out = []
+    for line in A.list_files(".", rec["files"]).get("files", []) if os.path.isdir(rec["files"]) else []:
+        m = re.match(r"^(.*)  \((\d+) bytes\)$", line)
+        out.append({"path": m.group(1), "size": int(m.group(2))} if m else {"path": line, "size": 0})
+    return out
+
+
+def _proj_card(A, rec, chats):
+    return {"slug": rec["slug"], "name": rec["name"], "goal": rec.get("goal", ""), "created": rec.get("created"),
+            "updated": rec.get("updated"), "notes": len(A.project_notes(rec["slug"])),
+            "files": len(_files(A, rec)), "chats": sum(1 for c in chats if c.get("project") == rec["slug"])}
+
+
+def projects_list(body):
+    A = _agent()
+    chats = A.list_chats(100000)
+    return {"ok": True, "projects": [_proj_card(A, r, chats) for r in A.list_projects()]}
+
+
+def project_get(body):
+    A, R = _agent(), _routines()
+    rec = A.get_project(str(body.get("slug") or ""))
+    if not rec:
+        return {"ok": False, "msg": "no such project"}
+    chats = A.list_chats(100000)
+    return {"ok": True, "project": _proj_card(A, rec, chats), "folder": rec["files"],
+            "notes": [_note(n) for n in A.project_notes(rec["slug"])], "files": _files(A, rec),
+            "chats": [c for c in chats if c.get("project") == rec["slug"]][:60],
+            "routines": [_routine_card(R, r) for r in R.list_all() if r.get("project") == rec["slug"]]}
+
+
+def project_save(body):
+    """Create a project, or change the goal of one."""
+    A = _agent()
+    slug, goal = str(body.get("slug") or ""), str(body.get("goal") or "")
+    if slug and not A.get_project(slug):
+        return {"ok": False, "msg": "no such project"}
+    try:
+        if slug:
+            A.set_project_goal(slug, goal)
+            rec = A.get_project(slug)
+        else:
+            rec = A.create_project(str(body.get("name") or ""), goal)
+    except ValueError as e:
+        return {"ok": False, "msg": str(e)}
+    return {"ok": True, "slug": rec["slug"], "name": rec["name"]}
+
+
+def project_note(body):
+    r = _agent().add_project_note(str(body.get("slug") or ""), str(body.get("note") or ""))
+    return {"ok": "error" not in r, "msg": r.get("error", "")}
+
+
+def project_delete(body):
+    ok = _agent().delete_project(str(body.get("slug") or ""))
+    return {"ok": ok, "msg": "" if ok else "no such project"}
+
+
+def project_file(body):
+    A = _agent()
+    rec = A.get_project(str(body.get("slug") or ""))
+    if not rec:
+        return {"ok": False, "msg": "no such project"}
+    r = A.read_file(str(body.get("path") or ""), root=rec["files"])
+    return {"ok": "error" not in r, "msg": r.get("error", ""), "text": r.get("text", ""),
+            "truncated": r.get("truncated", False)}
+
+
+# ------------------------------------------------------------------ routines
+def _routines():
+    import routines
+    return routines
+
+
+def _routine_card(R, rec):
+    return {"slug": rec["slug"], "name": rec["name"], "schedule": R.describe(rec["schedule"]),
+            "manual": rec["schedule"].get("kind") == "manual", "prompt": rec.get("prompt", ""),
+            "project": rec.get("project"), "enabled": rec.get("enabled", True), "next_run": rec.get("next_run"),
+            "last_run": rec.get("last_run"), "last_status": rec.get("last_status"), "runs": rec.get("runs", 0),
+            "running": R.running(rec["slug"])}
+
+
+def routines_list(body):
+    R = _routines()
+    return {"ok": True, "routines": [_routine_card(R, r) for r in R.list_all()],
+            "projects": [{"slug": p["slug"], "name": p["name"]} for p in _agent().list_projects()]}
+
+
+def routine_parse(body):
+    """What a schedule means, as the user types it."""
+    R = _routines()
+    try:
+        s = R.parse_schedule(str(body.get("schedule") or ""))
+    except ValueError as e:
+        return {"ok": False, "msg": str(e)}
+    return {"ok": True, "schedule": R.describe(s), "next_run": R.next_run(s)}
+
+
+def routine_save(body):
+    R = _routines()
+    try:
+        rec = R.add(str(body.get("name") or ""), str(body.get("schedule") or ""), str(body.get("prompt") or ""),
+                    str(body.get("project") or "") or None)
+    except ValueError as e:
+        return {"ok": False, "msg": str(e)}
+    if body.get("enabled") is False:
+        R.set_enabled(rec["slug"], False)
+    return {"ok": True, "slug": rec["slug"]}
+
+
+def routine_toggle(body):
+    ok = _routines().set_enabled(str(body.get("slug") or ""), bool(body.get("on")))
+    return {"ok": ok, "msg": "" if ok else "no such routine"}
+
+
+def routine_delete(body):
+    ok = _routines().remove(str(body.get("slug") or ""))
+    return {"ok": ok, "msg": "" if ok else "no such routine"}
+
+
+def routine_run(body):
+    """Start a routine now, in the background; its report lands like a scheduled run's."""
+    import threading
+    R = _routines()
+    rec = R.get(str(body.get("slug") or ""))
+    if not rec:
+        return {"ok": False, "msg": "no such routine"}
+    if R.running(rec["slug"]):
+        return {"ok": False, "msg": f"{rec['name']} is already running"}
+    threading.Thread(target=R.run_now, args=(rec["slug"],), daemon=True).start()
+    return {"ok": True, "msg": f"{rec['name']} started"}
+
+
+def routine_reports(body):
+    """A routine's saved reports, newest first; with `file`, that one's text."""
+    R = _routines()
+    rec = R.get(str(body.get("slug") or ""))
+    if not rec:
+        return {"ok": False, "msg": "no such routine"}
+    paths = R.reports(rec["slug"], 60)
+    want = os.path.basename(str(body.get("file") or ""))
+    if want:
+        p = next((p for p in paths if os.path.basename(p) == want), None)
+        if not p:
+            return {"ok": False, "msg": "no such report"}
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return {"ok": True, "file": want, "text": f.read(200000)}
+    out = []
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                head = [next(f, ""), next(f, ""), next(f, "")]
+        except OSError:
+            continue
+        meta = head[2].strip()
+        out.append({"file": os.path.basename(p), "at": os.path.getmtime(p), "meta": meta,
+                    "status": meta.rsplit("·", 1)[-1].strip() if "·" in meta else ""})
+    return {"ok": True, "reports": out}
+
+
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
            "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
            "ws_key_test": test_key, "ws_image": make_image, "ws_gallery": gallery,
-           "ws_image_delete": delete_image}
+           "ws_image_delete": delete_image,
+           "ws_projects": projects_list, "ws_project": project_get, "ws_project_save": project_save,
+           "ws_project_note": project_note, "ws_project_delete": project_delete, "ws_project_file": project_file,
+           "ws_routines": routines_list, "ws_routine_parse": routine_parse, "ws_routine_save": routine_save,
+           "ws_routine_toggle": routine_toggle, "ws_routine_delete": routine_delete, "ws_routine_run": routine_run,
+           "ws_routine_reports": routine_reports}
