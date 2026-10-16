@@ -96,10 +96,18 @@ function runAct(a, p) {
 }
 
 // ---------------------------------------------------------------- routing
-// #/ chat · #/c/<id> a saved chat · #/images · #/crew · #/api · #/p/<project>
+// #/ chat · #/c/<id> a saved chat · #/images · #/crew · #/api · #/p/<crew repo>
+// #/projects · #/project/<slug> · #/routines
 function route() {
   const raw = location.hash.slice(1) || '/';
   if (raw.startsWith('/p/')) { VIEW = 'proj'; SEL = decodeURIComponent(raw.slice(3)); }
+  else if (raw === '/projects') VIEW = 'projects';
+  else if (raw.startsWith('/project/')) {
+    VIEW = 'project';
+    const slug = decodeURIComponent(raw.slice(9));
+    if (PJ.cur !== slug) { PJ.cur = slug; loadProject(slug); } else loadProject(slug, true);
+  }
+  else if (raw === '/routines') VIEW = 'routines';
   else if (raw === '/crew') VIEW = 'crew';
   else if (raw === '/images') VIEW = 'images';
   else if (raw === '/api') VIEW = 'api';
@@ -107,13 +115,16 @@ function route() {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'images', 'crew', 'api', 'proj'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
-  $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === VIEW));
-  closeMenu();
+  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  const nav = VIEW === 'project' ? 'projects' : VIEW;
+  $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
+  closeMenu(); closeModal();
   if (!WIDE.matches) setSide(false);
   if (VIEW === 'chat') { wsRefresh(); if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
   if (VIEW === 'images') loadGallery(true);
   if (VIEW === 'api') { renderApi(); wsRefresh(); }
+  if (VIEW === 'projects') { renderProjects(); loadProjects(); }
+  if (VIEW === 'routines') { renderRoutines(); loadRoutines(); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
 }
@@ -226,8 +237,8 @@ function renderBadge() {
 // ---------------------------------------------------------------- crew
 function renderCrew() {
   if (!DATA.length) {
-    setHTML($('#now'), 'No projects yet');
-    setHTML($('#nowsub'), 'Press <b>Add project</b>, or run <code>bash ~/agent-team/add-project.sh /path/to/repo</code>.');
+    setHTML($('#now'), 'No repos yet');
+    setHTML($('#nowsub'), 'Press <b>Add repo</b>, or run <code>bash ~/agent-team/add-project.sh /path/to/repo</code>.');
   } else {
     const crew = [];
     DATA.forEach(p => working(p).forEach(a => crew.push({a, p: p.name, t: p.agents[a].task})));
@@ -258,7 +269,7 @@ function renderCrew() {
   }).join(''));
   const sum = f => DATA.reduce((n, p) => n + (f(p) || 0), 0);
   const fail = sum(p => (p.work || {}).failed);
-  const tiles = [[DATA.length, 'projects'], [sum(p => (p.work || {}).total), 'commits'],
+  const tiles = [[DATA.length, DATA.length === 1 ? 'repo' : 'repos'], [sum(p => (p.work || {}).total), 'commits'],
     [sum(p => p.tasks.done), 'tasks done'], [sum(p => p.tasks.todo), 'waiting'],
     [sum(p => (p.graph || {}).facts), 'graph facts'], [fail, 'no-commit runs', fail ? 'bad' : '']];
   setHTML($('#stats'), tiles.map(([n, l, c]) => `<div class="stat ${c || ''}"><b>${n}</b><span>${l}</span></div>`).join(''));
@@ -595,7 +606,7 @@ async function addProject(path) {
 // proved it can. Chats are kept in this browser only.
 const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null,
   tools: STORE.get('agx.tools', true),
-  rows: new Map(), id: null, mode: STORE.get('agx.mode', 'chat') === 'image' ? 'image' : 'chat'};
+  rows: new Map(), id: null, project: null, mode: STORE.get('agx.mode', 'chat') === 'image' ? 'image' : 'chat'};
 // Image mode: which engine draws, the shape, and whether a fast model first
 // adds detail to the prompt. Kept per browser.
 const IMG = Object.assign({engine: 'auto', aspect: '1:1', enhance: false}, STORE.get('agx.img', {}));
@@ -838,10 +849,8 @@ function setMode(mode) {
   const img = WS.mode === 'image';
   $('#composer').classList.toggle('imgmode', img);
   $('#cmode').setAttribute('aria-controls', img ? 'imgmenu' : 'modemenu');
-  $('#wsq').placeholder = img ? (WS.image ? 'What should change in this picture?' : 'Describe an image…') : 'Message AGX…';
   $('#cattach').dataset.tip = img ? 'Remix a picture' : 'Attach an image';
-  setText($('#greet p'), img ? 'Describe a picture and AGX draws it with the best free engine. Attach one to remix it.'
-    : 'Your own free models, picked for the job. Choose what you\'re working on below.');
+  renderChatProject();               // the placeholder and greeting, for this mode and project
   setText($('#dockhint'), img ? 'Enter draws · pick the engine and shape from the menu'
     : 'Enter sends · Shift+Enter for a new line · /img draws · Esc stops');
   closeMenu();
@@ -1138,9 +1147,11 @@ function saveChat() {
     CHATS.unshift(c);
   }
   c.log = log; c.at = Date.now();
+  if (WS.project) c.project = WS.project;
   CHATS.sort((a, b) => b.at - a.at);
   STORE.set('agx.chats', CHATS.slice(0, 40));
-  post({action: 'chat_save', chat: {id: c.id, title: c.title, at: c.at, log, source: c.source || 'web'}}).catch(() => {});
+  post({action: 'chat_save', chat: {id: c.id, title: c.title, at: c.at, log, source: c.source || 'web',
+    project: c.project || undefined}}).catch(() => {});
   renderSideChats();
   setText($('#chattitle'), c.title);
 }
@@ -1161,6 +1172,8 @@ function openChat(id) {
   if (!c && !CHATS_LOADED) return;              // the list is still loading
   if (!c || WS.busy) { history.replaceState(null, '', WS.id ? '#/c/' + WS.id : '#/'); return; }
   WS.id = id;
+  WS.project = c.project || null;
+  renderChatProject();
   const show = log => { WS.log = log.map(fromStore); WS.stick = true; WS.rendered = WS.log.length; renderWsLog(); };
   if (c.log) { show(c.log); return; }
   WS.log = []; renderWsLog();
@@ -1180,16 +1193,25 @@ function renderSideChats() {
     group = g;
     return head + `<div class="chatrow">
       <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
-        ${c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : ''}<span class="nm">${esc(c.title)}</span></a>
+        ${c.project ? `<span class="chat-ic" title="In ${esc(projName(c.project))}">${ic('folder')}</span>` : c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : ''}<span class="nm">${esc(c.title)}</span></a>
       <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
   }).join('') : '<p class="side-empty">Your chats show up here.</p>');
 }
 function newChat() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
-  WS.log = []; WS.id = null; WS.rendered = 0;
-  renderWsLog();
+  WS.log = []; WS.id = null; WS.rendered = 0; WS.project = null;
+  renderWsLog(); renderChatProject();
   go('#/');
   $('#wsq').focus();
+}
+// A new chat inside a project, optionally sending its first question.
+function startProjectChat(slug, text) {
+  if (WS.busy) { toast('Wait for the reply first.', true); return; }
+  WS.log = []; WS.id = null; WS.rendered = 0; WS.project = slug;
+  renderWsLog(); renderChatProject(); setMode('chat');
+  go('#/');
+  const t = $('#wsq');
+  if (text) { t.value = text; grow(t); syncSend(); $('#pjq').value = ''; grow($('#pjq')); wsSend(); } else t.focus();
 }
 function stopGen() {
   if (WS.ctrl) { WS.ctrl.abort(); WS.stopped = true; }
@@ -1253,10 +1275,11 @@ async function wsSend() {
     } catch (e) { /* network drop — handled by the retry below */ }
     return got;
   };
-  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools});
+  const project = WS.project || undefined;
+  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project});
   if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
     renderWsMsg(at);
-    got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs});
+    got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project});
   }
   if (WS.stopped) {
     pending.stopped = true;
@@ -1572,8 +1595,288 @@ function toggleKeys() {
 }
 function grow(t) { if (!t || t.tagName !== 'TEXTAREA') return; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
 
+// ---------------------------------------------------------------- times
+// Epoch seconds (routines) or milliseconds (projects) -> "in 3 h" / "5 min ago".
+const asMs = t => (t < 1e12 ? t * 1000 : t);
+function rel(t) {
+  if (!t) return '';
+  const d = asMs(t) - Date.now(), m = Math.round(Math.abs(d) / 60000);
+  if (m < 1) return d > 0 ? 'in a moment' : 'just now';
+  const s = m < 60 ? `${m} min` : m < 36 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
+  return d > 0 ? `in ${s}` : `${s} ago`;
+}
+// -> "today 08:00", "tomorrow 08:00", "Mon 19 Oct 08:00"
+function stamp(t) {
+  const d = new Date(asMs(t)), hm = d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+  const day = n => new Date(Date.now() + n * 864e5).toDateString();
+  if (d.toDateString() === day(0)) return `today ${hm}`;
+  if (d.toDateString() === day(1)) return `tomorrow ${hm}`;
+  if (d.toDateString() === day(-1)) return `yesterday ${hm}`;
+  return `${d.toLocaleDateString([], {weekday: 'short', day: 'numeric', month: 'short'})} ${hm}`;
+}
+const kb = n => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const projName = slug => { const p = (PJ.list || []).find(x => x.slug === slug); return p ? p.name : slug; };
+const due = r => r.enabled && r.next_run && asMs(r.next_run) <= Date.now() + 30e3;
+const RT_STATUS = {ok: ['ok', 'Done'], error: ['bad', 'Failed'], empty: ['warn', 'No answer'], stopped: ['warn', 'Stopped']};
+const rtPill = s => { const [k, t] = RT_STATUS[s] || ['', s || '']; return `<span class="pill ${k}">${esc(t)}</span>`; };
+
+// ---------------------------------------------------------------- projects
+// The projects agx opens (agx project <name>): goal, notes, files, chats.
+const PJ = {list: null, cur: null, data: null, editing: false};
+async function loadProjects() {
+  const j = await post({action: 'ws_projects'}).catch(() => null);
+  if (!j || !j.ok) return;
+  PJ.list = j.projects;
+  renderProjects(); renderNavCounts(); renderChatProject();
+}
+function renderProjects() {
+  const box = $('#projgrid');
+  if (!PJ.list) { setHTML(box, '<div class="pcard skel"></div>'.repeat(3)); return; }
+  setHTML(box, PJ.list.map(p => `<a class="pcard" href="#/project/${encodeURIComponent(p.slug)}">
+      <span class="pc-top"><span class="pc-ic">${ic('folder')}</span><b>${esc(p.name)}</b></span>
+      <p class="pc-goal${p.goal ? '' : ' none'}">${esc(p.goal || 'No goal yet. Open it and set one.')}</p>
+      <span class="pc-meta"><span title="Chats">${ic('chat2')}${p.chats}</span><span title="Notes">${ic('note')}${p.notes}</span>
+        <span title="Files">${ic('file')}${p.files}</span><span class="grow"></span><small>${esc(rel(p.updated))}</small></span></a>`).join('')
+    + `<button class="pcard pnew" data-do="newProject"><span class="pc-ic">${ic('plus')}</span><b>New project</b>
+        <small>Or in the terminal: <code>agx project &lt;name&gt; "goal"</code></small></button>`);
+}
+async function loadProject(slug, quiet) {
+  if (!quiet) { PJ.data = null; PJ.editing = false; renderProject(); }
+  const j = await post({action: 'ws_project', slug}).catch(() => null);
+  if (PJ.cur !== slug || !j) return;
+  PJ.data = j.ok ? j : {missing: true};
+  renderProject();
+}
+function rtRows(list, compact) {
+  return list.map(r => `<div class="rrow${r.enabled ? '' : ' off'}${r.running ? ' running' : ''}">
+      <span class="rr-ic">${r.running ? '<span class="xspin"></span>' : ic('repeat')}</span>
+      <span class="rr-main"><b>${esc(r.name)}</b><small>${esc(r.schedule)}${!r.enabled ? ' · paused' : r.running ? '' : due(r) ? ' · due now' : r.next_run ? ` · next ${esc(stamp(r.next_run))}` : ''}</small></span>
+      ${r.running ? '<span class="pill ok">Running</span>' : r.last_status ? rtPill(r.last_status) : ''}
+      ${compact ? `<a class="btn sm" href="#/routines">Open</a>` : ''}</div>`).join('');
+}
+function renderProject() {
+  const d = PJ.data, page = $('#pjpage');
+  page.classList.toggle('loading', !d);
+  if (!d) {
+    setText($('#pjname'), ''); setText($('#pjtitle'), 'Project'); setText($('#pjsub'), '');
+    return;
+  }
+  if (d.missing) {
+    setText($('#pjtitle'), 'Project');
+    setHTML($('#pjchats'), `<p class="empty">There is no project called <b>${esc(PJ.cur)}</b>. <a href="#/projects">See your projects</a>.</p>`);
+    return;
+  }
+  const p = d.project;
+  setText($('#pjtitle'), p.name);
+  setText($('#pjsub'), `${plural(p.chats, 'chat')} · ${plural(p.notes, 'note')} · ${plural(p.files, 'file')}`);
+  setText($('#pjname'), p.name);
+  if (!PJ.editing) {
+    const g = $('#pjgoaltext');
+    setText(g, p.goal || 'No goal yet. Set one and the assistant works towards it.');
+    g.classList.toggle('none', !p.goal);
+  }
+  setHTML($('#pjchats'), d.chats.length ? d.chats.map(c => `<a class="lrow" href="#/c/${encodeURIComponent(c.id)}">
+      <span class="lr-ic">${ic(c.source === 'cli' ? 'term' : 'chat2')}</span>
+      <span class="lr-main"><b>${esc(c.title)}</b><small>${plural(c.messages || 0, 'message')} · ${c.source === 'cli' ? 'terminal' : 'web'}</small></span>
+      <small class="lr-at">${esc(rel(c.at))}</small></a>`).join('')
+    : '<p class="empty">No chats yet. Ask something above.</p>');
+  setHTML($('#pjroutines'), d.routines.length ? rtRows(d.routines, true)
+    : `<p class="empty">Nothing runs on its own here yet. <button class="linkish" data-do="rtNewForProject">Add a routine</button>, say a daily check that adds a note.</p>`);
+  setHTML($('#pjnotes'), d.notes.length ? d.notes.slice().reverse().map(n => `<li><p>${esc(n.text)}</p>${n.at ? `<small>${esc(ago(n.at))}</small>` : ''}</li>`).join('')
+    : '<li class="empty">Notes keep what was decided and done, so the next session picks up from there.</li>');
+  setHTML($('#pjfiles'), d.files.length ? `<ul class="flist">${d.files.map(f => `<li><button class="lrow" data-do="projFile" data-path="${esc(f.path)}">
+      <span class="lr-ic">${ic('file')}</span><span class="lr-main"><b>${esc(f.path)}</b></span><small class="lr-at">${kb(f.size)}</small></button></li>`).join('')}</ul>`
+    : '<p class="empty">No files yet. The assistant writes here when you ask it to in the terminal.</p>');
+  setText($('#pjfolder'), d.folder.replace(/^\/home\/[^/]+/, '~'));
+}
+function goalEdit(on) {
+  PJ.editing = on;
+  $('.pj-goal-show').hidden = on;
+  $('.pj-goal-edit').hidden = !on;
+  if (on) { const t = $('#pjgoalin'); t.value = (PJ.data && PJ.data.project.goal) || ''; grow(t); t.focus(); }
+}
+// A chat in a project: the assistant gets the goal, notes and files.
+function renderChatProject() {
+  const tag = $('#chatproj'), p = WS.project;
+  tag.hidden = !p;
+  if (p) { tag.href = '#/project/' + encodeURIComponent(p); setHTML(tag, ic('folder') + esc(projName(p))); }
+  const info = p && (PJ.list || []).find(x => x.slug === p), h = new Date().getHours();
+  setText($('#greeth'), p ? projName(p) : h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
+  if (WS.mode === 'image') {
+    $('#wsq').placeholder = WS.image ? 'What should change in this picture?' : 'Describe an image…';
+    setText($('#greetp'), 'Describe a picture and AGX draws it with the best free engine. Attach one to remix it.');
+    return;
+  }
+  $('#wsq').placeholder = p ? `Ask inside ${projName(p)}…` : 'Message AGX…';
+  setText($('#greetp'), !p ? 'Your own free models, picked for the job. Choose what you\'re working on below.'
+    : info && info.goal ? info.goal : 'Ask anything. AGX reads this project\'s goal, notes and files, and keeps notes as it goes.');
+}
+
+// ---------------------------------------------------------------- routines
+const RT = {list: null, projects: [], edit: null, rep: null};
+async function loadRoutines() {
+  const j = await post({action: 'ws_routines'}).catch(() => null);
+  if (!j || !j.ok) return;
+  RT.list = j.routines; RT.projects = j.projects;
+  renderRoutines(); renderNavCounts();
+}
+function renderNavCounts() {
+  if (PJ.list) setText($('#projcount'), PJ.list.length ? String(PJ.list.length) : '');
+  if (!RT.list) return;
+  const on = RT.list.filter(r => r.enabled).length, running = RT.list.filter(r => r.running).length;
+  setText($('#rtcount'), running ? '' : on ? String(on) : '');
+  const b = $('#rtbadge');
+  b.hidden = !running; setText(b, String(running)); b.title = plural(running, 'routine') + ' running';
+}
+function renderRoutines() {
+  const list = RT.list;
+  if (!list) { setHTML($('#rtlist'), '<div class="rcard skel"></div>'.repeat(3)); return; }
+  const on = list.filter(r => r.enabled), runs = list.reduce((n, r) => n + (r.runs || 0), 0);
+  const running = list.filter(r => r.running);
+  const next = on.filter(r => r.next_run).sort((a, b) => a.next_run - b.next_run)[0];
+  setText($('#rthead'), running.length ? `${running.map(r => r.name).join(', ')} ${running.length > 1 ? 'are' : 'is'} running`
+    : next && due(next) ? `${next.name} is due now` : next ? `Next up: ${next.name}, ${stamp(next.next_run)}`
+    : list.length ? 'Nothing scheduled' : 'Put AGX on a schedule');
+  setText($('#rtsub'), list.length
+    ? `${on.length} on${list.length - on.length ? ` · ${list.length - on.length} paused` : ''} · ${plural(runs, 'run')} so far · they start while the dashboard service is running, and once on start-up for a run that was missed.`
+    : 'A routine is a prompt and a schedule in plain words: every day at 8am, weekdays at 9:30, every 2 hours. Same as agx routine add in the terminal.');
+  if (!list.length) {
+    setHTML($('#rtlist'), `<div class="rt-empty">
+      <p>Try one of these:</p>
+      <div class="rt-ideas">${RT_IDEAS.map((x, k) => `<button class="rt-idea" data-do="rtIdea" data-k="${k}">
+        <b>${esc(x.name)}</b><small>${esc(x.when)}</small><span>${esc(x.prompt)}</span></button>`).join('')}</div></div>`);
+    return;
+  }
+  setHTML($('#rtlist'), list.map(r => `<article class="rcard${r.enabled ? '' : ' off'}${r.running ? ' running' : ''}" data-slug="${esc(r.slug)}">
+      <button class="switch" role="switch" aria-checked="${r.enabled}" data-do="rtToggle" aria-label="${r.enabled ? 'Pause' : 'Turn on'} ${esc(r.name)}"><i></i></button>
+      <div class="rc-main">
+        <div class="rc-top"><h3>${esc(r.name)}</h3>
+          <span class="rc-when">${ic('clock')}${esc(r.schedule)}</span>
+          ${r.project ? `<a class="projtag" href="#/project/${encodeURIComponent(r.project)}">${ic('folder')}${esc(projName(r.project))}</a>` : ''}</div>
+        <p class="rc-prompt">${esc(r.prompt)}</p>
+        <p class="rc-meta">
+          ${r.running ? '<span class="pill ok">Running now</span>'
+            : due(r) ? '<span title="It starts within a minute while the dashboard service runs">Due now</span>'
+            : r.enabled && r.next_run ? `<span>Next <b>${esc(stamp(r.next_run))}</b> · ${esc(rel(r.next_run))}</span>`
+            : r.manual ? '<span>Runs when you press Run now</span>' : '<span>Paused</span>'}
+          ${r.last_run ? `<span class="sep">Last ${rtPill(r.last_status)} ${esc(rel(r.last_run))}</span>` : '<span class="sep">Not run yet</span>'}
+          ${r.runs ? `<span class="sep">${plural(r.runs, 'run')}</span>` : ''}</p>
+      </div>
+      <div class="rc-acts">
+        <button class="btn sm" data-do="rtRun" ${r.running ? 'disabled' : ''}>${r.running ? '<span class="xspin"></span>Running' : ic('play') + 'Run now'}</button>
+        <button class="btn sm" data-do="rtReports" ${r.runs ? '' : 'disabled'}>${ic('doc')}Reports</button>
+        <button class="ibtn" data-do="rtEdit" aria-label="Edit ${esc(r.name)}" data-tip="Edit">${ic('pen')}</button>
+        <button class="ibtn" data-do="rtDelete" aria-label="Delete ${esc(r.name)}" data-tip="Delete">${ic('trash')}</button>
+      </div></article>`).join(''));
+}
+const RT_IDEAS = [
+  {name: 'Morning brief', when: 'every day at 8am', prompt: 'Search the news for what happened overnight in AI and tech. Summarise the five biggest stories with links.'},
+  {name: 'Paper watch', when: 'weekdays at 9:30', prompt: 'Find new arXiv papers on a topic I care about from the last day and summarise the three best, with links.'},
+  {name: 'Weekend plan', when: 'every friday at 18:00', prompt: 'Check the weather for my city this weekend and suggest a plan for Saturday and Sunday.'},
+];
+const RT_EG = ['every day at 8am', 'weekdays at 9:30', 'every monday at 18:00', 'every 2 hours', 'manual'];
+function rtOpen(r, preset) {
+  RT.edit = r ? r.slug : null;
+  setText($('#m-rt-t'), r ? `Edit ${r.name}` : 'New routine');
+  $('#rtname').value = r ? r.name : (preset && preset.name) || '';
+  $('#rtname').readOnly = !!r;
+  $('#rtwhen').value = r ? (r.manual ? 'manual' : r.schedule) : (preset && preset.when) || '';
+  $('#rtprompt').value = r ? r.prompt : (preset && preset.prompt) || '';
+  const sel = $('#rtproj');
+  sel.innerHTML = '<option value="">None</option>' + RT.projects.map(p => `<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('');
+  sel.value = (r && r.project) || (preset && preset.project) || '';
+  setHTML($('#rteg'), RT_EG.map(x => `<button class="chip idea" data-do="rtEg">${esc(x)}</button>`).join(''));
+  openModal('m-rt');
+  if (r) $('#rtwhen').focus();
+  rtParse();
+}
+async function rtParse() {
+  const v = $('#rtwhen').value.trim(), out = $('#rtwhenp');
+  clearTimeout(rtParse.t);
+  if (!v) { out.className = 'rt-when'; setHTML(out, 'Say it in plain words. The shortest gap is 15 minutes.'); return; }
+  rtParse.t = setTimeout(async () => {
+    const j = await post({action: 'ws_routine_parse', schedule: v}).catch(() => null);
+    if (!j || $('#rtwhen').value.trim() !== v) return;
+    out.className = 'rt-when ' + (j.ok ? 'ok' : 'bad');
+    setHTML(out, j.ok ? `${ic('check')}<span><b>${esc(j.schedule)}</b>${j.next_run ? ` · first run ${esc(stamp(j.next_run))}` : ' · only when you press Run now'}</span>`
+      : `${ic('x')}<span>${esc(j.msg)}</span>`);
+  }, 220);
+}
+async function rtReports(slug, file) {
+  const r = (RT.list || []).find(x => x.slug === slug);
+  RT.rep = slug;
+  setText($('#m-rep-t'), r ? `${r.name} · reports` : 'Reports');
+  if (!file) {
+    openModal('m-rep');
+    setHTML($('#replist'), '<p class="hint">Loading…</p>'); setHTML($('#repbody'), '');
+    const j = await post({action: 'ws_routine_reports', slug}).catch(() => null);
+    if (!j || !j.ok || RT.rep !== slug) return;
+    if (!j.reports.length) { setHTML($('#replist'), '<p class="hint">No reports yet.</p>'); return; }
+    setHTML($('#replist'), j.reports.map((x, k) => `<button class="rep-item${k ? '' : ' on'}" data-do="repOpen" data-rep="${esc(x.file)}">
+        <b>${esc(stamp(x.at))}</b>${rtPill(x.status)}</button>`).join(''));
+    file = j.reports[0].file;
+  }
+  $$('#replist .rep-item').forEach(b => b.classList.toggle('on', b.dataset.rep === file));
+  const j = await post({action: 'ws_routine_reports', slug, file}).catch(() => null);
+  if (!j || !j.ok || RT.rep !== slug) return;
+  const lines = j.text.split('\n'), meta = (lines[2] || '').trim();
+  const body = lines.slice(lines[3] === '' ? 4 : 3).join('\n');
+  setHTML($('#repbody'), `<p class="rep-meta">${esc(meta)}</p><div class="wmsg"><div class="body">${mdLite(body)}</div></div>`);
+}
+
+// ---------------------------------------------------------------- go to (ctrl+k)
+const K = {items: [], at: 0};
+function kItems() {
+  const out = [
+    {k: 'New chat', sub: 'start fresh', icon: 'pen', go: () => newChat()},
+    {k: 'Chat', sub: 'page', icon: 'chat', hash: '#/'},
+    {k: 'Projects', sub: 'page', icon: 'folder', hash: '#/projects'},
+    {k: 'Routines', sub: 'page', icon: 'repeat', hash: '#/routines'},
+    {k: 'Images', sub: 'page', icon: 'image', hash: '#/images'},
+    {k: 'Crew', sub: 'page', icon: 'pulse', hash: '#/crew'},
+    {k: 'API & terminal', sub: 'page', icon: 'code', hash: '#/api'},
+    {k: 'New project', sub: 'action', icon: 'plus', go: () => DO.newProject()},
+    {k: 'New routine', sub: 'action', icon: 'plus', go: () => { go('#/routines'); rtOpen(null); }},
+    {k: 'Models & keys', sub: 'panel', icon: 'key', go: () => toggleKeys()},
+  ];
+  (PJ.list || []).forEach(p => out.push({k: p.name, sub: 'project', icon: 'folder', hash: '#/project/' + encodeURIComponent(p.slug)}));
+  (RT.list || []).forEach(r => out.push({k: r.name, sub: 'routine · ' + r.schedule, icon: 'repeat', hash: '#/routines'}));
+  DATA.forEach(p => out.push({k: p.name, sub: 'crew repo', icon: 'branch', hash: '#/p/' + encodeURIComponent(p.name)}));
+  CHATS.slice(0, 60).forEach(c => out.push({k: c.title || 'Untitled chat', sub: 'chat' + (c.project ? ' · ' + projName(c.project) : ''),
+    icon: c.project ? 'folder' : 'chat2', hash: '#/c/' + encodeURIComponent(c.id)}));
+  return out;
+}
+function kOpen() {
+  openModal('m-k');
+  const q = $('#kq'); q.value = ''; kRender(); q.focus();
+}
+function kRender() {
+  const q = $('#kq').value.trim().toLowerCase(), words = q.split(/\s+/).filter(Boolean);
+  const all = kItems().map(x => {
+    const hay = (x.k + ' ' + x.sub).toLowerCase(), name = x.k.toLowerCase();
+    if (!words.every(w => hay.includes(w))) return null;
+    return [x, !q ? 0 : name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2];
+  }).filter(Boolean);
+  all.sort((a, b) => a[1] - b[1]);
+  K.items = all.slice(0, 40).map(x => x[0]);
+  K.at = Math.min(K.at, Math.max(0, K.items.length - 1));
+  if (q !== K.q) { K.at = 0; K.q = q; }
+  setHTML($('#klist'), K.items.length ? K.items.map((x, i) => `<button class="k-item${i === K.at ? ' on' : ''}" role="option"
+      aria-selected="${i === K.at}" data-do="kPick" data-i="${i}">${ic(x.icon)}<b>${esc(x.k)}</b><small>${esc(x.sub)}</small></button>`).join('')
+    : '<p class="k-none">Nothing matches.</p>');
+  const on = $('#klist .k-item.on'); if (on) on.scrollIntoView({block: 'nearest'});
+}
+function kPick(i) {
+  const x = K.items[i];
+  if (!x) return;
+  closeModal();
+  if (x.hash) go(x.hash); else x.go();
+}
+
 // ---------------------------------------------------------------- events
 const DO = {
+  kPick(btn) { kPick(+btn.dataset.i); },
+  kOpen,
   toggleSide() { setSide(!sideIsOpen()); },
   goAgent(btn) {
     const n = agentNow(btn.dataset.agent);
@@ -1807,6 +2110,102 @@ const DO = {
     try { await navigator.clipboard.writeText(btn.dataset.copy || ''); toast('Copied'); }
     catch (e) { toast('Copy failed — select and copy manually', true); }
   },
+  // projects
+  newProject() { $('#npname').value = ''; $('#npgoal').value = ''; openModal('m-proj'); },
+  async projCreate() {
+    const btn = $('[data-do="projCreate"]'), name = $('#npname').value.trim();
+    if (!name) { $('#npname').focus(); return; }
+    btn.disabled = true;
+    const j = await post({action: 'ws_project_save', name, goal: $('#npgoal').value.trim()}).catch(e => ({ok: false, msg: String(e)}));
+    btn.disabled = false;
+    if (!j.ok) { toast(j.msg || 'Could not create it', true); return; }
+    closeModal(); loadProjects(); loadRoutines();
+    go('#/project/' + encodeURIComponent(j.slug));
+  },
+  goalEdit() { goalEdit(true); },
+  goalCancel() { goalEdit(false); },
+  async goalSave() {
+    const btn = $('[data-do="goalSave"]'), slug = PJ.cur;
+    btn.disabled = true;
+    const j = await post({action: 'ws_project_save', slug, goal: $('#pjgoalin').value.trim()}).catch(() => ({ok: false}));
+    btn.disabled = false;
+    if (!j.ok) { toast(j.msg || 'Could not save the goal', true); return; }
+    goalEdit(false); toast('Goal saved'); loadProject(slug, true); loadProjects();
+  },
+  async noteAdd() {
+    const i = $('#pjnote'), note = i.value.trim();
+    if (!note) { i.focus(); return; }
+    const j = await post({action: 'ws_project_note', slug: PJ.cur, note}).catch(() => ({ok: false}));
+    if (!j.ok) { toast(j.msg || 'Could not add the note', true); return; }
+    i.value = ''; loadProject(PJ.cur, true);
+  },
+  async projFile(btn) {
+    const path = btn.dataset.path;
+    const j = await post({action: 'ws_project_file', slug: PJ.cur, path}).catch(() => ({ok: false}));
+    if (!j.ok) { toast(j.msg || 'Could not open it', true); return; }
+    setText($('#ovt'), path);
+    setHTML($('#ovc'), /\.(md|markdown)$/i.test(path) ? `<div class="wmsg filemd"><div class="body">${mdLite(j.text)}</div></div>`
+      : `<pre class="filepre"><code>${esc(j.text)}</code></pre>`);
+    openModal('ov');
+  },
+  async copyFolder() {
+    try { await navigator.clipboard.writeText((PJ.data && PJ.data.folder) || ''); toast('Folder path copied'); }
+    catch (e) { toast('Copy failed — select and copy manually', true); }
+  },
+  async projDelete() {
+    const p = PJ.data && PJ.data.project;
+    if (!p || !confirm(`Delete the project ${p.name}? Its goal, notes and files go for good. Its chats stay.`)) return;
+    const j = await post({action: 'ws_project_delete', slug: p.slug}).catch(() => ({ok: false}));
+    toast(j.ok ? 'Project deleted' : 'Could not delete it', !j.ok);
+    if (j.ok) { PJ.cur = null; PJ.data = null; loadProjects(); go('#/projects'); }
+  },
+  projAsk() { if (PJ.cur) startProjectChat(PJ.cur, $('#pjq').value.trim()); },
+  // routines
+  rtNew() { rtOpen(null); },
+  rtNewForProject() { rtOpen(null, {project: PJ.cur}); },
+  rtIdea(btn) { rtOpen(null, RT_IDEAS[+btn.dataset.k]); },
+  rtEg(btn) { $('#rtwhen').value = btn.textContent; rtParse(); $('#rtwhen').focus(); },
+  rtEdit(btn) { rtOpen((RT.list || []).find(r => r.slug === btn.closest('[data-slug]').dataset.slug)); },
+  async rtSave() {
+    const btn = $('#rtsave');
+    const body = {action: 'ws_routine_save', name: $('#rtname').value.trim(), schedule: $('#rtwhen').value.trim(),
+      prompt: $('#rtprompt').value.trim(), project: $('#rtproj').value};
+    for (const [k, id] of [['name', '#rtname'], ['schedule', '#rtwhen'], ['prompt', '#rtprompt']]) {
+      if (!body[k]) { $(id).focus(); toast(k === 'prompt' ? 'Say what it should do.' : `Give it a ${k === 'name' ? 'name' : 'schedule'}.`, true); return; }
+    }
+    const old = RT.edit && (RT.list || []).find(x => x.slug === RT.edit);
+    if (old && !old.enabled) body.enabled = false;
+    btn.disabled = true;
+    const j = await post(body).catch(e => ({ok: false, msg: String(e)}));
+    btn.disabled = false;
+    if (!j.ok) { toast(j.msg || 'Could not save it', true); return; }
+    closeModal(); toast(old ? 'Routine saved' : 'Routine added');
+    loadRoutines();
+    if (VIEW === 'project') loadProject(PJ.cur, true);
+  },
+  async rtToggle(btn) {
+    const slug = btn.closest('[data-slug]').dataset.slug, on = btn.getAttribute('aria-checked') !== 'true';
+    btn.setAttribute('aria-checked', String(on));
+    btn.closest('.rcard').classList.toggle('off', !on);
+    await post({action: 'ws_routine_toggle', slug, on}).catch(() => {});
+    loadRoutines();
+  },
+  async rtRun(btn) {
+    const slug = btn.closest('[data-slug]').dataset.slug;
+    btn.disabled = true;
+    const j = await post({action: 'ws_routine_run', slug}).catch(() => ({ok: false}));
+    toast(j.msg || (j.ok ? 'Started' : 'Could not start it'), !j.ok);
+    setTimeout(loadRoutines, 400);
+  },
+  rtReports(btn) { rtReports(btn.closest('[data-slug]').dataset.slug); },
+  repOpen(btn) { rtReports(RT.rep, btn.dataset.rep); },
+  async rtDelete(btn) {
+    const r = (RT.list || []).find(x => x.slug === btn.closest('[data-slug]').dataset.slug);
+    if (!r || !confirm(`Delete the routine ${r.name} and its reports?`)) return;
+    const j = await post({action: 'ws_routine_delete', slug: r.slug}).catch(() => ({ok: false}));
+    toast(j.ok ? 'Routine deleted' : 'Could not delete it', !j.ok);
+    loadRoutines();
+  },
 };
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-act],[data-do],[data-file]');
@@ -1820,6 +2219,19 @@ document.addEventListener('click', e => {
 });
 $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModal(); }));
 document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault();
+    if ($('#m-k').hidden) kOpen(); else closeModal();
+    return;
+  }
+  if (e.target.id === 'kq') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      K.at = (K.at + (e.key === 'ArrowDown' ? 1 : -1) + K.items.length) % Math.max(1, K.items.length);
+      kRender(); return;
+    }
+    if (e.key === 'Enter') { e.preventDefault(); kPick(K.at); return; }
+  }
   if (e.key === 'Escape' && WS.ctrl) { e.preventDefault(); stopGen(); return; }
   const typing = e.target.closest && e.target.closest('input,textarea,select,[contenteditable]');
   if (e.key === '/' && !typing && VIEW === 'chat' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('#wsq').focus(); return; }
@@ -1839,7 +2251,14 @@ document.addEventListener('keydown', e => {
   if (t.id === 'wsq' && send) { e.preventDefault(); wsSend(); }
   else if (t.classList.contains('chat-in') && send) { e.preventDefault(); pSend(holder.dataset.p); }
   else if (t.id === 'newpath' && e.key === 'Enter') DO.addManual();
+  else if (t.id === 'pjq' && send) { e.preventDefault(); DO.projAsk(); }
+  else if (t.id === 'pjnote' && e.key === 'Enter') { e.preventDefault(); DO.noteAdd(); }
+  else if (t.id === 'pjgoalin' && send) { e.preventDefault(); DO.goalSave(); }
+  else if (t.id === 'npname' && e.key === 'Enter') { e.preventDefault(); DO.projCreate(); }
 });
+$('#rtwhen').addEventListener('input', rtParse);
+$('#kq').addEventListener('input', kRender);
+$('#pjq').addEventListener('input', e => grow(e.target));
 document.addEventListener('change', e => {
   const s = e.target;
   if (s.matches('#models select')) act('set_model', null, {agent: s.dataset.agent, model: s.value});
@@ -1890,6 +2309,9 @@ async function tick() {
     LOADED = true;
     renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
     if (VIEW === 'proj') renderDetail();
+    tick.n = (tick.n || 0) + 1;
+    if (VIEW === 'routines' || tick.n % 8 === 0) loadRoutines();
+    if (VIEW === 'project' && PJ.cur && tick.n % 2 === 0) loadProject(PJ.cur, true);
     $('#live').className = 'live on';
     bootDone();
     setText($('#sub'), 'Live · ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
@@ -1907,8 +2329,7 @@ function bootDone() {
 }
 setTimeout(bootDone, 4500);               // never hold the page hostage
 (function start() {
-  const h = new Date().getHours();
-  setText($('#greeth'), h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
+  renderChatProject();
   if (STORE.get('agx.sideClosed', false)) document.body.classList.add('side-closed');
   if (location.hash === '#/workspace') history.replaceState(null, '', '#/');   // the old Workspace address
   renderSideChats();
@@ -1917,6 +2338,8 @@ setTimeout(bootDone, 4500);               // never hold the page hostage
   tick();
   loadChats();
   loadAssistant();
+  loadProjects();
+  loadRoutines();
   $('#toolsw').setAttribute('aria-checked', String(WS.tools));
   setInterval(tick, 4000);
 })();
