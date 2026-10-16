@@ -108,7 +108,24 @@ TOOLS = {
                         {"note": {"type": "string"}}, ["note"]),
     "use_skill": _fn("use_skill", "Load a skill's instructions before doing that kind of task.",
                      {"name": {"type": "string"}}, ["name"]),
+    "todo": _fn("todo", "Keep a checklist for a task with three or more steps. Send the whole list every time, "
+                "each item with its status: pending, doing or done. Make it before you start, mark one item "
+                "doing while you work on it and done as soon as it is finished. The user sees it.",
+                {"items": {"type": "array", "items": {"type": "object", "properties": {
+                    "text": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "doing", "done"]}},
+                    "required": ["text", "status"]}}}, ["items"]),
+    "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
+                    "functions and methods, one per line. Call it first on a coding task in a folder you have not "
+                    "seen; focus (part of a path) narrows it.", {"focus": {"type": "string"}}, []),
 }
+# Plan mode: look, never touch.
+PLAN_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
+              "todo", "use_skill")
+PLAN_PROMPT = ("You are in PLAN MODE: do not change anything. Investigate with your read-only tools, then answer "
+               "with a short, numbered plan: what you would change, in which files, and how you would check it "
+               "works. Keep the plan in the todo checklist too. The user leaves plan mode to carry it out.")
+CONTEXT_CHARS = int(os.environ.get("AGX_CONTEXT_CHARS", "160000"))   # ~40k tokens: fits every tool model
+KEEP_TOOL_RESULTS = 6                                                # the latest stay whole
 
 
 # ------------------------------------------------------------------ web
@@ -494,6 +511,36 @@ def _diff(old, new, name):
     return "\n".join(d)
 
 
+def _loose(text, old_text, new_text):
+    """Find old_text in text line by line, ignoring each line's leading and
+    trailing whitespace, as small models often get indentation or spacing
+    slightly wrong when they copy code. Only one exact place may match; the
+    new text is re-indented to where it lands. Returns the new text or None."""
+    old = old_text.strip("\n").splitlines()
+    if not old or not any(l.strip() for l in old):
+        return None
+    lines = text.splitlines(keepends=True)
+    want = [l.strip() for l in old]
+    hits = [k for k in range(len(lines) - len(old) + 1)
+            if all(lines[k + i].strip() == want[i] for i in range(len(old)))]
+    if len(hits) != 1:
+        return None
+    k = hits[0]
+    first = next(i for i, l in enumerate(old) if l.strip())
+    have = re.match(r"[ \t]*", lines[k + first]).group(0)          # the file's indent there
+    gave = re.match(r"[ \t]*", old[first]).group(0)                # what the model wrote
+    fixed = []
+    for l in new_text.strip("\n").splitlines():
+        if not l.strip():
+            fixed.append("")
+        elif l.startswith(gave):
+            fixed.append(have + l[len(gave):])
+        else:
+            fixed.append(have + l.lstrip())
+    end = "\n" if lines[k + len(old) - 1].endswith("\n") else ""
+    return "".join(lines[:k]) + "\n".join(fixed) + (end if fixed else "") + "".join(lines[k + len(old):])
+
+
 def edit_plan(path, old_text, new_text, root=None, replace_all=False):
     """Work out an edit without making it: (new content, diff) or {"error"}.
     The approval shows this diff, and edit_file applies the same plan."""
@@ -506,6 +553,11 @@ def edit_plan(path, old_text, new_text, root=None, replace_all=False):
     if not old_text:
         return {"error": "old_text is empty; to write a whole file use write_file"}
     n = text.count(old_text)
+    if n == 0 and not replace_all:
+        loose = _loose(text, old_text, new_text)
+        if loose is not None:
+            rel = os.path.relpath(p, root)
+            return {"path": p, "rel": rel, "new": loose, "count": 1, "loose": True, "diff": _diff(text, loose, rel)}
     if n == 0:
         hint = ""
         first = old_text.strip().splitlines()[0].strip() if old_text.strip() else ""
@@ -531,8 +583,11 @@ def edit_file(path, old_text, new_text, root=None, replace_all=False):
     os.replace(tmp, plan["path"])
     added = sum(1 for l in plan["diff"].splitlines() if l.startswith("+") and not l.startswith("+++"))
     removed = sum(1 for l in plan["diff"].splitlines() if l.startswith("-") and not l.startswith("---"))
-    return {"path": plan["rel"], "replacements": plan["count"], "added": added, "removed": removed,
-            "diff": plan["diff"][:6000]}
+    out = {"path": plan["rel"], "replacements": plan["count"], "added": added, "removed": removed,
+           "diff": plan["diff"][:6000]}
+    if plan.get("loose"):
+        out["note"] = "old_text matched once when spaces at line ends and indentation were ignored; check the diff"
+    return out
 
 
 def run_command(command, root=None, timeout=120):
@@ -874,6 +929,8 @@ def save_chat(chat):
            "model": chat.get("model", ""), "system": chat.get("system", ""), "log": log}
     if chat.get("project"):
         rec["project"] = _pslug(chat["project"])
+    if chat.get("todo"):
+        rec["todo"] = todo_items(chat["todo"])
     p = _chat_path(rec["id"])
     with open(p + ".tmp", "w", encoding="utf-8") as f:
         json.dump(rec, f)
@@ -1008,6 +1065,9 @@ def system_prompt(cwd=None, tools=()):
                      "unsure of; cite the pages you used as Markdown links.")
     if "read_file" in tools:
         lines.append(f"- list_files and read_file for the user's working folder: {cwd or os.getcwd()}")
+    if "repo_map" in tools:
+        lines.append("- repo_map for the shape of a codebase (files with their classes and functions) before you "
+                     "read files one by one.")
     if "search_files" in tools:
         lines.append("- search_files (regex, file:line results) and find_files (globs) to find code before you "
                      "read or change it.")
@@ -1020,6 +1080,13 @@ def system_prompt(cwd=None, tools=()):
     if "run_command" in tools:
         lines.append("- run_command to run the project's tests, builds, linters and git in the working folder. "
                      "After changing code, run its tests and fix what fails before saying it works.")
+    if "edit_file" in tools or "write_file" in tools:
+        lines.append("- after each edit or write a quick syntax check runs; if its result says the check failed, "
+                     "fix that before going on.")
+    if "todo" in tools:
+        lines.append("- todo for any task with three or more steps: write the checklist first, keep exactly one "
+                     "item doing, tick items off as you finish them, and do not stop while items are left unless "
+                     "you need the user.")
     if "project_note" in tools:
         lines.append("- project_note to keep the open project's notes up to date.")
     if "run_code" in tools:
@@ -1108,7 +1175,55 @@ def _stream_tools(prov, model, messages, tools, idle=60):
         yield "calls", [calls[k] for k in sorted(calls)]
 
 
-def run_tool(name, args, approve=None, cwd=None, project=None):
+def todo_items(raw):
+    """The checklist as [{text, status}], from what a model sent (it may send
+    plain strings, '[x] text' lines, or other words for the status)."""
+    out = []
+    for it in raw if isinstance(raw, list) else []:
+        if isinstance(it, str):
+            m = re.match(r"^\s*(?:[-*]\s*)?\[( |x|X|~|>)\]\s*(.*)$", it)
+            text, st = (m.group(2), {"x": "done", "X": "done", "~": "doing", ">": "doing"}.get(m.group(1), "pending")) \
+                if m else (it, "pending")
+        elif isinstance(it, dict):
+            text = str(it.get("text") or it.get("content") or it.get("task") or "")
+            st = str(it.get("status") or "pending").lower()
+            st = "done" if st in ("done", "completed", "complete", "finished") else \
+                 "doing" if st in ("doing", "in_progress", "in progress", "active", "started") else "pending"
+        else:
+            continue
+        text = re.sub(r"\s+", " ", text).strip()[:200]
+        if text:
+            out.append({"text": text, "status": st})
+    return out[:30]
+
+
+def _check(result, root):
+    """After a file is written or edited: a quick syntax check (checks.py), so
+    a mistake comes straight back to the assistant to fix."""
+    if result.get("error") or not result.get("path"):
+        return result
+    try:
+        import checks
+        got = checks.check_file(os.path.join(root or os.getcwd(), result["path"]))
+    except Exception:
+        return result
+    if got is not None:
+        result["check"] = got
+    return result
+
+
+def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
+    if name == "todo":
+        items = todo_items(args.get("items"))
+        if ctx is not None:
+            ctx["todo"] = items
+        return {"items": items, "done": sum(i["status"] == "done" for i in items)}
+    if name == "repo_map":
+        try:
+            import repomap
+        except ImportError:
+            return {"error": "repo_map is not available"}
+        return repomap.repo_map(cwd or os.getcwd(), focus=args.get("focus") or None)
     if name == "web_search":
         return web_search(args.get("query", ""))
     if name == "read_url":
@@ -1133,13 +1248,13 @@ def run_tool(name, args, approve=None, cwd=None, project=None):
             return plan
         if not approve or not approve(name, {**args, "diff": plan["diff"]}):
             return {"error": "the user did not approve this edit"}
-        return edit_file(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
-                         bool(args.get("replace_all")))
+        return _check(edit_file(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
+                                bool(args.get("replace_all"))), cwd)
     if name in ("write_file", "make_dir", "run_command"):
         if not approve or not approve(name, args):
             return {"error": "the user did not approve this"}
         if name == "write_file":
-            return write_file(args.get("path", ""), args.get("content", ""), cwd)
+            return _check(write_file(args.get("path", ""), args.get("content", ""), cwd), cwd)
         if name == "run_command":
             return run_command(args.get("command", ""), cwd, args.get("timeout") or 120)
         return make_dir(args.get("path", ""), cwd)
@@ -1152,8 +1267,22 @@ def run_tool(name, args, approve=None, cwd=None, project=None):
     return {"error": f"unknown tool {name}"}
 
 
+def _checked(result):
+    c = result.get("check")
+    if not c:
+        return ""
+    return f" · {c.get('check')} ok" if c.get("ok") else f" · {c.get('check')} check failed"
+
+
 def summary(name, args, result):
     """A short line for the user about what a tool did."""
+    if name == "todo":
+        items = result.get("items") or []
+        return f"checklist · {sum(i['status'] == 'done' for i in items)}/{len(items)} done"
+    if name == "repo_map":
+        if result.get("error"):
+            return "could not map the code"
+        return f"mapped the code · {result.get('files', 0)} files"
     if name == "web_search":
         n = len(result.get("results", []))
         return f"searched {result.get('engine', 'the web')} for “{args.get('query', '')}” · {n} results"
@@ -1180,7 +1309,7 @@ def summary(name, args, result):
     if name == "edit_file":
         if result.get("error"):
             return f"did not edit {args.get('path', '')}: {result['error'][:80]}"
-        return f"edited {result.get('path')} · +{result.get('added', 0)} −{result.get('removed', 0)}"
+        return f"edited {result.get('path')} · +{result.get('added', 0)} −{result.get('removed', 0)}{_checked(result)}"
     if name == "run_command":
         if "exit" not in result:
             return f"did not run `{args.get('command', '')[:60]}`"
@@ -1188,7 +1317,8 @@ def summary(name, args, result):
     if name == "write_file":
         if result.get("error"):
             return f"did not write {args.get('path', '')}"
-        return f"{'created' if result.get('created') else 'updated'} {result.get('path')} · {result.get('bytes')} bytes"
+        return (f"{'created' if result.get('created') else 'updated'} {result.get('path')} · {result.get('bytes')} bytes"
+                f"{_checked(result)}")
     if name == "make_dir":
         return f"did not create {args.get('path', '')}" if result.get("error") else f"made folder {result.get('path')}"
     if name == "project_note":
@@ -1253,14 +1383,57 @@ NEEDS_APPROVAL = ("run_code", "write_file", "edit_file", "make_dir", "run_comman
 UNATTENDED = [t for t in TOOLS if t != "run_command"]       # routines: never shell commands with nobody watching
 
 
-def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None):
+def _size(m):
+    c = m.get("content")
+    return len(c if isinstance(c, str) else json.dumps(c or "")) + len(json.dumps(m.get("tool_calls") or ""))
+
+
+def compact(convo, budget=None):
+    """Make a long run fit the model: shorten the oldest tool results (the
+    latest KEEP_TOOL_RESULTS stay whole) until the conversation is under
+    `budget` characters. Returns how many were shortened."""
+    budget = budget or CONTEXT_CHARS
+    total = sum(_size(m) for m in convo)
+    tools = [m for m in convo if m.get("role") == "tool"][:-KEEP_TOOL_RESULTS]
+    n = 0
+    for m in tools:
+        if total <= budget:
+            break
+        c = m.get("content") or ""
+        if len(c) <= 700 or c.startswith('{"shortened"'):
+            continue
+        short = json.dumps({"shortened": "older tool output, cut to save room - run the tool again if you need it",
+                            "start": c[:500]})
+        total -= len(c) - len(short)
+        m["content"] = short
+        n += 1
+    return n
+
+
+def _context(ctx):
+    """What the assistant is told about this chat's earlier work: the tools it
+    used on earlier turns and its checklist."""
+    out = []
+    trace = [t for t in (ctx or {}).get("trace") or [] if t][-30:]
+    if trace:
+        out.append("What you did earlier in this chat with your tools (oldest first):\n" + "\n".join(f"- {t}" for t in trace))
+    todo = (ctx or {}).get("todo") or []
+    if todo:
+        mark = {"done": "[x]", "doing": "[~]", "pending": "[ ]"}
+        out.append("Your checklist so far (update it with todo):\n" + "\n".join(f"{mark[i['status']]} {i['text']}" for i in todo))
+    return "\n\n".join(out)
+
+
+def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
     allowed). Yields ('model', name), ('tool', {...}) as tools start,
     ('tool_done', {...}) with a summary, ('delta', text), then ('done', '')
     or ('error', msg). Tools that run code or change files are left out
     unless an `approve` callback is given, and project_note unless a
-    `project` is open; with a project, files are its folder's."""
+    `project` is open; with a project, files are its folder's. mode "plan"
+    keeps to read-only tools. `ctx` carries the chat's checklist and earlier
+    tool steps between turns (the todo tool updates ctx["todo"])."""
     rec = get_project(project) if project else None
     if rec:
         cwd = rec["files"]
@@ -1268,10 +1441,14 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None)
         t for t in TOOLS if (t not in NEEDS_APPROVAL or approve) and (t != "project_note" or rec)]
     if not shutil.which("bwrap") and "run_code" in names:
         names.remove("run_code")
+    if mode == "plan":
+        names = [n for n in names if n in PLAN_TOOLS]
     schemas = [TOOLS[n] for n in names if n in TOOLS]
     extra = "\n".join(str(m.get("content")) for m in messages if m.get("role") == "system" and m.get("content"))
     brief = project_brief(rec["slug"]) if rec else ""
+    earlier = _context(ctx)
     convo = [{"role": "system", "content": system_prompt(cwd, names) + (f"\n\n{brief}" if brief else "")
+              + (f"\n\n{earlier}" if earlier else "") + (f"\n\n{PLAN_PROMPT}" if mode == "plan" else "")
               + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
         m for m in messages if m.get("role") in ("user", "assistant")]
     candidates = tool_models()
@@ -1280,6 +1457,10 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None)
         return
     announced = None
     for step in range(max_steps):
+        compact(convo)
+        if step == max_steps - 1 and step:
+            convo.append({"role": "user", "content": "(You have used this turn's tool steps. Do not call tools "
+                          "now: say briefly what is done and what is left, and that I can say 'go on'.)"})
         for prov, model in list(candidates):
             got_text, calls, t0 = False, None, time.time()
             said, shown, held = "", 0, False
@@ -1314,6 +1495,12 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None)
             yield "error", "every tool-capable model failed just now; try again in a minute"
             return
         rest = said[shown:]
+        if step >= max_steps - 1 and calls:          # tools were not offered: a call now is ignored
+            calls = None
+            if not said.strip():
+                yield "delta", "(I stopped at the step limit for one message. Say “go on” and I will carry on.)"
+                yield "done", ""
+                return
         if not calls and rest:
             last = step >= max_steps - 1                  # no tools on the last step: it must answer
             written = text_tool_calls(rest, set(names)) if held and not last else []
@@ -1335,7 +1522,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None)
                 args = {}
             yield "tool", {"name": c["name"], "args": args}
             try:
-                result = run_tool(c["name"], args, approve, cwd, rec["slug"] if rec else None)
+                result = run_tool(c["name"], args, approve, cwd, rec["slug"] if rec else None, ctx)
             except Exception as e:
                 result = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
             yield "tool_done", {"name": c["name"], "args": args, "summary": summary(c["name"], args, result),
