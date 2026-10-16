@@ -14,6 +14,7 @@ nobody is there to say yes, so:
 
   - files are written only in the routine's own folder, or its project's
   - code runs only in the sandbox (no network, no home folder)
+  - shell commands are never run
 
 Every run is saved as a Markdown report in state/routines/<name>/runs/, a
 routine tied to a project adds a note to it, and a desktop notification says
@@ -312,7 +313,9 @@ def stream(name):
               f"your tools; files you write go in {where}. End with a short report of what you found or did.)")
     t0, text, steps, error, model, stopped = time.time(), "", [], "", "", True
     try:
-        for kind, val in agent.run([{"role": "user", "content": prompt}], approve=lambda k, a: True,
+        tools = [t for t in agent.UNATTENDED if t != "project_note" or project]   # no shell commands, ever
+        for kind, val in agent.run([{"role": "user", "content": prompt}], tools=tools,
+                                   approve=lambda k, a: k != "run_command",
                                    cwd=None if project else rec["files"], project=project, max_steps=STEPS):
             if kind == "delta":
                 text += val
