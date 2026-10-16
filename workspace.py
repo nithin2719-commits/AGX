@@ -187,7 +187,7 @@ def _resolve(body):
 # Tools the web chat may use on its own. Reading the user's files and running
 # code need the user in the loop (agx asks; the web runs code only on a click);
 # a project's own folder, under state/projects, is the one place it may read.
-WEB_TOOLS = ("web_search", "read_url", "remember", "use_skill")
+WEB_TOOLS = ("web_search", "read_url", "remember", "use_skill", "search_chats", "delegate", "make_skill", "todo")
 PROJECT_TOOLS = ("list_files", "read_file", "search_files", "find_files", "project_note")
 
 
