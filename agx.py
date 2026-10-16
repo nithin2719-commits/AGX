@@ -43,6 +43,10 @@ assistant does on its own, on a schedule (the dashboard service runs them):
   agx routine add <name> "every day at 8am" "what to do"   [-p project]
   agx routine run|log|on|off|delete <name> · agx routines lists them
 
+Telegram: talk to AGX from your phone (paired chats only; no files or commands):
+  agx telegram setup <token>   the token @BotFather gives you · agx telegram pair
+  agx telegram status · unpair · run (answer here instead of the service)
+
 Coding: shift+tab switches ask / auto (edits without asking) / plan (changes
 nothing) · @path pulls a file into a message · /todo shows its checklist ·
 /map shows the code's files and symbols · /undo takes back the last change.
@@ -53,7 +57,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -459,7 +463,8 @@ TUI = None                   # the full-screen app (agxtui.TUI) while it runs
 TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Reading", "list_files": "Looking",
              "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill", "todo": "Planning",
              "repo_map": "Mapping", "search_files": "Searching", "find_files": "Looking", "edit_file": "Editing",
-             "write_file": "Writing", "run_command": "Running"}
+             "write_file": "Writing", "run_command": "Running", "search_chats": "Remembering",
+             "delegate": "Delegating", "make_skill": "Learning"}
 
 
 def todo_panel(items):
@@ -514,7 +519,7 @@ def agent_ctx(s):
     for m in s["log"]:
         if m.get("role") == "assistant" and m.get("tools"):
             trace += [t for t in m["tools"] if isinstance(t, str)]
-    return {"todo": s.get("todo") or [], "trace": trace[-30:]}
+    return {"todo": s.get("todo") or [], "trace": trace[-30:], "chat_id": s.get("id")}
 
 
 def run_panel(result):
@@ -2066,6 +2071,50 @@ def handle(be, s, line):
 
 
 # ================================================================== entry
+def cmd_telegram(words):
+    """agx telegram setup <token> | pair | status | unpair [chat] | run"""
+    import tgbot as tg
+    act = words[0] if words else "status"
+    if act == "setup":
+        if len(words) < 2:
+            die("agx telegram setup <token from @BotFather>")
+        try:
+            me = tg.call("getMe", tok=words[1].strip(), timeout=15)
+        except tg.TelegramError as e:
+            die(f"Telegram did not accept that token: {e}")
+        con.print(_store().save_setting("telegram", words[1].strip()))
+        con.print(f"[ok]✓[/ok] bot [acc]@{me.get('username')}[/acc] · now [acc]agx telegram pair[/acc] and send the "
+                  "code to it. The dashboard service answers it (agx down && agx up to restart it).")
+    elif act == "pair":
+        if not tg.token():
+            die("set the bot up first: agx telegram setup <token>")
+        code = tg.new_code()
+        con.print(f"Send this to your bot within {tg.PAIR_MINUTES} minutes:  [acc]{code}[/acc]")
+        if not dashboard_up():
+            con.print("[warn]the dashboard service is not running, so nothing will answer: agx up "
+                      "(or agx telegram run)[/warn]")
+    elif act == "status":
+        st = tg.status()
+        if not st["token"]:
+            con.print("[mute]not set up · make a bot with @BotFather, then agx telegram setup <token>[/mute]")
+            return
+        con.print(f"bot [acc]{st.get('bot', '?')}[/acc]" + (f"  [bad]{st['error']}[/bad]" if st.get("error") else ""))
+        for p in st["paired"]:
+            con.print(f"  [ok]●[/ok] {p.get('name')}  [dim]chat {p['chat']} · since "
+                      f"{time.strftime('%d %b', time.localtime(p.get('since', 0)))}[/dim]")
+        if not st["paired"]:
+            con.print("  [mute]no chats paired yet · agx telegram pair[/mute]")
+        con.print(f"  [dim]answered by the dashboard service ({'running' if dashboard_up() else 'not running: agx up'})[/dim]")
+    elif act == "unpair":
+        gone = tg.unpair(words[1] if len(words) > 1 else None)
+        con.print(f"[mute]unpaired {len(gone)} chat{'s' if len(gone) != 1 else ''}[/mute]")
+    elif act == "run":
+        con.print("[mute]answering Telegram here · Ctrl+C stops[/mute]")
+        con.print(tg.serve())
+    else:
+        die("agx telegram setup <token> | pair | status | unpair [chat] | run")
+
+
 def cmd_exec(be, model, words):
     """agx exec "task": one task with no questions asked, for scripts and CI.
     On its own it reads, searches and answers but changes nothing; --auto
@@ -2306,6 +2355,8 @@ def main(argv):
         repl(be, s, inline=args.inline)
     elif cmd == "exec":
         cmd_exec(be, args.model, sub)
+    elif cmd == "telegram":
+        cmd_telegram(sub)
     else:
         one_shot(be, args.model, " ".join(rest))
 
