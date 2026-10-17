@@ -32,6 +32,7 @@ the last file change. Code blocks it
 writes are saved as artifacts: /artifacts, /run 1, /show 1, /write 1 file.
 Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
 
+  agx compare "prompt"        answer the same prompt on several free models at once
   agx search "query"           search the web from the shell
   agx sandbox prog.c [input]   compile and run a file in the sandbox
   agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
@@ -57,7 +58,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -1269,6 +1270,43 @@ def cmd_gallery(be, n):
                   f"\n  [dim]{m['path']}[/dim]\n")
 
 
+def cmd_compare(prompt):
+    """agx compare "prompt": run the same prompt on several free models at
+    once and print their answers one after another, each under its model."""
+    prompt = (prompt or "").strip()
+    if not prompt:
+        die('agx compare "a question for every model"')
+    try:
+        import workspace
+    except ImportError as e:
+        die(f"compare needs the workspace module: {e}")
+    body = {"messages": [{"role": "user", "content": prompt}], "n": 3}
+    cols, text, order = [], {}, []
+    with spin("comparing", ["Comparing", "Asking them all"]):
+        for piece in workspace.compare_stream(body):
+            if "cols" in piece:
+                cols = piece["cols"]
+            elif piece.get("error"):
+                die(piece["error"])
+            elif "delta" in piece:
+                text[piece["col"]] = text.get(piece["col"], "") + piece["delta"]
+            elif piece.get("done") and "col" in piece and piece["col"] not in order:
+                order.append(piece["col"])
+                piece["_text"] = text.get(piece["col"], "")
+                cols[piece["col"]]["result"] = piece
+    for i, c in enumerate(cols):
+        r = c.get("result") or {}
+        name = (r.get("model") or f"{c['provider']}/{c['model']}").split("/")[-1]
+        head = Text.assemble(("● ", "ok" if r.get("_text", "").strip() else "bad"), (name, f"bold {THEME['fg']}"),
+                             (f"  {c['label']}", "mute"),
+                             (f"  · {r.get('secs', 0)}s · ~{r.get('tokens', 0)} tok" if r.get("_text", "").strip()
+                              else f"  · {r.get('note', 'no answer')}", "dim"))
+        con.print(head)
+        if r.get("_text", "").strip():
+            agxui.answer(con, r["_text"], "") if RICH else print(r["_text"])
+        con.print()
+
+
 def cmd_crew():
     data = dash("/api")
     projects = data.get("projects", [])
@@ -2272,6 +2310,10 @@ def main(argv):
         con.print(f"[mute]{r['engine']}[/mute]")
         for x in r["results"]:
             con.print(f"  [fg]{x['title']}[/fg]\n  [acc]{x['url']}[/acc]\n  [dim]{x['snippet'][:200]}[/dim]\n")
+        return
+
+    if cmd == "compare":
+        cmd_compare(" ".join(sub))
         return
 
     be = backend(args)
