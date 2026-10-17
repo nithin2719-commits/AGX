@@ -977,8 +977,9 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
+        gen = workspace.compare_stream(body) if body.get("compare") else workspace.chat_stream(body)
         try:
-            for piece in workspace.chat_stream(body):
+            for piece in gen:
                 self.wfile.write((json.dumps(piece) + "\n").encode())
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
