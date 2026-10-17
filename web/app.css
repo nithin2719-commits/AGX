@@ -780,11 +780,11 @@ body.side-closed .menu{display:inline-grid}
   animation:sheen 1.6s linear infinite;border-color:var(--line)!important}
 
 /* project cards */
-.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
-.pcard{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:10px;min-height:168px;padding:16px 16px 14px;
+.pjgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
+.pjcard{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:10px;min-height:168px;padding:16px 16px 14px;
   background:var(--s1);border:1px solid var(--line);border-radius:16px;text-decoration:none;color:var(--fg);white-space:normal;
   text-align:left;font-weight:400;transition:border-color .15s,transform .15s,background .15s}
-.pcard.skel{min-height:168px}
+.pjcard.skel{min-height:168px}
 .pc-top{display:flex;align-items:center;gap:10px;min-width:0}
 .pc-top b{font:700 21px/1.1 var(--sign);letter-spacing:.01em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pc-ic{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:var(--accent-soft);color:#9ec0ff}
@@ -800,7 +800,7 @@ body.side-closed .menu{display:inline-grid}
 .pnew small{font-size:12.5px;color:var(--mute);font-weight:400}
 .pnew code{font-size:12px;color:var(--fg-2)}
 @media (hover:hover){
-  .pcard:hover{border-color:var(--line-2);background:#161c27;transform:translateY(-1px)}
+  .pjcard:hover{border-color:var(--line-2);background:#161c27;transform:translateY(-1px)}
   .pnew:hover:not(:disabled){border-color:var(--accent);background:var(--accent-soft)}
 }
 

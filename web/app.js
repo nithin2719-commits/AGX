@@ -1633,13 +1633,13 @@ async function loadProjects() {
 }
 function renderProjects() {
   const box = $('#projgrid');
-  if (!PJ.list) { setHTML(box, '<div class="pcard skel"></div>'.repeat(3)); return; }
-  setHTML(box, PJ.list.map(p => `<a class="pcard" href="#/project/${encodeURIComponent(p.slug)}">
+  if (!PJ.list) { setHTML(box, '<div class="pjcard skel"></div>'.repeat(3)); return; }
+  setHTML(box, PJ.list.map(p => `<a class="pjcard" href="#/project/${encodeURIComponent(p.slug)}">
       <span class="pc-top"><span class="pc-ic">${ic('folder')}</span><b>${esc(p.name)}</b></span>
       <p class="pc-goal${p.goal ? '' : ' none'}">${esc(p.goal || 'No goal yet. Open it and set one.')}</p>
       <span class="pc-meta"><span title="Chats">${ic('chat2')}${p.chats}</span><span title="Notes">${ic('note')}${p.notes}</span>
         <span title="Files">${ic('file')}${p.files}</span><span class="grow"></span><small>${esc(rel(p.updated))}</small></span></a>`).join('')
-    + `<button class="pcard pnew" data-do="newProject"><span class="pc-ic">${ic('plus')}</span><b>New project</b>
+    + `<button class="pjcard pnew" data-do="newProject"><span class="pc-ic">${ic('plus')}</span><b>New project</b>
         <small>Or in the terminal: <code>agx project &lt;name&gt; "goal"</code></small></button>`);
 }
 async function loadProject(slug, quiet) {
