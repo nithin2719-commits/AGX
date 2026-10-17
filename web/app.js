@@ -108,6 +108,7 @@ function route() {
     if (PJ.cur !== slug) { PJ.cur = slug; loadProject(slug); } else loadProject(slug, true);
   }
   else if (raw === '/routines') VIEW = 'routines';
+  else if (raw === '/compare') VIEW = 'compare';
   else if (raw === '/crew') VIEW = 'crew';
   else if (raw === '/images') VIEW = 'images';
   else if (raw === '/api') VIEW = 'api';
@@ -115,7 +116,7 @@ function route() {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
   const nav = VIEW === 'project' ? 'projects' : VIEW;
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
   closeMenu(); closeModal();
@@ -125,6 +126,7 @@ function route() {
   if (VIEW === 'api') { renderApi(); wsRefresh(); }
   if (VIEW === 'projects') { renderProjects(); loadProjects(); }
   if (VIEW === 'routines') { renderRoutines(); loadRoutines(); }
+  if (VIEW === 'compare') { wsRefresh(); renderComparePicked(); if (WIDE.matches) $('#cmpq').focus({preventScroll: true}); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
 }
@@ -1873,10 +1875,92 @@ function kPick(i) {
   if (x.hash) go(x.hash); else x.go();
 }
 
+// ---------------------------------------------------------------- compare models
+const CMP = {picks: [], cols: [], running: false, ctrl: null};
+function cmpModels() { return (WS.state && WS.state.models) || []; }
+function renderComparePicked() {
+  const picks = CMP.picks;
+  setHTML($('#cmppicked'), picks.length
+    ? picks.map((p, i) => `<span class="cmp-chip">${esc(p.split('|')[1])}<button data-do="cmpUnpick" data-i="${i}" aria-label="Remove">${ic('x')}</button></span>`).join('')
+    : '<span class="cmp-auto">Automatic mix of your models</span>');
+}
+function renderComparePicker() {
+  const list = cmpModels(), picks = new Set(CMP.picks);
+  setHTML($('#cmppicklist'), list.length
+    ? list.map(m => { const id = m.provider + '|' + m.model, on = picks.has(id);
+        return `<button class="cmp-opt${on ? ' on' : ''}" data-do="cmpToggle" data-id="${esc(id)}" ${!on && picks.size >= 4 ? 'disabled' : ''}>
+          <span class="cmp-opt-dot"></span><b>${esc(m.model)}</b><small>${esc(m.label)}</small></button>`; }).join('')
+    : '<p class="hint">No models ready. Add a key under Chat → Models &amp; keys.</p>');
+}
+function renderCompareCols() {
+  const box = $('#cmpcols');
+  if (!CMP.cols.length) { return; }
+  setHTML(box, `<div class="cmp-grid" style="--n:${CMP.cols.length}">${CMP.cols.map((c, i) => `
+    <section class="cmp-col${c.empty ? ' empty' : ''}" data-i="${i}">
+      <header><span class="cmp-col-dot ${c.done ? (c.empty ? 'bad' : 'ok') : 'run'}"></span>
+        <b title="${esc(c.model || '')}">${esc((c.model || c.start).split('/').pop())}</b>
+        <small>${esc(c.label)}</small>
+        ${c.done ? `<span class="cmp-col-meta">${c.empty ? 'no answer' : c.secs + 's · ~' + c.tokens + ' tok'}</span>`
+          : '<span class="cmp-col-meta"><span class="xspin"></span></span>'}</header>
+      <div class="cmp-body md">${c.empty && c.done ? `<p class="cmp-none">${esc(c.note || 'This model did not answer. Try Compare again.')}</p>`
+        : c.text ? mdLite(c.text) + (c.done ? '' : '<span class="caret"></span>') : '<span class="dots"><i></i><i></i><i></i></span>'}</div>
+    </section>`).join('')}</div>`);
+}
+async function runCompare() {
+  if (CMP.running) { CMP.ctrl.abort(); return; }
+  const text = $('#cmpq').value.trim();
+  if (!text) { $('#cmpq').focus(); return; }
+  $('#cmpempty')?.remove();
+  CMP.cols = [];
+  CMP.running = true;
+  CMP.ctrl = new AbortController();
+  setText($('#cmprun'), 'Stop');
+  const body = {compare: true, picks: CMP.picks, n: 3, messages: [{role: 'user', content: text}]};
+  try {
+    const r = await fetch('/stream', {method: 'POST', headers: HDR, body: JSON.stringify(body), signal: CMP.ctrl.signal});
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let j; try { j = JSON.parse(line); } catch (e) { continue; }
+        if (j.cols) { CMP.cols = j.cols.map(c => ({label: c.label, start: c.provider + '/' + c.model, model: '', text: ''})); }
+        else if (j.error) { toast(j.error, true); }
+        else if (typeof j.col === 'number') {
+          const c = CMP.cols[j.col]; if (!c) continue;
+          if (j.model) c.model = j.model;
+          if (j.delta) c.text += j.delta;
+          if (j.note) c.note = j.note;
+          if (j.done) { c.done = true; c.secs = j.secs; c.tokens = j.tokens; c.empty = j.empty; }
+        }
+        renderCompareCols();
+      }
+    }
+  } catch (e) { if (!CMP.ctrl.signal.aborted) toast('Compare failed: ' + e, true); }
+  CMP.cols.forEach(c => { if (!c.done) { c.done = true; c.empty = !c.text.trim(); } });
+  CMP.running = false; CMP.ctrl = null;
+  setText($('#cmprun'), 'Compare');
+  renderCompareCols();
+}
+
 // ---------------------------------------------------------------- events
 const DO = {
   kPick(btn) { kPick(+btn.dataset.i); },
   kOpen,
+  cmpPick() { const p = $('#cmppick'); p.hidden = !p.hidden; if (!p.hidden) renderComparePicker(); },
+  cmpToggle(btn) {
+    const id = btn.dataset.id, i = CMP.picks.indexOf(id);
+    if (i >= 0) CMP.picks.splice(i, 1); else if (CMP.picks.length < 4) CMP.picks.push(id);
+    renderComparePicker(); renderComparePicked();
+  },
+  cmpUnpick(btn) { CMP.picks.splice(+btn.dataset.i, 1); renderComparePicked(); renderComparePicker(); },
+  cmpRun: runCompare,
   toggleSide() { setSide(!sideIsOpen()); },
   goAgent(btn) {
     const n = agentNow(btn.dataset.agent);
@@ -2252,6 +2336,7 @@ document.addEventListener('keydown', e => {
   else if (t.classList.contains('chat-in') && send) { e.preventDefault(); pSend(holder.dataset.p); }
   else if (t.id === 'newpath' && e.key === 'Enter') DO.addManual();
   else if (t.id === 'pjq' && send) { e.preventDefault(); DO.projAsk(); }
+  else if (t.id === 'cmpq' && send) { e.preventDefault(); runCompare(); }
   else if (t.id === 'pjnote' && e.key === 'Enter') { e.preventDefault(); DO.noteAdd(); }
   else if (t.id === 'pjgoalin' && send) { e.preventDefault(); DO.goalSave(); }
   else if (t.id === 'npname' && e.key === 'Enter') { e.preventDefault(); DO.projCreate(); }

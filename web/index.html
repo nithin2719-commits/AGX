@@ -51,6 +51,7 @@
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 012-2h4l2 2.5h7a2 2 0 012 2v7.5a2 2 0 01-2 2h-13a2 2 0 01-2-2z"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M15.5 4.5v15"/></symbol>
   <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4.5 11V9.5a3 3 0 013-3h11.5M16 3.5l3 3-3 3M19.5 13v1.5a3 3 0 01-3 3H5M8 20.5l-3-3 3-3"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M6.5 3.5h11a2 2 0 012 2v9l-6 6h-7a2 2 0 01-2-2v-13a2 2 0 012-2z"/><path d="M19.5 14.5h-4a2 2 0 00-2 2v4M8.5 8.5h7M8.5 12h4"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5.5M11 6l-6 6 6 6"/></symbol>
@@ -77,6 +78,7 @@
     <a class="nav" href="#/" data-nav="chat"><svg class="i"><use href="#i-chat"/></svg>Chat</a>
     <a class="nav" href="#/projects" data-nav="projects"><svg class="i"><use href="#i-folder"/></svg>Projects<span class="nav-count" id="projcount"></span></a>
     <a class="nav" href="#/routines" data-nav="routines"><svg class="i"><use href="#i-repeat"/></svg>Routines<span class="nav-count" id="rtcount"></span><span class="nav-badge" id="rtbadge" hidden></span></a>
+    <a class="nav" href="#/compare" data-nav="compare"><svg class="i"><use href="#i-columns"/></svg>Compare models</a>
     <a class="nav" href="#/images" data-nav="images"><svg class="i"><use href="#i-image"/></svg>Images<span class="nav-count" id="imgcount"></span></a>
     <a class="nav" href="#/crew" data-nav="crew"><svg class="i"><use href="#i-pulse"/></svg>Crew<span class="nav-badge" id="crewbadge" hidden></span></a>
     <a class="nav" href="#/api" data-nav="api"><svg class="i"><use href="#i-code"/></svg>API &amp; terminal</a>
@@ -313,6 +315,39 @@
             <li><svg class="i"><use href="#i-doc"/></svg><span>Each run saves a report here and sends a desktop notification. A project's routine adds a note to it.</span></li>
           </ul>
         </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- Compare: the same prompt on several free models at once -->
+  <section class="view" id="view-compare" aria-label="Compare models" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Compare models</b><span>The same prompt, answered side by side</span></div>
+      <button class="btn sm" data-do="cmpPick" id="cmppickbtn"><svg class="i"><use href="#i-sliders"/></svg>Pick models</button>
+    </header>
+    <div class="vscroll">
+      <div class="cmp-wrap">
+        <div class="cmp-ask">
+          <label class="sr" for="cmpq">Prompt for every model</label>
+          <textarea id="cmpq" rows="2" placeholder="Ask all of them the same thing… e.g. write a haiku about recursion"></textarea>
+          <div class="cmp-ask-row">
+            <div class="cmp-picked" id="cmppicked"></div>
+            <span class="grow"></span>
+            <button class="btn primary" data-do="cmpRun" id="cmprun"><svg class="i"><use href="#i-columns"/></svg>Compare</button>
+          </div>
+        </div>
+        <div class="cmp-pick" id="cmppick" hidden>
+          <p class="mm-h">Pick up to four models, or leave empty for an automatic mix</p>
+          <div class="cmp-pick-list" id="cmppicklist"></div>
+        </div>
+        <div class="cmp-cols" id="cmpcols" aria-live="polite">
+          <div class="cmp-empty" id="cmpempty">
+            <svg class="i"><use href="#i-columns"/></svg>
+            <h2>See them think side by side</h2>
+            <p>One prompt, several of your free models at once. Handy for picking which model to use for a kind of task.</p>
+          </div>
+        </div>
       </div>
     </div>
   </section>
