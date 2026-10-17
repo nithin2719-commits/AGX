@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-10-17
+
+### Added
+- Compare models: ask several free models the same prompt at once and read the answers side by side. A **Compare models** page in the web app (auto-picks a mix of different responsive models, or pick up to four by name; each column streams on its own), and `agx compare "prompt"` in the terminal.
+- Each compare column falls through to another of its provider's models if the first hangs and reports which model actually answered; failures show a short reason (out of credits, rate limited, timed out) instead of a raw error.
+- tests/test_compare.py.
+
 ## [0.9.0] - 2026-10-16
 
 ### Added
