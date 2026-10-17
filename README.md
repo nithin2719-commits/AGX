@@ -55,6 +55,8 @@ images). A free NVIDIA key adds the fastest models and FLUX image generation.
 - **One install, three ways in.** A full-screen terminal app, a web app with
   image mode and a gallery, and an OpenAI-compatible API for anything else.
 - **Pictures too.** FLUX images in seconds, drawn right in the terminal.
+- **Many models, one glance.** [Compare](#compare-models) the same prompt across
+  several free models at once and keep the answer you like best.
 
 ## Install
 
@@ -196,6 +198,23 @@ dropping a picture into the window attaches it. `agx --inline` keeps the older
 prompt that prints into your scrollback. From another machine on your tailnet:
 `AGX_URL=https://<host>.ts.net AGX_TOKEN=<token> agx`.
 The full guide is in [docs/TERMINAL.md](docs/TERMINAL.md).
+
+## Compare models
+
+Ask several of your free models the **same** prompt at once and read their
+answers side by side — handy for picking which model to trust for a kind of
+task. Open **Compare models** in the web app, or from the terminal:
+
+```bash
+agx compare "write a haiku about recursion"
+```
+
+It picks a mix of different models automatically (skipping ones that are
+resting), or you can choose up to four by name. Each column streams on its own;
+if an auto-picked model hangs, that column falls through to another and tells
+you which one answered.
+
+<img src="assets/web-compare.png" alt="Compare models: one prompt answered side by side by three free models, each column streaming with its model name and timing" width="100%">
 
 ## The dashboard
 
@@ -355,7 +374,7 @@ bash stop.sh                        # stop every agent
 - [x] Telegram, helper agents, skills it writes itself, searching past chats
 - [x] Projects and routines in the web app
 - [ ] Ask a whole folder of notes and PDFs, with cited answers
-- [ ] Compare models side by side
+- [x] Compare models side by side
 - [ ] Full-resolution pictures in Ghostty and WezTerm's full-screen mode
 
 Ideas and bug reports are welcome in [issues](../../issues).

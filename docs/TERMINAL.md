@@ -309,6 +309,18 @@ Opens the full-screen chat interface. If invoked with no arguments and standard 
 - `-c` or `--continue`: Loads the most recent chat session from `state/cli-chats`.
 - `-m <model>`: Overrides the model for the session.
 
+### compare
+
+```bash
+agx compare "<prompt>"
+```
+
+Runs the same prompt on a mix of several free models at once and prints their
+answers one after another, each under its model with its timing. It picks
+different responsive models automatically; a column that fails shows a short
+reason. The web app's **Compare models** page does the same with live
+side-by-side columns and lets you choose the models by name.
+
 ### img
 
 ```bash
