@@ -248,6 +248,112 @@ def chat_stream(body):
             yield {"error": val}
 
 
+# ------------------------------------------------------------------ compare
+COMPARE_MAX = 4
+
+
+def _short_err(e):
+    """A provider error in a few plain words, for a compare column."""
+    s = str(e).lower()
+    if "402" in s or "credit" in s:
+        return "out of free credits on this tier"
+    if "429" in s or "rate" in s:
+        return "rate limited right now"
+    if "404" in s or "410" in s:
+        return "model not available"
+    if "timed out" in s or "timeout" in s:
+        return "took too long to start"
+    if "403" in s:
+        return "the key was refused"
+    return str(e)[:90]
+
+
+def _compare_models(body):
+    """The (provider, model) columns for a comparison: the user's picks, or
+    distinct auto-picked ones. Returns [(prov, model), ...] or raises."""
+    tier = body.get("tier") if body.get("tier") in TIERS else "big"
+    picks, seen = [], set()
+    for value in (body.get("picks") or [])[:COMPARE_MAX]:
+        prov, model = _picked(str(value), None)
+        if prov and (prov, model) not in seen:
+            seen.add((prov, model))
+            picks.append((prov, model))
+    want = max(2, min(int(body.get("n") or 3), COMPARE_MAX))
+    base = lambda m: re.sub(r":free$|^.*/", "", m).lower()   # nvidia/x:free -> x, to compare different models
+    names = {base(m) for _, m in picks}
+    tried = set()
+    # pick(fast=True) gives each provider's best responsive model (skipping ones
+    # that hang, like glm-5.3); dedup by model name so columns differ.
+    for _ in range(len(providers.ORDER[tier]) + COMPARE_MAX):
+        if len(picks) >= want:
+            break
+        prov, model = providers.pick(tier, exclude=tried, fast=True)
+        if not prov:
+            break
+        tried.add(prov)
+        if base(model) not in names and (prov, model) not in seen:
+            seen.add((prov, model))
+            names.add(base(model))
+            picks.append((prov, model))
+    if len(picks) < 2:
+        raise ValueError("need at least two ready models to compare - add a key, or pick them by name")
+    exact = {(p, m) for value in (body.get("picks") or []) for p, m in [_picked(str(value), None)] if p}
+    return [(p, m, (p, m) not in exact) for p, m in picks], tier
+
+
+def compare_stream(body):
+    """Run the same prompt on several models at once and stream their answers
+    side by side. Yields {"cols": [...]} first, then {"col", "delta"} pieces,
+    {"col", "done", "secs", "tokens"} as each finishes, and {"done": True} at
+    the end. Plain chat only (no tools, no image)."""
+    import queue as _q
+    import threading
+    try:
+        msgs = [{"role": "system", "content": SYSTEM}] + _clean_messages(body.get("messages"))
+        cols, tier = _compare_models(body)
+    except ValueError as e:
+        yield {"error": str(e)}
+        return
+    yield {"cols": [{"provider": p, "model": m, "label": PROVIDERS[p]["label"]} for p, m, _ in cols]}
+    q = _q.Queue()
+
+    def run(i, prov, model, robust):
+        # An auto-picked column falls through its provider's other models if the
+        # first one hangs, and reports the model that actually answered; a model
+        # the user named exactly runs on its own, blank if it fails.
+        tries = [model] + ([m for m in providers.candidates(prov, tier) if m != model][:2] if robust else [])
+        t0, text, used = time.time(), "", model
+        for attempt in tries:
+            text = ""
+            try:
+                for piece in providers.call_stream(prov, attempt, msgs, timeout=providers.FIRST_WORD):
+                    if not text:
+                        used = attempt
+                        if attempt != model:
+                            q.put({"col": i, "model": f"{prov}/{attempt}"})
+                    text += piece
+                    q.put({"col": i, "delta": piece})
+            except Exception as e:
+                if text:                             # failed mid-answer: stop, keep what came
+                    break
+                q.put({"col": i, "note": _short_err(e)})
+                continue
+            if text.strip():
+                break
+        q.put({"col": i, "done": True, "secs": round(time.time() - t0, 1),
+               "tokens": max(1, len(text) // 4), "empty": not text.strip(), "model": f"{prov}/{used}"})
+    threads = [threading.Thread(target=run, args=(i, p, m, r), daemon=True) for i, (p, m, r) in enumerate(cols)]
+    for t in threads:
+        t.start()
+    left = len(cols)
+    while left:
+        piece = q.get()
+        if piece.get("done"):
+            left -= 1
+        yield piece
+    yield {"done": True}
+
+
 def chat(body):
     tier = body.get("tier", "big")
     if tier not in TIERS:
