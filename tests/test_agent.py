@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import tempfile
 import time
 import unittest
@@ -709,6 +710,19 @@ class TestCodingTools(unittest.TestCase):
         self.assertEqual(r["count"], 2)
         self.assertEqual(agent.search_files("add", ".", self.root, glob="*.md")["matches"], ["README.md:2:add numbers"])
         self.assertIn("error", agent.search_files("x", "../..", self.root))
+
+    def test_search_never_reads_stdin(self):
+        # With no path and a stdin that is not a terminal, ripgrep searches
+        # stdin instead of the folder (it hung the test runner, and would find
+        # nothing in the dashboard service). It must always get a path and no stdin.
+        if not shutil.which("rg"):
+            self.skipTest("ripgrep is not installed")
+        real = subprocess.run
+        with mock.patch("subprocess.run", side_effect=lambda *a, **k: real(*a, **k)) as run:
+            agent.search_files(r"def \w+", ".", self.root)
+        args, kw = run.call_args
+        self.assertIs(kw.get("stdin"), subprocess.DEVNULL)
+        self.assertEqual(args[0][-2:], ["--", "."])
 
     def test_search_without_ripgrep(self):
         with mock.patch("shutil.which", return_value=None):
