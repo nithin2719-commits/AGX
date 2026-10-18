@@ -10,9 +10,9 @@
 [![api](https://img.shields.io/badge/API-OpenAI--compatible-1b2233?style=flat-square)](docs/API.md)
 [![cost](https://img.shields.io/badge/cost-%240%20%C2%B7%20free%20tiers%20only-1b2233?style=flat-square)](#models)
 
-**One router over every free model tier, with FLUX images, vision and a crew of coding agents.<br>No per-token bills: free tiers and your own machine only.**
+**An AI agent on every free model tier: it codes, uses a real browser, and you steer it from your phone.<br>No per-token bills: free tiers and your own machine only.**
 
-[Install](#install) · [Why AGX](#why-agx) · [Assistant](#the-assistant) · [Routines](#routines) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [Images](#images) · [The crew](#the-crew) · [Docs](docs/)
+[Install](#install) · [Why AGX](#why-agx) · [Assistant](#the-assistant) · [Browser](#a-real-browser) · [Remote control](#remote-control) · [Routines](#routines) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [The crew](#the-crew) · [Docs](docs/)
 
 <br>
 
@@ -45,6 +45,14 @@ images). A free NVIDIA key adds the fastest models and FLUX image generation.
 - **It writes code, not just chat.** A coding agent that searches your codebase,
   edits files as diffs you approve, runs your tests and git, and can undo its
   own changes — plus web search, a sandbox, memory and 28 skills.
+- **It uses a real browser.** Chromium, driven like a person: it opens pages,
+  clicks, types, scrolls and takes screenshots, and asks you once per site
+  before it acts. [More](#a-real-browser)
+- **Start at your desk, finish on your phone.** `/rc` hands a running terminal
+  session to Telegram or the web app: watch each step, approve commands and
+  edits with a tap, send the next message. [More](#remote-control)
+- **Real web search with no key.** `agx search setup` runs your own SearXNG
+  (Google, Bing, DuckDuckGo and more) in Docker, on this machine only.
 - **It keeps your work.** Projects hold a goal, notes, files and chats, so you
   pick up any day where you stopped, in the terminal or the web app.
 - **It works while you don't.** [Routines](#routines) run on a schedule:
@@ -92,8 +100,11 @@ the dashboard's **Models & keys** panel and are stored in `config.env` (mode 600
 
 On Auto, AGX is not just a chat model: it has **tools** and uses them.
 
-- **Web search and reading pages**, with the sources listed under the answer
-  (Tavily, Brave or your SearXNG with a free key; Wikipedia with none).
+- **Web search and reading pages**, with the sources listed under the answer:
+  your own SearXNG (`agx search setup`, no key), Tavily or Brave with a free
+  key, or Wikipedia with nothing set up.
+- **A real browser** for pages that need one: it clicks, types and takes
+  screenshots, and asks before it acts on a site ([below](#a-real-browser)).
 - **Your files**: it lists and reads the folder you started `agx` in, PDFs too.
 - **A code sandbox**: Python, JavaScript, Bash, C, C++, Java, Go and Rust run
   in bubblewrap with no network and no access to your home folder, only after
@@ -124,6 +135,56 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
 
 Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
 
+## A real browser
+
+The assistant drives Chromium like a person: it opens pages (JavaScript apps
+too), clicks, types, picks from lists, scrolls, uses tabs and takes
+screenshots. Each step it reads the page's text and a numbered list of what can
+be clicked or typed into, then acts on the numbers.
+
+<img src="assets/web-browser.png" alt="The web chat: asked to switch GitHub Trending's language filter to Rust, AGX opened the page, asked 'May AGX click the button Language: Any on github.com?' (allowed for this site), typed Rust into the filter, clicked the Rust option and listed the top three Rust repositories, in 38 seconds on a free NVIDIA model" width="100%">
+
+- **It asks before it acts.** Reading is free; the first click or typing on a
+  site asks you (y / always for that site / n), in the terminal, the web app or
+  on Telegram.
+- **You sign in, not the model.** It never types passwords: `agx browser show`
+  puts the browser on your screen, you sign in once, and it stays signed in.
+- **Watch it work** with `agx browser show`, or get a `/shot` on your phone.
+- **Guard rails:** it stays off your LAN, tailnet and localhost (so a page
+  cannot steer it into your router or AGX's own dashboard), stops to ask before
+  spending money or posting in your name, and only reads tests, quizzes and
+  graded forms; it does not fill them in.
+
+One browser (its own profile in `~/.agx/browser`) is shared by the terminal,
+the web app, Telegram and routines. More in [docs/BROWSER.md](docs/BROWSER.md).
+
+## Remote control
+
+Start a task in the terminal, walk away, finish it from your phone:
+
+```bash
+agx rc                     # or /rc in a running agx
+```
+
+Your phone follows the session (Telegram, or the web app's **Remote** page):
+each step as it happens, the answers, and every question (*Run this command?*,
+*Apply this edit?*, *Click “Sign in” on github.com?*) with **Yes / Always / No**.
+The first answer wins, a key in the terminal or a tap on the phone. What you
+send from the phone is agx's next message.
+
+<table>
+<tr>
+<td width="68%"><img src="assets/web-remote.png" alt="The Remote page on a desktop: the shop session, an edit to shop/cart.py shown as a diff and allowed from Telegram, the test command allowed from Telegram, the passing run, and agx's explanation of the fix"></td>
+<td width="32%" align="center"><img src="assets/remote-phone.png" alt="The Remote page on a phone: a message sent from Telegram, the steps so far, and the question Run this command in ~/shop? with the command and Yes, Always and No buttons"></td>
+</tr>
+<tr>
+<td align="center"><sub>A real session: two failing tests fixed by a free model, every step approved from the phone.</sub></td>
+<td align="center"><sub>The same session on a phone, at the moment it asks.</sub></td>
+</tr>
+</table>
+
+More in [docs/REMOTE.md](docs/REMOTE.md).
+
 ## Watchers
 
 Routines run on a clock; watchers run when something changes on your machine.
@@ -152,9 +213,11 @@ agx telegram pair              # a six-digit code: send it to your bot
 ```
 
 Now you can text your AGX from anywhere: ask, `/img` a picture, send a photo
-with a question, `/run` a routine. Only paired chats are answered, and from a
-phone it never writes files or runs commands. More in
-[docs/TELEGRAM.md](docs/TELEGRAM.md).
+with a question, `/run` a routine, `/shot` to see its browser. It can use the
+browser on your computer and asks with buttons before it clicks or types. Only
+paired chats are answered, and the phone assistant itself never writes files
+or runs commands; for that, [remote control](#remote-control) lets you approve
+a terminal session's steps with a tap. More in [docs/TELEGRAM.md](docs/TELEGRAM.md).
 
 ## Routines
 
@@ -394,6 +457,10 @@ bash stop.sh                        # stop every agent
 - [x] Projects and routines in the web app
 - [ ] Ask a whole folder of notes and PDFs, with cited answers
 - [x] Compare models side by side
+- [x] A real browser the assistant drives, asking before it acts
+- [x] Remote control from the phone: follow a terminal session, approve with a tap
+- [x] Real web search with no key (your own SearXNG)
+- [ ] Connect outside tool servers (MCP)
 - [ ] Full-resolution pictures in Ghostty and WezTerm's full-screen mode
 
 Ideas and bug reports are welcome in [issues](../../issues).
@@ -403,6 +470,8 @@ Ideas and bug reports are welcome in [issues](../../issues).
 - Linux (developed on Arch) with Python 3.10+; `rich`, `prompt_toolkit` and
   `pillow` make the terminal client look its best
 - Optional: opencode, Ollama, Tailscale, and free keys for any provider above
+- For the browser: Chromium or Chrome and `pip install playwright`; for your
+  own search engine: Docker
 - For the crew: Claude Code and/or Antigravity (`agy`), Docker for Neo4j, systemd
 
 ## Security
@@ -412,7 +481,10 @@ the token in `state/token` (mode 600); requests addressed to any other host name
 are refused, which stops DNS rebinding; remote access is opt-in over Tailscale
 with a sign-in cookie. Keys never go back to the browser. Images fetched for the
 API must be on public addresses. OpenCode chat replies run its read-only plan
-agent in a fresh empty folder with shell and file access denied. Claude workers
+agent in a fresh empty folder with shell and file access denied. The browser
+asks before it clicks or types on a site, never types passwords, and stays off
+localhost, your LAN, your tailnet and the dashboard. Remote control goes through
+the dashboard with the same token. Claude workers
 run with a scoped allowlist; `agy` has no allowlist option, so give it projects
 on a branch you can discard. Details and how to report a problem:
 [SECURITY.md](SECURITY.md).
@@ -420,7 +492,9 @@ on a branch you can discard. Details and how to report a problem:
 ## Contributing
 
 `python3 -m unittest discover -s tests -v` runs the offline tests; CI also checks
-every module, the web app and the shell scripts. See
+every module, the web app, the shell scripts and that the changelog covers the
+version. Releases are automated: `scripts/release.sh 0.12.0` tests and tags, and
+pushing the tag publishes a GitHub release with that version's changelog. See
 [CONTRIBUTING.md](CONTRIBUTING.md). AGX is [MIT licensed](LICENSE).
 
 <p align="center"><sub>If AGX saves you a subscription, a ⭐ helps other people find it.</sub></p>
