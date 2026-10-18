@@ -2410,6 +2410,7 @@ def cmd_telegram(words):
         except tg.TelegramError as e:
             die(f"Telegram did not accept that token: {e}")
         con.print(_store().save_setting("telegram", words[1].strip()))
+        tg.set_profile(tok=words[1].strip())         # its menu of commands and its description
         con.print(f"[ok]✓[/ok] bot [acc]@{me.get('username')}[/acc] · now [acc]agx telegram pair[/acc] and send the "
                   "code to it. The dashboard service answers it (agx down && agx up to restart it).")
     elif act == "pair":
