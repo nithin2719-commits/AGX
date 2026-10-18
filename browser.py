@@ -39,6 +39,7 @@ RUN = os.path.join(HOME, "run.json")              # the shared Chromium: pid, po
 SHOTS = os.path.join(providers.STATE, "images")   # screenshots are served like pictures (/media/<name>)
 IDLE = int(os.environ.get("AGX_BROWSER_IDLE", "900"))   # a hidden browser nobody used for 15 min closes
 TIMEOUT = 25_000                                  # ms for a page load or an action
+START_WAIT = float(os.environ.get("AGX_BROWSER_START", "30"))   # s for a cold Chromium to open its port
 TEXT_CHARS = 3500                                 # page text sent back after an action
 READ_CHARS = 12000                                # ... and by "read"
 MAX_ELEMENTS = 150
@@ -266,7 +267,7 @@ def _start(exe, env, show, port_file):
     except OSError:
         return None, None
     _PROCS.append(proc)                           # it outlives this call (and maybe this process)
-    for _ in range(150):
+    for _ in range(int(START_WAIT * 10)):
         try:
             with open(port_file) as f:
                 first = f.readline().strip()
