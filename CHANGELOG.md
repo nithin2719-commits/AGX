@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-10-19
+
+### Added
+- Outside tools over MCP (mcpclient.py, docs/MCP.md): connect any MCP server and the assistant can use its tools, in agx and the web chat. `agx mcp [list] | add <name> <command> [args] | remove <name>` and `/mcp`; servers live in `~/.agx/mcp.json` in the Claude Desktop `mcpServers` shape. Servers start on first use over stdio, all pages of tools are listed, and each tool is offered as `mcp__<server>__<tool>`. Every call is approved first (agx prompt with the arguments, web Yes / Always / No card, or the phone on remote control) unless the server marks the tool read-only or you mark the server `"trust": true`; plan mode only offers read-only tools.
+- The Telegram bot sets its own command menu, description and short description (`agx telegram setup`, and whenever it starts).
+- tests/test_mcp.py (a real stdio server written in the test).
+
+### Fixed
+- Remote control on Telegram could drop the final answer: Telegram's rate limit (429) was treated as a failure. Bot API calls now wait as long as Telegram asks and try again, a failed event no longer stops the chat's follower, and problems are written to state/telegram/telegram.log.
+- Questions on the phone show commands and diffs as code blocks (underscores and indentation were lost as plain text).
+- From agy's review of remote control: a batch of events that failed to send (the dashboard restarting) was lost, it now goes back to the front and is retried; after a dashboard restart the terminal could open two new sessions from two threads and lose the phone's messages, it now opens exactly one; closing remote control could open a leftover session; a reply that was not a JSON object stopped the terminal from hearing the phone; a slow Telegram call held up every session's updates; two threads could give one chat two followers.
+
 ## [0.12.0] - 2026-10-18
 
 ### Added
