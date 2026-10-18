@@ -67,7 +67,35 @@ class FollowSession(Base):
     def test_opened_attaches_paired_chats(self):
         sid, _ = self.session()
         self.assertEqual(T.VIEWS[111].sid, sid)
-        self.assertTrue(any("fix-bug" in p["text"] for p in self.sent()))
+        self.assertTrue(wait_for(lambda: any("fix-bug" in p["text"] for p in self.sent())))
+
+    def test_attaching_never_waits_on_telegram(self):
+        # it runs on rc's delivery thread: a slow Telegram must not hold up other sessions
+        slow = threading.Event()
+        with mock.patch.object(T, "call", lambda *a, **k: slow.wait(2) or {"message_id": 1}):
+            t0 = time.time()
+            sid = rc.handle({"op": "open", "name": "x"})["id"]
+            T.on_rc(rc.SESSIONS[sid].public(), {"type": "opened"})
+            self.assertLess(time.time() - t0, 0.5)
+            slow.set()
+
+    def test_one_view_per_chat_under_races(self):
+        sid = rc.handle({"op": "open", "name": "x"})["id"]
+        pub = rc.SESSIONS[sid].public()
+        made = []
+        real = T.RCView
+
+        class Counting(real):
+            def __init__(self, *a):
+                made.append(1)
+                super().__init__(*a)
+        with mock.patch.object(T, "RCView", Counting):
+            threads = [threading.Thread(target=T.attach, args=(111, pub, False)) for _ in range(20)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+        self.assertEqual(len(made), 1)
 
     def test_steps_then_reply(self):
         sid, pub = self.session()
