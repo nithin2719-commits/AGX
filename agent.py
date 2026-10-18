@@ -41,6 +41,10 @@ try:
     import browser as browser_mod
 except Exception:                                  # the browser is optional
     browser_mod = None
+try:
+    import mcpclient
+except Exception:                                  # so are outside tool servers
+    mcpclient = None
 
 BASE = providers.BASE
 STATE = providers.STATE
@@ -1115,6 +1119,9 @@ def system_prompt(cwd=None, tools=()):
                      "user to sign in themselves in the shown browser (/browser show). Do not fill in or submit "
                      "tests, quizzes or graded forms; help the user study them instead. Before anything that "
                      "spends money, sends a message or posts in the user's name, stop and ask the user.")
+    if any(t.startswith("mcp__") for t in tools):
+        lines.append("- tools from the MCP servers the user connected, named mcp__<server>__<tool>; use them when they "
+                     "fit the task. The user approves calls that can change things.")
     if "read_file" in tools:
         lines.append(f"- list_files and read_file for the user's working folder: {cwd or os.getcwd()}")
     if "repo_map" in tools:
@@ -1388,6 +1395,8 @@ def browse(args, approve=None):
 def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
     if name == "browser":
         return browse(args, approve)
+    if name.startswith("mcp__") and mcpclient:
+        return mcpclient.run(name, args, approve)
     if name == "search_chats":
         return search_chats(args.get("query", ""), skip=(ctx or {}).get("chat_id"))
     if name == "delegate":
@@ -1475,6 +1484,8 @@ def summary(name, args, result):
         return f"mapped the code · {result.get('files', 0)} files"
     if name == "browser" and browser_mod:
         return browser_mod.describe(args, result)
+    if name.startswith("mcp__") and mcpclient:
+        return mcpclient.describe(name, args, result)
     if name == "web_search":
         n = len(result.get("results", []))
         return f"searched {result.get('engine', 'the web')} for “{args.get('query', '')}” · {n} results"
@@ -1635,9 +1646,18 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         names.remove("run_code")
     if "browser" in names and (not browser_mod or browser_mod.available()):
         names.remove("browser")
+    mcp = {}
+    if mcpclient and (tools is None or "mcp" in names):        # outside tool servers the user connected
+        try:
+            mcp = mcpclient.schemas()
+        except Exception:
+            mcp = {}
+    names = [n for n in names if n != "mcp"]
     if mode == "plan":
         names = [n for n in names if n in PLAN_TOOLS]
-    schemas = [TOOLS[n] for n in names if n in TOOLS]
+        mcp = {k: v for k, v in mcp.items() if v[3]}           # plan mode: only tools that change nothing
+    names += list(mcp)
+    schemas = [TOOLS[n] for n in names if n in TOOLS] + [v[0] for v in mcp.values()]
     extra = "\n".join(str(m.get("content")) for m in messages if m.get("role") == "system" and m.get("content"))
     brief = project_brief(rec["slug"]) if rec else ""
     earlier = _context(ctx)
