@@ -17,6 +17,15 @@ does not write files or run commands from a phone. /img draws a picture, a
 photo with a question goes to a vision model, /routines and /run <name> work
 with your routines, /new starts a fresh chat. Phone chats are saved with the
 others, so they show up in the web app and in `agx /history` too.
+
+The phone assistant can use AGX's browser on your computer too: it reads pages
+freely, and asks you with buttons before it clicks or types on a site. /shot
+sends you a picture of what that browser shows.
+
+Remote control (rc.py): when you type /rc in agx, this chat follows that
+terminal session - its steps in one live message, its answers, and its
+questions with Yes / Always / No buttons. What you send goes to agx as your
+next message; /detach talks to the phone assistant again and /rc switches.
 """
 import fcntl, json, os, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 
@@ -24,15 +33,21 @@ import providers
 
 STATE = os.path.join(providers.STATE, "telegram")
 API = "https://api.telegram.org"
-PHONE_TOOLS = ("web_search", "read_url", "remember", "use_skill", "search_chats", "delegate", "make_skill", "todo")
+PHONE_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
+               "todo")
+ASK_MINUTES = 10             # how long a question with buttons waits for a tap
 PAIR_MINUTES = 10
 STEPS = 16
 COMMANDS = [("new", "start a fresh chat"), ("img", "draw a picture: /img a fox in snow"),
+            ("shot", "a picture of what AGX's browser shows"),
+            ("rc", "remote control: follow and steer an agx terminal session"),
+            ("detach", "stop following the terminal; talk to the phone assistant"),
             ("routines", "your routines and when they run"), ("run", "run a routine now: /run morning-brief"),
             ("stop", "stop the reply in progress"), ("help", "what this bot can do")]
-HELP = ("I'm your AGX. Ask me anything: I search the web, read pages, remember what you tell me and use your "
-        "skills.\n\n/img <prompt> draws a picture · send a photo with a question about it · /routines · "
-        "/run <routine> · /new starts a fresh chat · /stop")
+HELP = ("I'm your AGX. Ask me anything: I search the web, read pages, use the browser on your computer (I ask "
+        "before I click or type), remember what you tell me and use your skills.\n\n/img <prompt> draws a "
+        "picture · send a photo with a question about it · /shot shows the browser · /rc steers an agx terminal "
+        "· /routines · /run <routine> · /new starts a fresh chat · /stop")
 
 
 class TelegramError(Exception):
@@ -177,7 +192,21 @@ class Chat:
     def __init__(self, chat_id):
         self.chat_id, self.inbox, self.stop = chat_id, queue.Queue(), threading.Event()
         self.busy = False
+        self.sites = set()                       # sites "Always" was tapped for
         threading.Thread(target=self._loop, daemon=True).start()
+
+    def approve(self, kind, args):
+        """The phone assistant wants to click or type in the browser: ask with
+        buttons and wait for a tap (or /stop, or ASK_MINUTES)."""
+        if kind != "browser":
+            return False
+        site = args.get("site", "")
+        if site in self.sites:
+            return True
+        ans = ask(self.chat_id, browser_question(args), stop=self.stop)
+        if ans == "a":
+            self.sites.add(site)
+        return ans in ("y", "a")
 
     def _record(self):
         import agent
@@ -228,6 +257,8 @@ class Chat:
             return send_text(self.chat_id, "Fresh chat. What's next?")
         if cmd == "/routines":
             return send_text(self.chat_id, routines_text())
+        if cmd in ("/shot", "/screen"):
+            return self.shot()
         if cmd == "/run":
             return self.run_routine(arg.strip())
         if cmd in ("/img", "/draw", "/image"):
@@ -256,7 +287,7 @@ class Chat:
                 gen = ((k, v) for piece in workspace.chat_stream({"messages": msgs, "image": image})
                        for k, v in piece.items())
             else:
-                gen = agent.run(msgs, tools=PHONE_TOOLS, ctx=ctx, max_steps=STEPS)
+                gen = agent.run(msgs, tools=PHONE_TOOLS, ctx=ctx, max_steps=STEPS, approve=self.approve)
             for kind, val in gen:
                 if self.stop.is_set():
                     error = "stopped"
@@ -267,6 +298,12 @@ class Chat:
                     model = val
                 elif kind == "tool_done":
                     used.append(val["summary"])
+                    shot = (val.get("result") or {}).get("screenshot") if val["name"] == "browser" else None
+                    if shot:
+                        try:
+                            send_photo(self.chat_id, shot, (val["result"].get("title") or "")[:200])
+                        except Exception:
+                            pass
                 elif kind == "error":
                     error = str(val)
         finally:
@@ -278,6 +315,21 @@ class Chat:
                          "err": bool(error and not out.strip()), "tools": used or None})
         c["todo"] = ctx.get("todo") or None
         self._keep(c)
+
+    def shot(self):
+        try:
+            import browser
+        except ImportError:
+            return send_text(self.chat_id, "The browser is not available on this AGX.")
+        done = threading.Event()
+        threading.Thread(target=self._typing, args=(done, "upload_photo"), daemon=True).start()
+        try:
+            r = browser.act("screenshot")
+        finally:
+            done.set()
+        if r.get("error"):
+            return send_text(self.chat_id, f"No picture: {r['error']}")
+        send_photo(self.chat_id, r["screenshot"], f"{r.get('title') or ''}\n{r.get('url') or ''}"[:1000])
 
     def draw(self, prompt):
         import images
@@ -327,12 +379,269 @@ def routines_text():
     return "\n".join(lines) + "\n\n/run <name> runs one now."
 
 
+# ------------------------------------------------------------------ questions with buttons
+ASKS = {}                    # token -> {"ev", "ans"}: a question waiting for a tap
+
+
+def buttons(token):
+    return {"inline_keyboard": [[{"text": "✅ Yes", "callback_data": f"{token}:y"},
+                                 {"text": "♾ Always", "callback_data": f"{token}:a"},
+                                 {"text": "✖ No", "callback_data": f"{token}:n"}]]}
+
+
+ANSWERED = {"y": "✅ Yes", "a": "♾ Always (for this chat)", "n": "✖ No", "": "⌛ No answer in time"}
+
+
+def browser_question(args):
+    verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick", "press": "press a key on",
+            "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
+    q = f"🌐 May I {verb} {args.get('element') or 'the page'} on {args.get('site') or 'this site'}?"
+    said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
+    return q + (f"\n\n“{said}”" + (" ⏎" if args.get("submit") else "") if said else "")
+
+
+def ask(chat_id, question, stop=None, minutes=ASK_MINUTES):
+    """Send a question with Yes / Always / No and wait for the tap: 'y',
+    'a', 'n', or '' when nobody answered."""
+    token = "p:" + secrets.token_hex(4)
+    box = ASKS[token] = {"ev": threading.Event(), "ans": ""}
+    try:
+        m = call("sendMessage", {"chat_id": chat_id, "text": question[:4000], "reply_markup": buttons(token)})
+    except TelegramError:
+        ASKS.pop(token, None)
+        return ""
+    end = time.time() + minutes * 60
+    while not box["ev"].wait(1):
+        if time.time() > end or (stop and stop.is_set()):
+            break
+    ASKS.pop(token, None)
+    try:
+        call("editMessageText", {"chat_id": chat_id, "message_id": m["message_id"],
+                                 "text": f"{question[:3800]}\n\n{ANSWERED.get(box['ans'], box['ans'])}"})
+    except TelegramError:
+        pass
+    return box["ans"]
+
+
+GATEWAY = threading.Event()  # set while this process reads Telegram (taps only arrive then)
+
+
+def ask_owner(question, minutes=ASK_MINUTES):
+    """Ask the owner (the first paired chat) with buttons, from work nobody
+    is watching. '' when Telegram is not running here or nobody answers."""
+    if not token() or not GATEWAY.is_set():
+        return ""
+    chats = list(load().get("allowed", {}))
+    return ask(int(chats[0]), question, minutes=minutes) if chats else ""
+
+
+def on_button(cq):
+    """A tap on a button: an answer to the phone assistant, to a terminal on
+    remote control, or a session to follow."""
+    msg = cq.get("message") or {}
+    chat_id = (msg.get("chat") or {}).get("id")
+    note = ""
+    if not chat_id or not allowed(chat_id):
+        note = "This bot is private."
+    else:
+        tok, _, ans = (cq.get("data") or "").rpartition(":")
+        if tok.startswith("p:"):
+            box = ASKS.get(tok)
+            if box:
+                box["ans"] = ans if ans in ("y", "a", "n") else "n"
+                box["ev"].set()
+            else:
+                note = "That question has expired."
+        elif tok.startswith("r:"):
+            import rc
+            _, sid, aid = (tok.split(":") + ["", ""])[:3]
+            got = rc.handle({"op": "answer", "id": sid, "aid": aid, "answer": ans, "from": "telegram"})
+            note = {"gone": "That agx session has ended.", "already answered": "Already answered."}.get(
+                got.get("error"), "")
+        elif tok == "attach":
+            import rc
+            pub = next((x for x in rc.sessions() if x["id"] == ans), None)
+            if pub:
+                attach(chat_id, pub)
+            else:
+                note = "That session has ended."
+    try:
+        call("answerCallbackQuery", {"callback_query_id": cq["id"], **({"text": note} if note else {})}, timeout=10)
+    except TelegramError:
+        pass
+
+
+# ------------------------------------------------------------------ remote control: follow an agx session
+VIEWS = {}                   # chat_id -> RCView
+
+
+class RCView:
+    """A paired chat following one agx session on remote control: steps go
+    into one live message, answers and questions arrive as messages."""
+
+    def __init__(self, chat_id, pub):
+        self.chat_id, self.sid, self.name = chat_id, pub["id"], pub.get("name") or "agx"
+        self.q = queue.Queue()
+        self.progress, self.lines, self.asks = None, [], {}
+        self.gone = False
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _send(self, text, **kw):
+        try:
+            return call("sendMessage", {"chat_id": self.chat_id, "text": text[:4000], "disable_web_page_preview": True,
+                                        **kw})
+        except TelegramError:
+            return None
+
+    def _show_progress(self, final=False):
+        if not self.lines:
+            return
+        head = ("✓ " if final else "⏳ ") + self.name
+        body = head + "\n" + "\n".join(self.lines[-14:])
+        if self.progress:
+            try:
+                call("editMessageText", {"chat_id": self.chat_id, "message_id": self.progress, "text": body[:4000]})
+            except TelegramError:
+                pass
+        else:
+            m = self._send(body, disable_notification=True)
+            self.progress = m and m.get("message_id")
+        if final:
+            self.progress, self.lines = None, []
+
+    def _loop(self):
+        while not self.gone:
+            ev = self.q.get()
+            pending = [ev]
+            time.sleep(0.6)                     # a burst of steps becomes one edit
+            while True:
+                try:
+                    pending.append(self.q.get_nowait())
+                except queue.Empty:
+                    break
+            touched = False
+            for e in pending:
+                touched |= self.handle(e)
+            if touched:
+                self._show_progress()
+
+    def handle(self, ev):
+        t = ev.get("type")
+        if t == "user" and ev.get("from") not in ("telegram", "phone"):
+            self._show_progress(final=True)
+            self._send(f"💻 › {ev.get('text', '')}", disable_notification=True)
+        elif t == "tool":
+            self.lines.append(("⚠ " if ev.get("error") else "• ") + ev.get("summary", ""))
+            media = ev.get("media")
+            if media:
+                import images
+                p = images.path_for(media.rsplit("/", 1)[-1])
+                if p:
+                    try:
+                        send_photo(self.chat_id, p, ev.get("summary", "")[:200])
+                    except Exception:
+                        pass
+            return True
+        elif t == "error":
+            self.lines.append("⚠ " + ev.get("error", ""))
+            return True
+        elif t == "reply":
+            self._show_progress(final=True)
+            md = ev.get("text", "")
+            if ev.get("model"):
+                md += f"\n\n_{ev['model'].split('/')[-1]}_"
+            try:
+                send_text(self.chat_id, md)
+            except TelegramError:
+                pass
+        elif t == "status" and not ev.get("busy"):
+            self._show_progress(final=True)
+        elif t == "ask":
+            self._show_progress()
+            text = "❓ " + ev.get("question", "")
+            if ev.get("preview"):
+                text += "\n\n" + ev["preview"][:2500]
+            m = self._send(text, reply_markup=buttons(f"r:{self.sid}:{ev.get('aid', '')}"))
+            if m:
+                self.asks[ev.get("aid")] = (m["message_id"], text)
+        elif t == "asked":
+            got = self.asks.pop(ev.get("aid"), None)
+            if got:
+                who = " (in the terminal)" if ev.get("from") == "terminal" else ""
+                try:
+                    call("editMessageText", {"chat_id": self.chat_id, "message_id": got[0],
+                                             "text": f"{got[1][:3800]}\n\n{ANSWERED.get(ev.get('answer'), '')}{who}"})
+                except TelegramError:
+                    pass
+        elif t == "closed":
+            self._show_progress(final=True)
+            self._send(f"Remote control of {self.name} ended ({ev.get('why', 'closed')}). You're talking to the "
+                       "phone assistant again.")
+            detach(self.chat_id, quiet=True)
+        return False
+
+
+def attach(chat_id, pub, announce=True):
+    old = VIEWS.get(chat_id)
+    if old and old.sid == pub["id"]:
+        return old
+    if old:
+        old.gone = True
+        old.q.put({"type": "noop"})
+    v = VIEWS[chat_id] = RCView(chat_id, pub)
+    if announce:
+        v._send(f"💻 Following {v.name}" + (f" in {pub['cwd']}" if pub.get("cwd") else "") + " on remote control.\n"
+                "Messages you send now go to it, and it asks you here before risky steps. /stop stops a reply · "
+                "/shot shows its browser · /detach talks to the phone assistant again.")
+    return v
+
+
+def detach(chat_id, quiet=False):
+    v = VIEWS.pop(chat_id, None)
+    if v:
+        v.gone = True
+        v.q.put({"type": "noop"})
+    return v
+
+
+def on_rc(pub, ev):
+    """rc.py's news: a new session is followed by every paired chat; the
+    rest goes to the chats following that session."""
+    if not token():
+        return
+    if ev.get("type") == "opened":
+        for cid in load().get("allowed", {}):
+            attach(int(cid), pub)
+        return
+    for v in list(VIEWS.values()):
+        if v.sid == pub["id"]:
+            v.q.put(ev)
+
+
+def rc_menu(chat_id):
+    import rc
+    got = rc.sessions()
+    if not got:
+        return send_text(chat_id, "No agx is on remote control right now. In agx, type /rc (or start it with "
+                                  "`agx rc`).")
+    cur = VIEWS.get(chat_id)
+    rows = [[{"text": ("● " if cur and cur.sid == x["id"] else "") + f"{x['name']}"[:40] + (" · busy" if x["busy"] else ""),
+              "callback_data": f"attach:{x['id']}"}] for x in got[:8]]
+    try:
+        call("sendMessage", {"chat_id": chat_id, "text": "agx sessions on remote control - tap one to follow it:",
+                             "reply_markup": {"inline_keyboard": rows}})
+    except TelegramError:
+        pass
+
+
 # ------------------------------------------------------------------ the gateway
 CHATS = {}
 NUDGED = {}                  # unpaired chats told once (per 10 minutes) that the bot is private
 
 
 def dispatch(update):
+    if update.get("callback_query"):
+        return on_button(update["callback_query"])
     msg = update.get("message") or update.get("edited_message")
     if not msg or not msg.get("chat"):
         return
@@ -346,8 +655,28 @@ def dispatch(update):
             NUDGED[chat_id] = time.time()
             send_text(chat_id, "This is a private AGX. Its owner runs `agx telegram pair` and sends the code here.")
         return
+    cmd = text.split(" ")[0].split("@")[0].lower()
+    view = VIEWS.get(chat_id)
+    if cmd == "/rc":
+        return rc_menu(chat_id)
+    if cmd == "/detach":
+        return send_text(chat_id, f"Stopped following {view.name}. You're talking to the phone assistant."
+                         if detach(chat_id) else "You were not following an agx session.")
+    if view and cmd == "/stop":
+        import rc
+        rc.handle({"op": "stop", "id": view.sid})
+        return send_text(chat_id, f"Asked {view.name} to stop.")
+    if view and text and not text.startswith("/"):   # remote control: this is agx's next message
+        import rc
+        got = rc.handle({"op": "send", "id": view.sid, "text": text, "from": "telegram"})
+        if got.get("error") == "gone":
+            detach(chat_id)
+            return send_text(chat_id, "That agx session has ended; you're talking to the phone assistant again.")
+        if (next((x for x in rc.sessions() if x["id"] == view.sid), {}) or {}).get("busy"):
+            send_text(chat_id, "agx is busy; your message is next.")
+        return
     chat = CHATS.get(chat_id) or CHATS.setdefault(chat_id, Chat(chat_id))
-    if text.split("@")[0].lower() == "/stop":
+    if cmd == "/stop":
         chat.stop.set()
         return send_text(chat_id, "Stopped." if chat.busy else "Nothing is running.")
     if chat.busy:
@@ -370,9 +699,17 @@ def serve(stop=None):
     except TelegramError:
         pass
     offset, wait = None, 1
+    GATEWAY.set()
+    try:
+        return _read(stop, offset, wait)
+    finally:
+        GATEWAY.clear()
+
+
+def _read(stop, offset, wait):
     while not (stop and stop.is_set()):
         try:
-            got = call("getUpdates", {"timeout": 30, "allowed_updates": ["message", "edited_message"],
+            got = call("getUpdates", {"timeout": 30, "allowed_updates": ["message", "edited_message", "callback_query"],
                                       **({"offset": offset} if offset else {})}, timeout=45)
             wait = 1
         except TelegramError as e:
@@ -394,6 +731,11 @@ def start_gateway():
     """Run the gateway on a thread of the dashboard service, when a token is set."""
     if token() and os.environ.get("AGX_TELEGRAM", "1") != "0":
         threading.Thread(target=serve, daemon=True, name="telegram").start()
+        try:
+            import rc
+            rc.LISTENERS.append(on_rc)            # remote control sessions show up on the phone
+        except ImportError:
+            pass
 
 
 def status():
