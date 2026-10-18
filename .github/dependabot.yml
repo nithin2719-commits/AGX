@@ -1,0 +1,8 @@
+# Keep the GitHub Actions this repo uses up to date (one PR a week at most).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
