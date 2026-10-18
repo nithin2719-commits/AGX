@@ -1019,3 +1019,58 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:20px;padding:0 
 .cmp-empty h2{font:700 26px/1 var(--sign);letter-spacing:.01em}
 .cmp-empty p{color:var(--mute);max-width:40ch}
 @media (max-width:860px){.cmp-grid{grid-template-columns:1fr}}
+
+/* ---------- browser steps waiting for a yes (chat + remote) ---------- */
+.ghost{border-color:transparent;color:var(--mute)}
+.tshots{display:flex;gap:8px;flex-wrap:wrap;margin:-2px 0 12px}
+.tshots a,.rc-shot{display:block;border:1px solid var(--line-2);border-radius:10px;overflow:hidden;background:var(--s1);line-height:0}
+.tshots img{width:220px;max-width:100%;aspect-ratio:16/11;object-fit:cover;object-position:top}
+.askcard{border:1px solid rgba(79,140,255,.45);background:linear-gradient(180deg,rgba(79,140,255,.09),rgba(79,140,255,.02));
+  border-radius:14px;padding:12px 14px;margin:2px 0 12px;display:grid;gap:10px;max-width:640px}
+.askcard.done{border-color:var(--line);background:var(--s1)}
+.ask-q{display:flex;gap:10px;align-items:flex-start;font-weight:600;line-height:1.45}
+.ask-q .i{color:var(--accent);margin-top:2px}
+.ask-said{font:500 13.5px/1.5 var(--code);color:var(--fg-2);background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  padding:7px 10px;overflow-wrap:anywhere}
+.ask-pre{font:500 12.5px/1.5 var(--code);color:var(--fg-2);background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  padding:9px 11px;margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.ask-row{display:flex;gap:8px;flex-wrap:wrap}
+.ask-ans{display:flex;align-items:center;gap:7px;font-size:13.5px;color:var(--mute)}
+.ask-ans.yes .i{color:var(--ok)} .ask-ans.no .i{color:var(--bad)}
+
+/* ---------- remote control ---------- */
+#view-remote{display:flex;flex-direction:column}
+#view-remote[hidden]{display:none}
+.rc-wrap{flex:1;min-height:0;display:grid;grid-template-columns:260px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+.rc-sessions{grid-row:1/3;border-right:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:6px;overflow-y:auto}
+.rcs{justify-content:flex-start;text-align:left;gap:10px;min-height:52px;padding:8px 10px;border-color:transparent;border-radius:12px}
+.rcs span{display:grid;gap:3px;min-width:0;flex:1}
+.rcs b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rcs small{font:500 11.5px/1 var(--code);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rcs.on{background:var(--s3);border-color:var(--line-2)}
+.rcs .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
+.rcs .dot.busy{background:var(--accent);animation:blink 1s steps(2) infinite}
+@media (hover:hover){.rcs:hover:not(.on){background:var(--s2)}}
+.rc-feed{overflow-y:auto;padding:18px clamp(14px,4vw,40px);display:flex;flex-direction:column;gap:12px}
+.rc-feed .tools{margin:0}
+.rc-shot img{width:240px;max-width:100%;aspect-ratio:16/11;object-fit:cover;object-position:top}
+.rc-from{display:block;margin-top:4px;color:var(--dim);font:500 11px/1 var(--code);text-align:right}
+.rc-mark{align-self:center;color:var(--dim);font:500 11.5px/1 var(--code);letter-spacing:.04em}
+.rc-form{display:flex;gap:10px;align-items:flex-end;padding:10px clamp(14px,4vw,40px) 14px;border-top:1px solid var(--line)}
+.rc-form textarea{flex:1;resize:none;max-height:180px;background:var(--s1);border:1px solid var(--line-2);border-radius:14px;
+  padding:9px 12px;color:var(--fg);font:15px/1.5 var(--text)}
+.rc-form textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.rc-empty{max-width:480px;margin:8vh auto 0;text-align:center;display:grid;justify-items:center;gap:10px}
+.rc-empty>.i{width:38px;height:38px;color:var(--accent)}
+.rc-empty h2{font:700 26px/1 var(--sign);letter-spacing:.01em}
+.rc-empty p{color:var(--mute);max-width:46ch;line-height:1.55}
+.rc-empty code{font:500 13px/1 var(--code);color:#9ec0ff}
+#view-remote.is-empty .rc-wrap{grid-template-columns:1fr}
+#view-remote.is-empty .rc-sessions{display:none}
+@media (max-width:760px){
+  .rc-wrap{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr) auto}
+  .rc-sessions{grid-row:auto;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:8px 12px}
+  .rcs{flex:none;max-width:220px;min-height:44px}
+  .rc-feed{padding:14px 16px}
+  .rc-form{padding:8px 16px 12px}
+}
