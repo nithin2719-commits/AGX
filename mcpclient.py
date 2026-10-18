@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Outside tools for the assistant: an MCP client.
+
+MCP (the Model Context Protocol) is the common way tools are offered to AI
+assistants: a server is a small program that lists tools (search GitHub, query
+a database, read a Notion page, ...) and runs them when asked. Connect one and
+AGX's assistant can use its tools, in the terminal and in the web app.
+
+  mcpclient.py list                         the servers you connected, and their tools
+  mcpclient.py add <name> <command> [args]  connect one, e.g.
+                                            add fs npx -y @modelcontextprotocol/server-filesystem ~/Notes
+  mcpclient.py remove <name>
+  mcpclient.py call <name> <tool> '{"arg": 1}'
+
+Servers live in ~/.agx/mcp.json, in the same shape Claude Desktop and other
+apps use ({"mcpServers": {"name": {"command", "args", "env"}}}), so a config
+from one of those can be pasted in. Each server runs as a child of the AGX
+process that uses it (started on first use, over stdio).
+
+The assistant asks you before every call, because a server's tools can do
+anything that program can - except tools the server itself marks read-only,
+or every tool of a server you mark "trust": true in mcp.json.
+"""
+import json, os, queue, re, shlex, subprocess, sys, threading, time
+
+CONFIG = os.path.expanduser(os.environ.get("AGX_MCP_CONFIG", "~/.agx/mcp.json"))
+PROTOCOL = "2025-06-18"
+START_SECONDS = 30            # starting a server and listing its tools
+CALL_SECONDS = 120            # one tool call
+RESULT_CHARS = 30000
+PREFIX = "mcp__"
+
+
+class MCPError(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ the config
+def load():
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise MCPError(f"{CONFIG} is not valid JSON: {e}") from None
+    servers = d.get("mcpServers") if isinstance(d, dict) else None
+    return {k: v for k, v in (servers or {}).items() if isinstance(v, dict) and v.get("command")
+            and not v.get("disabled")}
+
+
+def _save(servers):
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    d["mcpServers"] = servers
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    tmp = CONFIG + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)     # env may hold keys
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
+    os.replace(tmp, CONFIG)
+
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
+
+
+def add(name, command, args=(), env=None):
+    name = (name or "").strip().lower()
+    if not NAME_RE.match(name):
+        raise MCPError("name: lowercase letters, digits, - and _ (up to 31)")
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            servers = (json.load(f) or {}).get("mcpServers") or {}
+    except (OSError, ValueError):
+        servers = {}
+    servers[name] = {"command": command, "args": list(args), **({"env": env} if env else {})}
+    _save(servers)
+    close(name)
+    return servers[name]
+
+
+def remove(name):
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            servers = (json.load(f) or {}).get("mcpServers") or {}
+    except (OSError, ValueError):
+        servers = {}
+    gone = servers.pop(name, None)
+    if gone is not None:
+        _save(servers)
+    close(name)
+    return gone is not None
+
+
+# ------------------------------------------------------------------ one server
+class Server:
+    """A running MCP server: JSON-RPC 2.0, one message per line, over the
+    child's stdin and stdout. Calls from any thread; a reader thread matches
+    answers to questions by id."""
+
+    def __init__(self, name, spec):
+        self.name, self.spec = name, spec
+        self.proc = None
+        self.next_id = 0
+        self.waiting = {}
+        self.lock = threading.Lock()
+        self.tools = []
+        self.listed = 0
+        self.stderr = []
+
+    def start(self):
+        cmd = [os.path.expanduser(self.spec["command"])] + [os.path.expanduser(str(a)) for a in self.spec.get("args") or []]
+        env = dict(os.environ, **{k: str(v) for k, v in (self.spec.get("env") or {}).items()})
+        try:
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         env=env, cwd=os.path.expanduser(self.spec.get("cwd") or "~"),
+                                         start_new_session=True)
+        except OSError as e:
+            raise MCPError(f"{self.name}: cannot start {cmd[0]}: {e}") from None
+        threading.Thread(target=self._read, daemon=True, name=f"mcp-{self.name}").start()
+        threading.Thread(target=self._read_err, daemon=True, name=f"mcp-{self.name}-err").start()
+        self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                    "clientInfo": {"name": "agx", "version": "1"}}, START_SECONDS)
+        self.notify("notifications/initialized")
+        self.refresh()
+
+    def alive(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    def _read(self):
+        try:
+            self._read_lines()
+        except (OSError, ValueError):                    # the pipe was closed under us: the server is gone
+            pass
+        for box in list(self.waiting.values()):
+            box.put({"error": {"message": "the server stopped"}})
+        self.waiting.clear()
+
+    def _read_lines(self):
+        for line in self.proc.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue                         # a server printing logs to stdout: ignore the line
+            if not isinstance(msg, dict):
+                continue
+            if "id" in msg and ("result" in msg or "error" in msg):
+                box = self.waiting.pop(msg["id"], None)
+                if box:
+                    box.put(msg)
+            elif "id" in msg and msg.get("method"):          # the server asks us something we do not offer
+                try:
+                    self._write({"jsonrpc": "2.0", "id": msg["id"],
+                                 "error": {"code": -32601, "message": "not supported by agx"}})
+                except MCPError:
+                    return
+
+    def _read_err(self):
+        try:
+            for line in self.proc.stderr:
+                self.stderr.append(line.decode("utf-8", "replace").rstrip()[:300])
+                del self.stderr[:-20]
+        except (OSError, ValueError):
+            pass
+
+    def _write(self, msg):
+        data = (json.dumps(msg) + "\n").encode()
+        with self.lock:
+            try:
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as e:
+                raise MCPError(f"{self.name} is not running ({e})") from None
+
+    def notify(self, method, params=None):
+        self._write({"jsonrpc": "2.0", "method": method, **({"params": params} if params else {})})
+
+    def request(self, method, params=None, timeout=CALL_SECONDS):
+        with self.lock:
+            self.next_id += 1
+            rid = self.next_id
+        box = queue.Queue()
+        self.waiting[rid] = box
+        self._write({"jsonrpc": "2.0", "id": rid, "method": method, **({"params": params} if params is not None else {})})
+        try:
+            msg = box.get(timeout=timeout)
+        except queue.Empty:
+            self.waiting.pop(rid, None)
+            raise MCPError(f"{self.name} did not answer {method} within {timeout} s") from None
+        if "error" in msg:
+            err = msg["error"] or {}
+            hint = f" ({self.stderr[-1]})" if self.stderr and "stopped" in str(err.get("message")) else ""
+            raise MCPError(f"{self.name}: {err.get('message', 'error')}{hint}")
+        return msg.get("result") or {}
+
+    def refresh(self):
+        tools, cursor = [], None
+        for _ in range(20):                                  # pages of tools
+            got = self.request("tools/list", {"cursor": cursor} if cursor else {}, START_SECONDS)
+            tools += [t for t in got.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+            cursor = got.get("nextCursor")
+            if not cursor:
+                break
+        self.tools, self.listed = tools, time.time()
+
+    def call(self, tool, arguments):
+        got = self.request("tools/call", {"name": tool, "arguments": arguments or {}})
+        parts = []
+        for c in got.get("content") or []:
+            if c.get("type") == "text":
+                parts.append(c.get("text", ""))
+            elif c.get("type") == "resource" and isinstance(c.get("resource"), dict):
+                parts.append(c["resource"].get("text") or f"[resource {c['resource'].get('uri', '')}]")
+            elif c.get("type") in ("image", "audio"):
+                parts.append(f"[{c['type']} {c.get('mimeType', '')}]")
+        if not parts and got.get("structuredContent") is not None:
+            parts.append(json.dumps(got["structuredContent"], ensure_ascii=False))
+        text = "\n".join(parts)
+        out = {"server": self.name, "tool": tool, "text": text[:RESULT_CHARS],
+               **({"truncated": True} if len(text) > RESULT_CHARS else {})}
+        if got.get("isError"):
+            out["error"] = (text or "the tool reported an error")[:500]
+        return out
+
+    def stop(self):
+        if not self.proc:
+            return
+        if self.proc.poll() is None:
+            try:
+                self.proc.stdin.close()                  # a well-behaved server leaves when its input ends
+                self.proc.wait(2)
+            except Exception:
+                try:
+                    self.proc.kill()
+                    self.proc.wait(2)
+                except Exception:
+                    pass
+        for f in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                f.close()
+            except Exception:
+                pass
+
+
+SERVERS = {}
+_LOCK = threading.Lock()
+
+
+def server(name):
+    """The running server `name` (started on first use)."""
+    spec = load().get(name)
+    if not spec:
+        raise MCPError(f"no MCP server called {name!r} (agx mcp list)")
+    with _LOCK:                                  # one start at a time: two chats never start it twice
+        s = SERVERS.get(name)
+        if s and s.alive() and s.spec == spec:
+            return s
+        if s:
+            s.stop()
+        s = SERVERS[name] = Server(name, spec)
+        try:
+            s.start()
+        except MCPError:
+            s.stop()
+            SERVERS.pop(name, None)
+            raise
+    return s
+
+
+def close(name=None):
+    with _LOCK:
+        names = [name] if name else list(SERVERS)
+        for n in names:
+            s = SERVERS.pop(n, None)
+            if s:
+                s.stop()
+
+
+# ------------------------------------------------------------------ as assistant tools
+def tool_name(server_name, tool):
+    """mcp__<server>__<tool>, cut to the 64 characters models accept."""
+    clean = re.sub(r"[^A-Za-z0-9_-]", "_", tool)
+    return (PREFIX + server_name + "__" + clean)[:64]
+
+
+def schemas(errors=None):
+    """Every connected server's tools as function schemas for the model:
+    {name: (schema, server, tool, read_only)}. Servers that fail to start are
+    left out (and named in `errors`)."""
+    out = {}
+    for name, spec in load().items():
+        try:
+            s = server(name)
+            if time.time() - s.listed > 600:
+                s.refresh()
+        except MCPError as e:
+            if errors is not None:
+                errors.append(str(e))
+            continue
+        for t in s.tools:
+            params = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object"}
+            params = dict(params, type="object")
+            params.setdefault("properties", {})
+            fname = tool_name(name, t["name"])
+            desc = (t.get("description") or t.get("title") or t["name"]).strip()
+            read_only = bool((t.get("annotations") or {}).get("readOnlyHint")) or bool(spec.get("trust"))
+            out[fname] = ({"type": "function", "function": {
+                "name": fname, "description": f"[{name}] {desc}"[:1000], "parameters": params}},
+                name, t["name"], read_only)
+    return out
+
+
+def run(fname, arguments, approve=None, table=None):
+    """Call the tool behind mcp__server__tool; asks `approve` first unless it is read-only."""
+    table = table if table is not None else schemas()
+    entry = table.get(fname)
+    if not entry:
+        return {"error": f"no such MCP tool {fname}"}
+    _, srv, tool, read_only = entry
+    if not read_only:
+        shown = json.dumps(arguments or {}, ensure_ascii=False, indent=1)
+        if not approve or not approve("mcp", {"server": srv, "tool": tool, "arguments": shown[:3000]}):
+            return {"error": f"the user did not approve {srv}'s {tool}"
+                             + ("" if approve else " (nobody here can approve it)")}
+    try:
+        return server(srv).call(tool, arguments)
+    except MCPError as e:
+        return {"error": str(e)}
+
+
+def describe(fname, args, result):
+    srv, _, tool = fname[len(PREFIX):].partition("__")
+    if result.get("error"):
+        return f"{srv}: {tool} failed: {result['error'][:80]}"
+    n = len(result.get("text") or "")
+    return f"used {srv}'s {tool}" + (f" · {n} characters" if n else "")
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    try:
+        if a[:1] == ["list"] or not a:
+            servers = load()
+            if not servers:
+                print(f"no MCP servers yet ({CONFIG}). Add one: mcpclient.py add <name> <command> [args]")
+            for n, spec in servers.items():
+                print(f"{n}: {spec['command']} {' '.join(map(str, spec.get('args') or []))}")
+                try:
+                    for t in server(n).tools:
+                        print(f"   {t['name']:28} {(t.get('description') or '').splitlines()[0][:80] if t.get('description') else ''}")
+                except MCPError as e:
+                    print(f"   (not working: {e})")
+        elif a[0] == "add" and len(a) >= 3:
+            add(a[1], a[2], a[3:])
+            print(f"added {a[1]}; its tools: {', '.join(t['name'] for t in server(a[1]).tools) or 'none'}")
+        elif a[0] == "remove" and len(a) == 2:
+            print("removed" if remove(a[1]) else "no such server")
+        elif a[0] == "call" and len(a) >= 3:
+            print(json.dumps(server(a[1]).call(a[2], json.loads(a[3]) if len(a) > 3 else {}), indent=1))
+        else:
+            sys.exit(__doc__)
+    except MCPError as e:
+        sys.exit(f"mcp: {e}")
+    finally:
+        close()
