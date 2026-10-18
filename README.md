@@ -53,6 +53,9 @@ images). A free NVIDIA key adds the fastest models and FLUX image generation.
   edits with a tap, send the next message. [More](#remote-control)
 - **Real web search with no key.** `agx search setup` runs your own SearXNG
   (Google, Bing, DuckDuckGo and more) in Docker, on this machine only.
+- **Any MCP server's tools.** `agx mcp add <name> <command>` connects GitHub,
+  databases, Notion, draw.io or your own tools; it asks before each call that
+  can change something. [More](docs/MCP.md)
 - **It keeps your work.** Projects hold a goal, notes, files and chats, so you
   pick up any day where you stopped, in the terminal or the web app.
 - **It works while you don't.** [Routines](#routines) run on a schedule:
@@ -105,6 +108,10 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
   key, or Wikipedia with nothing set up.
 - **A real browser** for pages that need one: it clicks, types and takes
   screenshots, and asks before it acts on a site ([below](#a-real-browser)).
+- **Outside tools over MCP**: connect any MCP server (`agx mcp add`, or paste a
+  Claude Desktop `mcpServers` block into `~/.agx/mcp.json`) and its tools are
+  the assistant's too, each call shown to you first unless the server marks the
+  tool read-only ([docs/MCP.md](docs/MCP.md)).
 - **Your files**: it lists and reads the folder you started `agx` in, PDFs too.
 - **A code sandbox**: Python, JavaScript, Bash, C, C++, Java, Go and Rust run
   in bubblewrap with no network and no access to your home folder, only after
@@ -460,7 +467,7 @@ bash stop.sh                        # stop every agent
 - [x] A real browser the assistant drives, asking before it acts
 - [x] Remote control from the phone: follow a terminal session, approve with a tap
 - [x] Real web search with no key (your own SearXNG)
-- [ ] Connect outside tool servers (MCP)
+- [x] Connect outside tool servers (MCP)
 - [ ] Full-resolution pictures in Ghostty and WezTerm's full-screen mode
 
 Ideas and bug reports are welcome in [issues](../../issues).
