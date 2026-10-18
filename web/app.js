@@ -97,7 +97,7 @@ function runAct(a, p) {
 
 // ---------------------------------------------------------------- routing
 // #/ chat · #/c/<id> a saved chat · #/images · #/crew · #/api · #/p/<crew repo>
-// #/projects · #/project/<slug> · #/routines
+// #/projects · #/project/<slug> · #/routines · #/compare · #/remote
 function route() {
   const raw = location.hash.slice(1) || '/';
   if (raw.startsWith('/p/')) { VIEW = 'proj'; SEL = decodeURIComponent(raw.slice(3)); }
@@ -109,6 +109,7 @@ function route() {
   }
   else if (raw === '/routines') VIEW = 'routines';
   else if (raw === '/compare') VIEW = 'compare';
+  else if (raw === '/remote') VIEW = 'remote';
   else if (raw === '/crew') VIEW = 'crew';
   else if (raw === '/images') VIEW = 'images';
   else if (raw === '/api') VIEW = 'api';
@@ -116,7 +117,7 @@ function route() {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'remote'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
   const nav = VIEW === 'project' ? 'projects' : VIEW;
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
   closeMenu(); closeModal();
@@ -126,6 +127,7 @@ function route() {
   if (VIEW === 'api') { renderApi(); wsRefresh(); }
   if (VIEW === 'projects') { renderProjects(); loadProjects(); }
   if (VIEW === 'routines') { renderRoutines(); loadRoutines(); }
+  if (VIEW === 'remote') rcLoad();
   if (VIEW === 'compare') { wsRefresh(); renderComparePicked(); if (WIDE.matches) $('#cmpq').focus({preventScroll: true}); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
@@ -606,7 +608,7 @@ async function addProject(path) {
 // Chat with the free models (providers.py picks the model for each size),
 // ask about an image, manage API keys, and make images where a provider has
 // proved it can. Chats are kept in this browser only.
-const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null,
+const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null, sites: [],
   tools: STORE.get('agx.tools', true),
   rows: new Map(), id: null, project: null, mode: STORE.get('agx.mode', 'chat') === 'image' ? 'image' : 'chat'};
 // Image mode: which engine draws, the shape, and whether a fast model first
@@ -940,6 +942,8 @@ function mdBlocks(chunk) {
           i++;
         } else if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length) {
           items[items.length - 1].text += ' ' + lines[i++].trim();      // a wrapped item
+        } else if (!lines[i].trim() && /^\s*([-*+]|\d+[.)])\s+/.test(lines[i + 1] || '')) {
+          i++;                                   // a blank line between items: still one list (1. 2. 3., not 1. 1. 1.)
         } else break;
       }
       out += mdList(items); continue;
@@ -1034,9 +1038,16 @@ function thinkHTML(m) {
   return `<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim" data-verb>${esc(VERB[0])}…</span>
     <small>${m.model ? esc(viaRef(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
 }
-const TOOL_ICON = {web_search: 'globe', read_url: 'ext', remember: 'ai', use_skill: 'file', run_code: 'play'};
+const TOOL_ICON = {web_search: 'search', read_url: 'ext', browser: 'globe', remember: 'ai', use_skill: 'file', run_code: 'play'};
 function toolLabel(t) {
   const a = t.args || {};
+  if (t.name === 'browser') {
+    const v = {open: 'Opening', click: 'Clicking', type: 'Typing', scroll: 'Scrolling', read: 'Reading', screenshot: 'Looking at',
+      select: 'Choosing', press: 'Pressing a key', back: 'Going back', find: 'Finding'}[a.action] || 'Browsing';
+    let host = '';
+    try { host = a.url ? new URL(/^https?:/.test(a.url) ? a.url : 'https://' + a.url).hostname : ''; } catch (e) { /* not a url */ }
+    return `${v}${host ? ' ' + host : a.action === 'screenshot' ? ' the page' : ''}…`;
+  }
   if (t.name === 'web_search') return `Searching “${short(a.query || '', 60)}”…`;
   if (t.name === 'read_url') { try { return `Reading ${new URL(a.url).hostname}…`; } catch (e) { return 'Reading a page…'; } }
   if (t.name === 'remember') return 'Remembering…';
@@ -1047,10 +1058,25 @@ function toolsHTML(m) {
   const tools = m.tools || [], srcs = [], seen = new Set();
   tools.forEach(t => (t.sources || []).forEach(x => { if (x.url && !seen.has(x.url)) { seen.add(x.url); srcs.push(x); } }));
   const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
+  const shots = tools.filter(t => t.media);
   return `<div class="tools">${tools.map(t => `<span class="tchip${t.running ? ' run' : ''}${t.err ? ' bad' : ''}">
       ${ic(TOOL_ICON[t.name] || 'ai')}<span>${esc(t.label)}</span></span>`).join('')}</div>`
+    + (shots.length ? `<div class="tshots">${shots.slice(-4).map(t => `<a href="${esc(t.media)}" target="_blank" rel="noopener"
+      title="${esc(t.label)}"><img src="${esc(t.media)}" alt="${esc(t.label)}" loading="lazy"></a>`).join('')}</div>` : '')
     + (srcs.length && !m.streaming ? `<div class="srcs"><span>Sources</span>${srcs.slice(0, 6).map(x =>
       `<a href="${esc(x.url)}" target="_blank" rel="noopener" title="${esc(x.title)}">${esc(host(x.url))}</a>`).join('')}</div>` : '');
+}
+// A browser step waiting for the user: Yes / Always (this site, this chat) / No.
+const ANSWERED = {y: 'Allowed', a: 'Allowed on this site for this chat', n: 'Not allowed', none: 'No answer'};
+function asksHTML(m) {
+  return (m.asks || []).map(a => `<div class="askcard${a.answer ? ' done' : ''}" data-aid="${esc(a.aid)}">
+    <div class="ask-q">${ic('globe')}<span>${esc(a.question)}</span></div>
+    ${a.said ? `<div class="ask-said">“${esc(a.said)}”${a.submit ? ' ⏎' : ''}</div>` : ''}
+    ${a.answer ? `<div class="ask-ans ${a.answer === 'n' || a.answer === 'none' ? 'no' : 'yes'}">${ic(a.answer === 'n' || a.answer === 'none' ? 'x' : 'check')}${esc(ANSWERED[a.answer] || a.answer)}</div>`
+      : `<div class="ask-row"><button class="btn sm primary" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="y">${ic('check')}Yes</button>
+      <button class="btn sm" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="a">Always on ${esc(a.site || 'this site')}</button>
+      <button class="btn sm ghost" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="n">${ic('x')}No</button></div>`}
+  </div>`).join('');
 }
 const lastOf = role => { for (let k = WS.log.length - 1; k >= 0; k--) if (WS.log[k].role === role) return k; return -1; };
 function msgHTML(m, i) {
@@ -1068,7 +1094,7 @@ function msgHTML(m, i) {
   const meta = [m.model ? esc(viaRef(m.model)) : '', m.tier ? esc(m.tier) : '', m.secs ? m.secs + ' s' : ''].filter(Boolean).join(' · ');
   return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx${m.streaming ? ' busy' : ''}" aria-hidden="true">${ic('ai')}</span><div>
     <div class="by">${m.err ? 'Error' : 'AGX'}${meta && !(m.streaming && !m.content) ? `<small>${meta}</small>` : ''}</div>
-    ${m.tools && m.tools.length ? toolsHTML(m) : ''}
+    ${m.tools && m.tools.length ? toolsHTML(m) : ''}${m.asks && m.asks.length ? asksHTML(m) : ''}
     ${body ? `<div class="body${m.streaming && !m.content ? ' thinking' : ''}">${body}</div>` : ''}
     ${m.stopped ? '<p class="note">Stopped.</p>' : ''}
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
@@ -1201,7 +1227,7 @@ function renderSideChats() {
 }
 function newChat() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
-  WS.log = []; WS.id = null; WS.rendered = 0; WS.project = null;
+  WS.log = []; WS.id = null; WS.rendered = 0; WS.project = null; WS.sites = [];
   renderWsLog(); renderChatProject();
   go('#/');
   $('#wsq').focus();
@@ -1269,7 +1295,16 @@ async function wsSend() {
             renderWsMsg(at);
           } else if (j.tool_done) {
             const t = (pending.tools || []).find(x => x.running && x.name === j.tool_done.name);
-            if (t) Object.assign(t, {running: false, label: j.tool_done.summary, err: !!j.tool_done.error, sources: j.tool_done.sources});
+            if (t) Object.assign(t, {running: false, label: j.tool_done.summary, err: !!j.tool_done.error,
+              sources: j.tool_done.sources, media: j.tool_done.media});
+            renderWsMsg(at);
+          } else if (j.ask) {                  // the browser wants to click or type: Yes / Always / No
+            (pending.asks = pending.asks || []).push(Object.assign({}, j.ask));
+            renderWsMsg(at);
+          } else if (j.asked) {
+            const a = (pending.asks || []).find(x => x.aid === j.asked.aid);
+            if (a) a.answer = j.asked.answer || 'none';
+            if (j.asked.answer === 'a' && j.asked.site && !WS.sites.includes(j.asked.site)) WS.sites.push(j.asked.site);
             renderWsMsg(at);
           }
         }
@@ -1278,7 +1313,8 @@ async function wsSend() {
     return got;
   };
   const project = WS.project || undefined;
-  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project});
+  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project,
+    sites: WS.sites});
   if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
     renderWsMsg(at);
     got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project});
@@ -1950,7 +1986,123 @@ async function runCompare() {
 }
 
 // ---------------------------------------------------------------- events
+// ---------------------------------------------------------------- remote control (#/remote)
+// An agx terminal that ran /rc shows up here: follow what it does, answer its
+// questions, send it your next message. The same hub feeds Telegram.
+const RCS = {list: [], cur: null, since: 0, events: [], gen: 0};
+const RC_FROM = {terminal: 'in the terminal', telegram: 'from Telegram', web: 'from the web app', phone: 'from the phone'};
+const rcFrom = f => RC_FROM[f] || 'from ' + (f || 'the phone');
+async function rcPost(body) {
+  try {
+    const r = await fetch('/rc', {method: 'POST', headers: HDR, body: JSON.stringify(body)});
+    return r.ok ? await r.json() : {error: 'HTTP ' + r.status};
+  } catch (e) { return {error: 'offline'}; }
+}
+async function rcList() {
+  const j = await rcPost({op: 'list'});
+  RCS.list = j.sessions || [];
+  const b = $('#rcbadge');
+  if (b) { b.hidden = !RCS.list.length; b.textContent = RCS.list.length || ''; }
+  return RCS.list;
+}
+async function rcLoad() {
+  await rcList();
+  if (!RCS.list.some(x => x.id === RCS.cur)) RCS.cur = null;
+  if (!RCS.cur && RCS.list.length) { rcOpen(RCS.list[0].id); return; }
+  rcRender();
+}
+function rcOpen(id) {
+  RCS.cur = id; RCS.since = 0; RCS.events = []; RCS.gen++;
+  rcRender();
+  rcFeed(RCS.gen);
+}
+// Long-poll the session's news while this page shows it.
+async function rcFeed(gen) {
+  while (gen === RCS.gen && VIEW === 'remote' && RCS.cur) {
+    const j = await rcPost({op: 'feed', id: RCS.cur, since: RCS.since, wait: 20});
+    if (gen !== RCS.gen) return;
+    if (j.error) {
+      if (j.error === 'gone') { RCS.cur = null; await rcLoad(); return; }
+      await new Promise(r => setTimeout(r, 3000));
+      continue;
+    }
+    const s = RCS.list.find(x => x.id === RCS.cur);
+    if (s && j.session) Object.assign(s, j.session);
+    (j.events || []).forEach(e => { RCS.events.push(e); RCS.since = Math.max(RCS.since, e.seq); });
+    rcRender();
+  }
+}
+function rcRender() {
+  const box = $('#rcsessions'), feed = $('#rcfeed'), cur = RCS.list.find(x => x.id === RCS.cur);
+  $('#view-remote').classList.toggle('is-empty', !RCS.list.length);
+  $('#rcstop').hidden = !(cur && cur.busy);
+  $('#rcform').hidden = !cur;
+  box.innerHTML = RCS.list.map(x => `<button class="rcs${x.id === RCS.cur ? ' on' : ''}" data-do="rcPick" data-id="${esc(x.id)}">
+      ${ic('term')}<span><b>${esc(x.name)}</b><small>${esc(x.cwd || '')}</small></span>
+      ${x.busy ? '<i class="dot busy" title="working"></i>' : '<i class="dot" title="waiting for you"></i>'}</button>`).join('');
+  if (!cur) {
+    feed.innerHTML = `<div class="rc-empty">${ic('term')}<h2>Nothing on remote control yet</h2>
+      <p>In <code>agx</code>, type <code>/rc</code> (or start it with <code>agx rc</code>). Then follow it here or in
+      Telegram: you see each step, answer its questions with a tap, and send it your next message.</p>
+      <p class="note">On your phone, open this page over your tailnet (<code>tailnet.sh link</code>), or pair the Telegram bot.</p></div>`;
+    return;
+  }
+  const answered = {};
+  RCS.events.forEach(e => { if (e.type === 'asked') answered[e.aid] = e; });
+  const stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
+  let tools = [];
+  const out = [];
+  const flush = () => { if (tools.length) { out.push(`<div class="tools">${tools.join('')}</div>`); tools = []; } };
+  RCS.events.forEach(e => {
+    if (e.type === 'tool') {
+      tools.push(`<span class="tchip${e.error ? ' bad' : ''}">${ic('ai')}<span>${esc(e.summary || '')}</span></span>`);
+      if (e.media) tools.push(`<a class="rc-shot" href="${esc(e.media)}" target="_blank" rel="noopener"><img src="${esc(e.media)}" alt="screenshot" loading="lazy"></a>`);
+      return;
+    }
+    flush();
+    if (e.type === 'user') out.push(`<div class="wmsg you"><div class="body">${esc(e.text || '')}</div>
+      <small class="rc-from">${e.from === 'terminal' ? 'typed in the terminal' : esc(rcFrom(e.from))}</small></div>`);
+    else if (e.type === 'reply') out.push(`<div class="wmsg ai"><span class="av agx" aria-hidden="true">${ic('ai')}</span><div>
+      <div class="by">agx${e.model ? `<small>${esc(viaRef(e.model))}</small>` : ''}</div><div class="body md">${mdLite(e.text || '')}</div></div></div>`);
+    else if (e.type === 'ask') {
+      const a = answered[e.aid];
+      out.push(`<div class="askcard${a ? ' done' : ''}" data-aid="${esc(e.aid)}"><div class="ask-q">${ic('term')}<span>${esc(e.question || '')}</span></div>
+        ${e.preview ? `<pre class="ask-pre">${esc(e.preview)}</pre>` : ''}
+        ${a ? `<div class="ask-ans ${a.answer === 'n' ? 'no' : 'yes'}">${ic(a.answer === 'n' ? 'x' : 'check')}${esc(ANSWERED[a.answer] || a.answer)}${a.from ? ' · ' + esc(rcFrom(a.from)) : ''}</div>`
+          : `<div class="ask-row"><button class="btn sm primary" data-do="rcAnswer" data-aid="${esc(e.aid)}" data-ans="y">${ic('check')}Yes</button>
+          <button class="btn sm" data-do="rcAnswer" data-aid="${esc(e.aid)}" data-ans="a">Always</button>
+          <button class="btn sm ghost" data-do="rcAnswer" data-aid="${esc(e.aid)}" data-ans="n">${ic('x')}No</button></div>`}</div>`);
+    }
+    else if (e.type === 'error') out.push(`<p class="note bad">${esc(e.error || '')}</p>`);
+    else if (e.type === 'opened') out.push(`<p class="rc-mark">remote control on · ${esc(new Date(e.at * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}))}</p>`);
+  });
+  flush();
+  if (cur.busy) out.push(`<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim">Working…</span></div>`);
+  feed.innerHTML = out.join('') || '<p class="rc-mark">Connected. Waiting for something to happen…</p>';
+  if (stick) feed.scrollTop = feed.scrollHeight;
+}
+async function rcSend() {
+  const t = $('#rcq'), text = t.value.trim();
+  if (!text || !RCS.cur) return;
+  t.value = ''; grow(t);
+  const j = await rcPost({op: 'send', id: RCS.cur, text, from: 'web'});
+  if (j.error) { toast(j.error === 'gone' ? 'That session has ended' : j.error, true); rcLoad(); }
+}
+
 const DO = {
+  wsAnswer: async t => {
+    $$(`.askcard[data-aid="${t.dataset.aid}"] button`).forEach(b => { b.disabled = true; });
+    const j = await post({action: 'ws_answer', aid: t.dataset.aid, answer: t.dataset.ans});
+    if (!j.ok) toast(j.msg || 'That question has expired', true);
+  },
+  rcPick: t => { rcOpen(t.dataset.id); },
+  rcAnswer: async t => {
+    $$(`.askcard[data-aid="${t.dataset.aid}"] button`).forEach(b => { b.disabled = true; });
+    const j = await rcPost({op: 'answer', id: RCS.cur, aid: t.dataset.aid, answer: t.dataset.ans, from: 'web'});
+    if (j.error) toast(j.error === 'already answered' ? 'Already answered' : j.error, true);
+  },
+  rcStop: async () => { await rcPost({op: 'stop', id: RCS.cur}); toast('Asked agx to stop'); },
+  rcSend: () => rcSend(),
   kPick(btn) { kPick(+btn.dataset.i); },
   kOpen,
   cmpPick() { const p = $('#cmppick'); p.hidden = !p.hidden; if (!p.hidden) renderComparePicker(); },
@@ -2376,6 +2528,8 @@ $('#wsq').addEventListener('paste', e => {
   if (f) { e.preventDefault(); attachFile(f); }
 });
 addEventListener('hashchange', route);
+$('#rcq').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); rcSend(); } });
+$('#rcq').addEventListener('input', e => grow(e.target));
 WIDE.addEventListener('change', () => { document.body.classList.remove('side-open'); $('#sidescrim').hidden = true; });
 // Coming back to a tab left open for a while: the models may have changed.
 document.addEventListener('visibilitychange', () => {
@@ -2397,6 +2551,8 @@ async function tick() {
     tick.n = (tick.n || 0) + 1;
     if (VIEW === 'routines' || tick.n % 8 === 0) loadRoutines();
     if (VIEW === 'project' && PJ.cur && tick.n % 2 === 0) loadProject(PJ.cur, true);
+    if (VIEW !== 'remote' && tick.n % 3 === 0) rcList();
+    if (VIEW === 'remote' && tick.n % 2 === 0) { const had = RCS.list.length; rcList().then(l => { if (l.length !== had) rcLoad(); }); }
     $('#live').className = 'live on';
     bootDone();
     setText($('#sub'), 'Live · ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
