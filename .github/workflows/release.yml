@@ -6,6 +6,11 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:                 # publish a tag that is already pushed: Actions → release → Run workflow
+    inputs:
+      tag:
+        description: "Tag to publish, e.g. v0.12.0"
+        required: true
 
 permissions:
   contents: write
@@ -13,8 +18,13 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      AGX_CHROMIUM: google-chrome            # the runner's Chrome, for the browser tests
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -24,11 +34,11 @@ jobs:
         run: python -m unittest discover -s tests
       - name: The tag matches the version in agx.py
         run: |
-          v="${GITHUB_REF_NAME#v}"
+          v="${TAG#v}"
           grep -q "^VERSION = \"$v\"" agx.py || { echo "agx.py says $(grep '^VERSION' agx.py), the tag says $v"; exit 1; }
       - name: Notes from CHANGELOG.md
-        run: python scripts/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
+        run: python scripts/release_notes.py "${TAG#v}" > notes.md
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "AGX $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+        run: gh release create "$TAG" --title "AGX $TAG" --notes-file notes.md --verify-tag
