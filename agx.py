@@ -41,6 +41,8 @@ Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
                                site before it clicks or types there
   agx browser show | hide      watch it work, or sign in to sites yourself (kept)
   agx browser open <url> | shot [--full] | close
+  agx mcp [list]               outside tool servers (MCP) the assistant can use
+  agx mcp add <name> <command> [args] · agx mcp remove <name>
   agx sandbox prog.c [input]   compile and run a file in the sandbox
   agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
   agx memory · agx skills      what AGX remembers, and the skills it has
@@ -73,7 +75,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -731,6 +733,9 @@ def work_root(s):
 def _approval(s, kind, args):
     """(preview renderable or text, question, the "always" switch) for a tool
     that would change something."""
+    if kind == "mcp":
+        return ((args.get("arguments") or "{}"), "json"), \
+            f"Let the {args.get('server')} server run {args.get('tool')}?", f"mcp:{args.get('server')}:{args.get('tool')}"
     if kind == "browser":
         verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
                 "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
@@ -848,6 +853,13 @@ def approver(s):
             if TUI:
                 return _ask_tui(preview, question, lambda: allowed.append(switch[4:]))
             return _ask_inline(preview, question, lambda: allowed.append(switch[4:]))
+        if switch.startswith("mcp:"):                   # an outside tool: "a" allows that tool for this chat
+            tools = s.setdefault("allow_mcp", [])
+            if switch in tools:
+                return True
+            if TUI:
+                return _ask_tui(preview, question, lambda: tools.append(switch))
+            return _ask_inline(preview, question, lambda: tools.append(switch))
         if switch.startswith("site:"):                  # the browser: "a" allows that site for this chat
             if s.get("mode") == "auto":
                 return True
@@ -1526,6 +1538,7 @@ COMMANDS = {
     "/skill": "use a skill in this chat: /skill code-review",
     "/browser": "the assistant's web browser: /browser show (watch it, sign in) · hide · open <url> · shot · close",
     "/rc": "remote control: carry on from your phone (Telegram or the web app) · /rc off",
+    "/mcp": "outside tool servers (MCP) the assistant can use: /mcp · /mcp add <name> <command> [args]",
     "/search": "which web search is set up, and how to add one",
     "/gallery": "recent images",
     "/status": "providers, sizes and image engines",
@@ -2212,6 +2225,8 @@ def handle(be, s, line):
         cmd_browser(arg.split())
     elif cmd == "/rc":
         cmd_rc(be, s, arg)
+    elif cmd == "/mcp":
+        cmd_mcp(arg.split())
     elif cmd == "/gallery":
         cmd_gallery(be, int(arg) if arg.isdigit() else 6)
     elif cmd == "/status":
@@ -2245,6 +2260,47 @@ def handle(be, s, line):
             ask(be, s, arg, skill=cmd[1:])
             return
         con.print(f"[warn]unknown command {cmd}[/warn] [dim]- /help lists them[/dim]")
+
+
+def cmd_mcp(words):
+    """agx mcp [list] | add <name> <command> [args] | remove <name>"""
+    import mcpclient as M
+    act = words[0].lower() if words else "list"
+    try:
+        if act == "add" and len(words) >= 3:
+            with spin("connecting", ["Starting " + words[1], "Asking for its tools"]):
+                M.add(words[1], words[2], words[3:])
+                tools = M.server(words[1]).tools
+            con.print(f"  [ok]✓[/ok] connected [acc]{words[1]}[/acc] · {len(tools)} tool{'s' if len(tools) != 1 else ''}: "
+                      + ", ".join(t["name"] for t in tools[:12]) + (" …" if len(tools) > 12 else ""))
+            con.print("  [dim]the assistant can use them now; it asks before each call unless the server marks a tool "
+                      "read-only[/dim]")
+        elif act in ("remove", "rm", "delete") and len(words) == 2:
+            con.print("  [mute]removed[/mute]" if M.remove(words[1]) else f"  [warn]no server called {words[1]}[/warn]")
+        elif act in ("list", "tools", "ls"):
+            servers = M.load()
+            if not servers:
+                con.print("  [mute]no MCP servers connected yet[/mute]")
+                con.print("  [dim]agx mcp add <name> <command> [args]   e.g. agx mcp add fs npx -y "
+                          "@modelcontextprotocol/server-filesystem ~/Notes\n  (or paste a Claude Desktop "
+                          f"\"mcpServers\" block into {M.CONFIG})[/dim]")
+                return
+            for name, spec in servers.items():
+                try:
+                    with spin(name, ["Starting"]):
+                        tools = M.server(name).tools
+                    con.print(f"  [acc]{name}[/acc] [dim]{spec['command']} {' '.join(map(str, spec.get('args') or []))}"
+                              f"{' · trusted' if spec.get('trust') else ''}[/dim]")
+                    for t in tools:
+                        ro = (t.get("annotations") or {}).get("readOnlyHint")
+                        first = (t.get("description") or "").strip().splitlines()[0][:70] if t.get("description") else ""
+                        con.print(f"    {t['name']:26} [mute]{first}[/mute]" + ("  [dim]read-only[/dim]" if ro else ""))
+                except M.MCPError as e:
+                    con.print(f"  [acc]{name}[/acc] [bad]not working: {e}[/bad]")
+        else:
+            con.print("[warn]agx mcp [list] | add <name> <command> [args] | remove <name>[/warn]")
+    except M.MCPError as e:
+        con.print(f"[bad]{e}[/bad]")
 
 
 RC_BLOCKED = ("/exit", "/quit", "/q", "/code", "/web")     # nothing that needs the keyboard here
@@ -2465,7 +2521,7 @@ def cmd_exec(be, model, words):
     def approve(kind, args):
         if kind in ("edit_file", "write_file", "make_dir", "run_code"):
             return edits
-        return cmds if kind in ("run_command", "browser") else False
+        return cmds if kind in ("run_command", "browser", "mcp") else False
     s = new_chat(model)
     s["title"] = "exec: " + task[:70]
     s["log"].append({"role": "user", "content": task, "kind": "text", "at": time.strftime("%H:%M")})
@@ -2595,6 +2651,9 @@ def main(argv):
         return
     if cmd == "browser":
         cmd_browser(sub)
+        return
+    if cmd == "mcp":
+        cmd_mcp(sub)
         return
     if cmd == "search" and sub[:1] in (["setup"], ["status"]):
         cmd_search_setup(sub[0])
