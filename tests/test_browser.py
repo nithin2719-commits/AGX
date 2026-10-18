@@ -256,6 +256,21 @@ class RealBrowser(unittest.TestCase):
         cls.srv.shutdown()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    def test_a_browser_that_will_not_start_is_skipped(self):
+        B.close()
+        stub = os.path.join(self.tmp, "chromium-stub")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\necho 'Command chromium requires the snap' >&2\nexit 1\n")
+        os.chmod(stub, 0o755)
+        real = [b for b in B.binaries() if b != stub]
+        with mock.patch.object(B, "binaries", lambda: [stub] + real):
+            v = B.act("open", url=self.url)
+        self.assertNotIn("error", v, v)
+        with mock.patch.object(B, "binaries", lambda: [stub]):
+            B.close()
+            self.assertIn("no browser would start (chromium-stub)", B.act("open", url=self.url)["error"])
+        B.close()
+
     def ref(self, view, text):
         line = next(l for l in view["elements"].splitlines() if text in l)
         return int(line.split("]")[0][1:])
