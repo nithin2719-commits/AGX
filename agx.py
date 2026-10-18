@@ -34,6 +34,13 @@ Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
 
   agx compare "prompt"        answer the same prompt on several free models at once
   agx search "query"           search the web from the shell
+  agx search setup | status    your own search engine (SearXNG in Docker, no key):
+                               Google, Bing, DuckDuckGo and more instead of Wikipedia only
+  agx browser [status]         the assistant's real browser (Chromium): it opens pages,
+                               clicks, types, scrolls and takes screenshots; you OK each
+                               site before it clicks or types there
+  agx browser show | hide      watch it work, or sign in to sites yourself (kept)
+  agx browser open <url> | shot [--full] | close
   agx sandbox prog.c [input]   compile and run a file in the sandbox
   agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
   agx memory · agx skills      what AGX remembers, and the skills it has
@@ -50,6 +57,12 @@ Telegram: talk to AGX from your phone (paired chats only; no files or commands):
   agx telegram setup <token>   the token @BotFather gives you · agx telegram pair
   agx telegram status · unpair · run (answer here instead of the service)
 
+Remote control: start work here, carry on from your phone.
+  agx rc  (or /rc in agx)      the phone follows this session: every step, the answers,
+                               and its questions with Yes / Always / No buttons; what you
+                               send from Telegram or the web app's Remote page is agx's
+                               next message. /rc off ends it.
+
 Coding: shift+tab switches ask / auto (edits without asking) / plan (changes
 nothing) · @path pulls a file into a message · /todo shows its checklist ·
 /map shows the code's files and symbols · /undo takes back the last change.
@@ -60,7 +73,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -463,11 +476,12 @@ MODES = {"ask": "asks before each edit and command",
 MENTION = re.compile(r"(?<![\w@])@([\w./~+-]+[\w/+-])")
 MENTION_MAX = 40000          # characters of one @file pulled into a message
 TUI = None                   # the full-screen app (agxtui.TUI) while it runs
+RC = {"client": None}        # remote control (rc.Client) while /rc is on
 TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Reading", "list_files": "Looking",
              "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill", "todo": "Planning",
              "repo_map": "Mapping", "search_files": "Searching", "find_files": "Looking", "edit_file": "Editing",
              "write_file": "Writing", "run_command": "Running", "search_chats": "Remembering",
-             "delegate": "Delegating", "make_skill": "Learning"}
+             "delegate": "Delegating", "make_skill": "Learning", "browser": "Browsing"}
 
 
 def todo_panel(items):
@@ -717,6 +731,15 @@ def work_root(s):
 def _approval(s, kind, args):
     """(preview renderable or text, question, the "always" switch) for a tool
     that would change something."""
+    if kind == "browser":
+        verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
+                "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
+        el = args.get("element") or "the page"
+        if args.get("action") == "press":
+            el = f"{args.get('key') or args.get('text') or 'a key'} on the page"
+        said = args.get("text") if args.get("action") == "type" else args.get("option")
+        preview = (f"{said}" + ("  ⏎" if args.get("submit") else ""), "text") if said else None
+        return preview, f"Let AGX {verb} {el} on {args.get('site', 'this site')}?", "site:" + args.get("site", "")
     if kind == "run_code":
         lang = (args.get("language") or "").lower()
         code = args.get("code", "")
@@ -748,13 +771,29 @@ def _approval(s, kind, args):
     return (shown, lexer), f"{what} {path} in {where} ({len(lines)} line{'s' if len(lines) != 1 else ''})?", "autowrite"
 
 
+def tui_confirm(question, preview=None):
+    """TUI.confirm, also put to the phone when remote control is on: the
+    first answer (a key here, a button there) wins."""
+    rc = RC.get("client")
+    aid = rc.asking(question, preview) if rc else None
+    if rc:
+        rc.current = aid
+    ans = "n"
+    try:
+        ans = TUI.confirm(question)
+    finally:
+        if aid:
+            rc.asked(aid, ans)
+    return ans
+
+
 def _ask_tui(preview, question, always):
     from rich.syntax import Syntax
     from rich.padding import Padding
     if preview is not None:
         TUI.note(Padding(Syntax(preview[0], preview[1], theme="monokai", line_numbers=preview[1] != "diff",
                                 word_wrap=True, background_color="default"), (0, 0, 0, 2)))
-    ans = TUI.confirm(question)
+    ans = tui_confirm(question, preview)
     if ans == "a":
         always()
     return ans in ("y", "a")
@@ -809,6 +848,15 @@ def approver(s):
             if TUI:
                 return _ask_tui(preview, question, lambda: allowed.append(switch[4:]))
             return _ask_inline(preview, question, lambda: allowed.append(switch[4:]))
+        if switch.startswith("site:"):                  # the browser: "a" allows that site for this chat
+            if s.get("mode") == "auto":
+                return True
+            sites = s.setdefault("allow_sites", [])
+            if switch[5:] in sites:
+                return True
+            if TUI:
+                return _ask_tui(preview, question, lambda: sites.append(switch[5:]))
+            return _ask_inline(preview, question, lambda: sites.append(switch[5:]))
         if s.get(switch):
             return True
         if TUI:
@@ -817,7 +865,7 @@ def approver(s):
                 from rich.padding import Padding
                 TUI.note(Padding(Syntax(preview[0], preview[1], theme="monokai", line_numbers=True, word_wrap=True,
                                         background_color="default"), (0, 0, 0, 2)))
-            ans = TUI.confirm(question)
+            ans = tui_confirm(question, preview)
             if ans == "a":
                 s[switch] = True
             return ans in ("y", "a")
@@ -1476,6 +1524,8 @@ COMMANDS = {
     "/forget": "remove a memory: /forget 2",
     "/skills": "skills the assistant can load",
     "/skill": "use a skill in this chat: /skill code-review",
+    "/browser": "the assistant's web browser: /browser show (watch it, sign in) · hide · open <url> · shot · close",
+    "/rc": "remote control: carry on from your phone (Telegram or the web app) · /rc off",
     "/search": "which web search is set up, and how to add one",
     "/gallery": "recent images",
     "/status": "providers, sizes and image engines",
@@ -1683,6 +1733,11 @@ def ask(be, s, text, attach=None, skill=None):
     info, ctx = {}, agent_ctx(s)
     gen = (be.agent(msgs, approver(s), os.getcwd(), project=s.get("project"), mode=s.get("mode"), ctx=ctx)
            if uses_tools(be, s) else be.chat(msgs, s["model"]))
+    rc = RC.get("client")
+    if rc:                                      # remote control: the phone sees it happen
+        import rc as rcmod
+        rc.push(type="user", text=text, **{"from": s.pop("rc_from", "terminal")})
+        gen = rcmod.tee(gen, rc)
     reply, model, error = stream_reply(gen, info=info)
     if ctx.get("todo") != (s.get("todo") or []):
         s["todo"] = ctx["todo"]
@@ -1705,7 +1760,12 @@ def repl(be, s, inline=False):
         except ImportError as e:              # an old prompt_toolkit: the inline prompt still works
             err.print(f"[dim](inline mode: {e})[/dim]")
         else:
-            agxtui.run(sys.modules[__name__], be, s)
+            try:
+                agxtui.run(sys.modules[__name__], be, s)
+            finally:
+                if RC.get("client"):
+                    RC["client"].close()
+                    RC["client"] = None
             n = sum(1 for m in s["log"] if m["role"] == "user")
             if n:
                 con.print(f"[dim]  {s.get('title') or 'chat'} · {n} message{'s' if n != 1 else ''} · "
@@ -2139,10 +2199,19 @@ def handle(be, s, line):
             con.print(f"  [acc]{k:16}[/acc] [mute]{v['description']}[/mute]")
         con.print("[dim]  /skill <name> to use one; add your own in ~/.agx/skills/<name>/SKILL.md[/dim]")
     elif cmd == "/search":
+        if arg in ("setup", "status"):
+            cmd_search_setup(arg)
+            return
         A = _store()
         con.print(f"  [mute]web search now uses[/mute] [acc]{A.search_backend()}[/acc]")
-        con.print("  [dim]free keys: tavily.com or brave.com/search/api, then: agx key tavily <key> · "
-                  "agx key brave <key> · agx key searxng https://your.instance[/dim]")
+        if A.search_backend() == "Wikipedia":
+            con.print("  [warn]only Wikipedia so far:[/warn] [acc]/search setup[/acc] [dim]starts your own search "
+                      "engine (SearXNG in Docker, no key)[/dim]")
+        con.print("  [dim]or a free key: agx key tavily <key> · agx key brave <key> · agx key searxng <url>[/dim]")
+    elif cmd == "/browser":
+        cmd_browser(arg.split())
+    elif cmd == "/rc":
+        cmd_rc(be, s, arg)
     elif cmd == "/gallery":
         cmd_gallery(be, int(arg) if arg.isdigit() else 6)
     elif cmd == "/status":
@@ -2176,6 +2245,156 @@ def handle(be, s, line):
             ask(be, s, arg, skill=cmd[1:])
             return
         con.print(f"[warn]unknown command {cmd}[/warn] [dim]- /help lists them[/dim]")
+
+
+RC_BLOCKED = ("/exit", "/quit", "/q", "/code", "/web")     # nothing that needs the keyboard here
+
+
+def cmd_rc(be, s, arg):
+    """/rc: carry on from your phone. /rc off ends it."""
+    import rc as rcmod
+    cur = RC.get("client")
+    if arg in ("off", "stop", "end"):
+        if cur:
+            cur.close()
+            RC["client"] = None
+            con.print("  [mute]remote control is off[/mute]")
+        else:
+            con.print("  [mute]remote control was not on[/mute]")
+        return
+    if cur and not cur.closed.is_set():
+        con.print("  [ok]remote control is on[/ok]" + (f" [warn]({cur.error})[/warn]" if cur.error else "")
+                  + "  [dim]/rc off ends it[/dim]")
+        return
+    if not TUI:
+        con.print("[warn]remote control needs the full-screen agx (run agx without --inline)[/warn]")
+        return
+    url = os.environ.get("AGX_URL", "").rstrip("/") or DASH
+    tok = os.environ.get("AGX_TOKEN", "") or local_token()
+    tui = TUI
+
+    def on_message(text, frm):
+        words = text.split()
+        if not words or words[0].lower() in RC_BLOCKED:
+            return
+        s["rc_from"] = frm
+        tui.toast("📱 message from your phone", secs=2.5)
+        tui.submit(text)
+
+    def on_answer(aid, ans):
+        c = RC.get("client")
+        if c and aid == getattr(c, "current", None) and tui.ask_state:
+            tui.answer(ans if ans in tui.ask_state.get("keys", "yna") else "n")
+
+    def on_stop():
+        if tui.busy:
+            tui.stop()
+
+    name = s.get("title") or (s.get("project") or "") or os.path.basename(work_root(s)) or "agx"
+    client = rcmod.Client(url, tok, name, work_root(s).replace(os.path.expanduser("~"), "~", 1),
+                          on_message, on_answer, on_stop)
+    try:
+        client.start()
+    except Exception as e:
+        con.print(f"[bad]could not start remote control: {e}[/bad] [dim](is the dashboard running? agx up)[/dim]")
+        return
+    RC["client"] = client
+    con.print("  [ok]✓ remote control is on[/ok] · what happens here shows up on your phone, its questions come "
+              "with buttons there, and what you send from the phone is my next message.")
+    try:
+        import tgbot as tg
+        st = tg.load()
+        paired = bool(st.get("allowed"))
+    except Exception:
+        tg, paired = None, False
+    if tg and tg.token() and paired:
+        con.print("  [mute]Telegram: your bot has it now (send /rc there to switch back and forth)[/mute]")
+    else:
+        con.print("  [dim]Telegram is not set up yet: agx telegram setup <token>, then agx telegram pair[/dim]")
+    con.print(f"  [mute]web: {url}/#/remote[/mute] [dim](from the phone over your tailnet: tailnet.sh link)[/dim]")
+
+
+def cmd_search_setup(act):
+    """agx search setup | status: your own SearXNG in Docker."""
+    import localsearch as L
+    if act == "status":
+        st = L.status()
+        if st.get("error"):
+            con.print(f"  [warn]{st['error']}[/warn]")
+            return
+        con.print(f"  SearXNG [acc]{st['container']}[/acc] at {st['url']} · "
+                  + ("[ok]answering[/ok]" if st["answers"] else "[warn]not answering[/warn]")
+                  + (" · in use" if st["in_use"] else " · [dim]not in use: agx search setup[/dim]"))
+        return
+    try:
+        with spin("search engine", ["Setting up", "Starting SearXNG", "Waiting for it"]):
+            url = L.setup(say=lambda m: con.print(f"  [dim]{m}[/dim]"))
+    except L.SearchSetupError as e:
+        con.print(f"[bad]{e}[/bad]")
+        return
+    con.print(f"  [ok]✓[/ok] web search now uses your own SearXNG at [acc]{url}[/acc] (Google, Bing, DuckDuckGo, "
+              "Brave and more, no key). [dim]Restart the dashboard to use it there too: agx down && agx up[/dim]")
+
+
+def cmd_browser(words):
+    """agx browser [status] | show | hide | open <url> | shot [--full] | close"""
+    try:
+        import browser as B
+    except ImportError as e:
+        con.print(f"[bad]the browser is not available: {e}[/bad]")
+        return
+    act = words[0].lower() if words else "status"
+    why = B.available()
+    if why and act != "status":
+        con.print(f"[bad]{why}[/bad]")
+        return
+    try:
+        if act == "hide" and not TUI:            # a hidden browser lives as long as the agx using it: this one ends now
+            B.close()
+            con.print("  [mute]closed the window; your sign-ins are kept, and the assistant opens it out of sight "
+                      "next time it needs it[/mute]")
+            return
+        if act in ("show", "hide"):
+            with spin("browser", ["Opening" if act == "show" else "Hiding"]):
+                st = B.show(act == "show")
+            if act == "show":
+                con.print("  [ok]✓[/ok] the browser is on your screen. Sign in to the sites you want AGX to use; the "
+                          "sign-ins are kept in ~/.agx/browser. [dim]/browser hide when you are done.[/dim]")
+            else:
+                con.print("  [mute]the browser works out of sight again[/mute]")
+            for t in st.get("tabs") or []:
+                con.print(f"  [dim]{t['tab']}.[/dim] {t['title'] or t['url']}")
+        elif act == "open" and len(words) > 1:
+            with spin("browser", ["Opening"]):
+                r = B.act("open", url=words[1])
+            if r.get("error"):
+                con.print(f"[bad]{r['error']}[/bad]")
+            else:
+                con.print(f"  [acc]{r['title'] or r['url']}[/acc] [dim]{r['url']}[/dim]")
+                con.print(Text(r["text"][:600], style="mute"))
+        elif act in ("shot", "screenshot"):
+            with spin("browser", ["Looking"]):
+                r = B.act("screenshot", full="--full" in words)
+            if r.get("error"):
+                con.print(f"[bad]{r['error']}[/bad]")
+            else:
+                show_image(r["screenshot"])
+                con.print(f"  [dim]{r['title']} · {r['screenshot']}[/dim]")
+        elif act == "close":
+            con.print("  [mute]closed the browser[/mute]" if B.close() else "  [mute]it was not running[/mute]")
+        else:
+            st = B.status()
+            if st["available"] != "yes":
+                con.print(f"  [warn]{st['available']}[/warn]")
+                return
+            state = "on your screen" if st["shown"] else "running out of sight" if st["running"] else "not running"
+            con.print(f"  browser [acc]{state}[/acc] [dim]· profile {st['profile']}[/dim]")
+            for t in st.get("tabs") or []:
+                con.print(f"  [dim]{t['tab']}.[/dim] {'› ' if t['current'] else '  '}{t['title'] or t['url']}")
+            con.print("  [dim]/browser show to watch it or sign in · /browser open <url> · /browser shot · "
+                      "/browser close[/dim]")
+    except B.BrowserError as e:
+        con.print(f"[bad]{e}[/bad]")
 
 
 # ================================================================== entry
@@ -2245,7 +2464,7 @@ def cmd_exec(be, model, words):
     def approve(kind, args):
         if kind in ("edit_file", "write_file", "make_dir", "run_code"):
             return edits
-        return cmds if kind == "run_command" else False
+        return cmds if kind in ("run_command", "browser") else False
     s = new_chat(model)
     s["title"] = "exec: " + task[:70]
     s["log"].append({"role": "user", "content": task, "kind": "text", "at": time.strftime("%H:%M")})
@@ -2373,6 +2592,12 @@ def main(argv):
     if cmd in ("memory", "skills"):
         handle(None, new_chat(), "/" + cmd)
         return
+    if cmd == "browser":
+        cmd_browser(sub)
+        return
+    if cmd == "search" and sub[:1] in (["setup"], ["status"]):
+        cmd_search_setup(sub[0])
+        return
     if cmd == "search" and sub:
         r = _store().web_search(" ".join(sub))
         if r.get("error"):
@@ -2467,6 +2692,10 @@ def main(argv):
         if args.model != "auto":
             s["model"] = args.model
         repl(be, s, inline=args.inline)
+    elif cmd == "rc":                           # a chat that starts on remote control
+        s = new_chat(args.model)
+        s["start_with"] = "/rc"
+        repl(be, s)
     elif cmd == "exec":
         cmd_exec(be, args.model, sub)
     elif cmd == "telegram":
