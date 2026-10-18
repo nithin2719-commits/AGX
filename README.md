@@ -124,6 +124,24 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
 
 Everything about it is in [docs/ASSISTANT.md](docs/ASSISTANT.md).
 
+## Watchers
+
+Routines run on a clock; watchers run when something changes on your machine.
+Point one at a folder with a task, and when files appear or change there the
+assistant reads them, does the task and sends you a desktop notification:
+
+```bash
+agx watch add invoices ~/Downloads "say what each new file is and its key number or date" --glob '*.pdf'
+agx watch add notes ~/Notes "summarise what changed in one line" --change
+agx watchers                     # what is watched and what happened last
+```
+
+A watcher starts from what is already in the folder, so only later changes
+fire. It waits for a file to finish downloading, runs at most every 45 seconds,
+and is read-only: it reads the files and the web but never writes files or runs
+commands. Only folders inside your home directory can be watched. Each run is
+saved as a report (`agx watch log <name>`).
+
 ## On your phone
 
 Make a bot with @BotFather, then:
@@ -372,6 +390,7 @@ bash stop.sh                        # stop every agent
 - [x] Coding agent: search, diff edits, run tests, undo
 - [x] Plan and auto modes, a live checklist, repo map, checks after edits, `agx exec`
 - [x] Telegram, helper agents, skills it writes itself, searching past chats
+- [x] Watchers: the assistant acts when files change on your machine
 - [x] Projects and routines in the web app
 - [ ] Ask a whole folder of notes and PDFs, with cited answers
 - [x] Compare models side by side

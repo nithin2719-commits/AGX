@@ -62,6 +62,34 @@ Routines that need today's news work best with a web search key
 (`agx key tavily <key>`; Tavily and Brave have free tiers). Without one, the
 assistant searches Wikipedia.
 
+## Watchers
+
+Routines run on a schedule; **watchers** run when files appear or change in a
+folder (`watchers.py`). The dashboard service checks each watched folder every
+20 seconds.
+
+```bash
+agx watch add <name> <folder> "what to do" [--new | --change | --any] [--glob '*.pdf']
+agx watchers                    # list them, with what happened last
+agx watch on|off|delete|log <name>
+```
+
+- `--new` (the default) fires for files that appear, `--change` for files that
+  were already there and changed, `--any` for both; `--glob` limits which files
+  count (`'*.pdf'`, `'**/*.md'`).
+- It starts from what is in the folder when you add it (and again when you turn
+  it back on), so old files never fire.
+- A file must sit unchanged for a few seconds first, and `.part` / `.crdownload`
+  files are skipped, so half-downloaded files don't fire.
+- One watcher runs at most every 45 seconds; up to 12 changed files go into one
+  run.
+- It is read-only: the assistant reads the changed files, the web and your past
+  chats, and uses skills, but never writes files or runs commands. Only folders
+  inside your home directory (not the whole home) can be watched.
+- Each run is a report in `state/watchers/<name>/runs/` and a desktop
+  notification with the key point first; a watcher tied to a project
+  (`-p name`) adds a note to it. `AGX_WATCHERS=0` turns them all off.
+
 ## Ideas
 
 - **Morning brief:** "every day at 8am" · the news you care about, in five bullets, into `brief.md`.
