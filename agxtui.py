@@ -839,7 +839,7 @@ class TUI:
         no_args = {"/help", "/new", "/models", "/status", "/history", "/crew", "/web", "/exit", "/retry",
                    "/copy", "/drop", "/gallery", "/code", "/clear", "/quit", "/artifacts", "/memory", "/skills",
                    "/undo", "/routines", "/projects", "/todo", "/map", "/mode",
-                   "/search", "/tools", "/browser", "/rc"}
+                   "/search", "/tools", "/browser", "/rc", "/mcp"}
 
         @kb.add("enter", filter=~asking)
         def _(e):
