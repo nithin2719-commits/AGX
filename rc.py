@@ -168,14 +168,25 @@ def sessions():
 # ================================================================== the client (in agx)
 class Client:
     """agx's side: pushes what happens, polls for the phone's messages and
-    answers. Callbacks run on the poll thread."""
+    answers. Callbacks run on the poll thread.
+
+    Two threads talk to the hub: one sends events in small batches, one
+    waits for the phone. Events wait in a list until they are delivered (a
+    failed batch goes back to the front and is tried again), only one batch
+    is ever in flight, and after a dashboard restart exactly one new session
+    is opened, never after close()."""
+
+    KEEP = 500                                   # events kept while the dashboard cannot be reached
 
     def __init__(self, url, token, name, cwd, on_message, on_answer, on_stop):
         self.url, self.token = url.rstrip("/"), token
         self.name, self.cwd = name, cwd
         self.on_message, self.on_answer, self.on_stop = on_message, on_answer, on_stop
         self.id = None
-        self.out = queue.Queue()
+        self.pending = []
+        self.cv = threading.Condition()
+        self.send_lock = threading.Lock()        # one batch in flight; close() waits for it
+        self.id_lock = threading.Lock()
         self.closed = threading.Event()
         self.error = ""
 
@@ -184,7 +195,10 @@ class Client:
                                      headers={"X-AGX-Token": self.token, "Content-Type": "application/json",
                                               "User-Agent": "agx-rc"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read())
+            got = json.loads(r.read())
+        if not isinstance(got, dict):
+            raise ValueError("the dashboard sent something that is not a JSON object")
+        return got
 
     def start(self):
         got = self._post({"op": "open", "name": self.name, "cwd": self.cwd, "kind": "terminal"})
@@ -196,8 +210,12 @@ class Client:
         return self.id
 
     def push(self, **ev):
-        if not self.closed.is_set():
-            self.out.put(ev)
+        if self.closed.is_set():
+            return
+        with self.cv:
+            self.pending.append(ev)
+            del self.pending[:-self.KEEP]
+            self.cv.notify()
 
     def asking(self, question, preview=None):
         aid = secrets.token_hex(4)
@@ -212,63 +230,79 @@ class Client:
         if self.closed.is_set():
             return
         self.closed.set()
-        try:
-            self._deliver(self._drain())
-            self._post({"op": "close", "id": self.id}, timeout=5)
-        except Exception:
-            pass
-
-    def _drain(self, batch=None):
-        batch = batch or []
-        while True:
+        with self.cv:
+            self.cv.notify_all()
+        with self.send_lock:                     # the batch in flight first, then the rest, then goodbye
+            with self.cv:
+                batch, self.pending = self.pending, []
             try:
-                batch.append(self.out.get_nowait())
-            except queue.Empty:
-                return batch
+                self._deliver(batch)
+                self._post({"op": "close", "id": self.id}, timeout=5)
+            except Exception:
+                pass
 
     def _deliver(self, batch):
         if not batch or not self.id:
             return
-        got = self._post({"op": "push", "id": self.id, "events": batch})
+        sid = self.id
+        got = self._post({"op": "push", "id": sid, "events": batch})
         if got.get("error") == "gone":
-            self._reopen()
+            if self.closed.is_set():
+                return                           # closing: the session is meant to be gone
+            self._reopen(sid)
             self._post({"op": "push", "id": self.id, "events": batch})
 
-    def _reopen(self):
-        got = self._post({"op": "open", "name": self.name, "cwd": self.cwd, "kind": "terminal"})
-        self.id = got.get("id") or self.id
+    def _reopen(self, stale):
+        """The dashboard lost session `stale` (it restarted): open one new
+        session, once, whichever thread notices first."""
+        with self.id_lock:
+            if self.closed.is_set() or self.id != stale:
+                return
+            got = self._post({"op": "open", "name": self.name, "cwd": self.cwd, "kind": "terminal"})
+            self.id = got.get("id") or self.id
 
     def _send(self):
+        backoff = 1
         while not self.closed.is_set():
-            try:
-                first = self.out.get(timeout=1)
-            except queue.Empty:
-                continue
+            with self.cv:
+                while not self.pending and not self.closed.is_set():
+                    self.cv.wait(1)
+            if self.closed.is_set():
+                return
             time.sleep(0.4)                       # gather a burst into one request
-            try:
-                self._deliver(self._drain([first]))
-                self.error = ""
-            except Exception as e:
-                self.error = str(e)[:120]
+            with self.send_lock:
+                if self.closed.is_set():
+                    return                        # close() delivers what is left
+                with self.cv:
+                    batch, self.pending = self.pending, []
+                try:
+                    self._deliver(batch)
+                    self.error, backoff = "", 1
+                    continue
+                except Exception as e:
+                    self.error = str(e)[:120]
+                    with self.cv:                 # not delivered: back to the front, in order
+                        self.pending = (batch + self.pending)[-self.KEEP:]
+            self.closed.wait(backoff)
+            backoff = min(backoff * 2, 30)
 
     def _poll(self):
         wait = 1
         while not self.closed.is_set():
+            sid = self.id
             try:
-                got = self._post({"op": "poll", "id": self.id, "wait": POLL_MAX}, timeout=POLL_MAX + 15)
+                got = self._post({"op": "poll", "id": sid, "wait": POLL_MAX}, timeout=POLL_MAX + 15)
                 wait, self.error = 1, ""
+                if got.get("error") == "gone":       # the dashboard restarted: open again
+                    self._reopen(sid)
+                    continue
+                commands = got.get("commands") or []
             except Exception as e:
                 self.error = str(e)[:120]
                 self.closed.wait(wait)
                 wait = min(wait * 2, 30)
                 continue
-            if got.get("error") == "gone":           # the dashboard restarted: open again
-                try:
-                    self._reopen()
-                except Exception:
-                    self.closed.wait(5)
-                continue
-            for c in got.get("commands") or []:
+            for c in commands if isinstance(commands, list) else []:
                 try:
                     if c.get("type") == "message":
                         self.on_message(c.get("text", ""), c.get("from", "phone"))
