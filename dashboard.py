@@ -922,7 +922,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/login":
             self._login()
             return
-        if path not in ("/action", "/stream") and path not in API_POST:
+        if path not in ("/action", "/stream", "/rc") and path not in API_POST:
             self._send(b"not found", "text/plain", 404)
             return
         # A custom header cannot be sent cross-site without a CORS preflight,
@@ -957,6 +957,13 @@ class H(http.server.BaseHTTPRequestHandler):
             return
         if path == "/stream":
             self._stream_chat(body)
+            return
+        if path == "/rc":                          # remote control: agx sessions steered from a phone
+            import rc
+            try:
+                self._json(rc.handle(body))
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             return
         if path in API_POST:
             self._api_post(path, body)
