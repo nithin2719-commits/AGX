@@ -38,6 +38,7 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5L11 13M17 14v4.5a1.5 1.5 0 01-1.5 1.5h-10A1.5 1.5 0 014 18.5v-10A1.5 1.5 0 015.5 7H10"/></symbol>
   <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></symbol>
   <symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></symbol>
   <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r="1.1"/><circle cx="15" cy="15" r="1.1"/><circle cx="15" cy="9" r="1.1"/><circle cx="9" cy="15" r="1.1"/></symbol>
@@ -79,6 +80,7 @@
     <a class="nav" href="#/projects" data-nav="projects"><svg class="i"><use href="#i-folder"/></svg>Projects<span class="nav-count" id="projcount"></span></a>
     <a class="nav" href="#/routines" data-nav="routines"><svg class="i"><use href="#i-repeat"/></svg>Routines<span class="nav-count" id="rtcount"></span><span class="nav-badge" id="rtbadge" hidden></span></a>
     <a class="nav" href="#/compare" data-nav="compare"><svg class="i"><use href="#i-columns"/></svg>Compare models</a>
+    <a class="nav" href="#/remote" data-nav="remote"><svg class="i"><use href="#i-phone"/></svg>Remote<span class="nav-badge" id="rcbadge" hidden></span></a>
     <a class="nav" href="#/images" data-nav="images"><svg class="i"><use href="#i-image"/></svg>Images<span class="nav-count" id="imgcount"></span></a>
     <a class="nav" href="#/crew" data-nav="crew"><svg class="i"><use href="#i-pulse"/></svg>Crew<span class="nav-badge" id="crewbadge" hidden></span></a>
     <a class="nav" href="#/api" data-nav="api"><svg class="i"><use href="#i-code"/></svg>API &amp; terminal</a>
@@ -353,6 +355,23 @@
   </section>
 
   <!-- Images: everything AGX has drawn, from the web, the terminal and the API -->
+  <section class="view" id="view-remote" aria-label="Remote control" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Remote</b><span>Follow and steer an agx terminal, from here or your phone</span></div>
+      <button class="btn sm" data-do="rcStop" id="rcstop" hidden><svg class="i"><use href="#i-stop"/></svg>Stop</button>
+    </header>
+    <div class="rc-wrap">
+      <div class="rc-sessions" id="rcsessions" aria-label="Sessions"></div>
+      <div class="rc-feed" id="rcfeed" aria-live="polite"></div>
+      <div class="rc-form" id="rcform" hidden>
+        <label class="sr" for="rcq">Message to agx</label>
+        <textarea id="rcq" rows="1" placeholder="Your next message to agx…"></textarea>
+        <button class="c-send" data-do="rcSend" aria-label="Send"><svg class="i"><use href="#i-up"/></svg></button>
+      </div>
+    </div>
+  </section>
+
   <section class="view" id="view-images" aria-label="Images" hidden>
     <header class="vbar">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
