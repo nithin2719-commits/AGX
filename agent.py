@@ -404,9 +404,12 @@ def search_files(pattern, path=".", root=None, glob=None, ignore_case=False, lim
             cmd += ["-g", glob]
         if ignore_case:
             cmd.append("-i")
+        # Always name the path, and give rg no stdin: with no path and a stdin
+        # that is not a terminal (the dashboard service, a pipe, a test runner)
+        # ripgrep searches stdin instead of the folder.
         target = os.path.relpath(p, root)
-        r = subprocess.run(cmd + ([] if target == "." else [target]), cwd=root, capture_output=True, text=True,
-                           timeout=60)
+        r = subprocess.run(cmd + ["--", target], cwd=root, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=60)
         if r.returncode == 2 and not r.stdout:
             return {"error": "ripgrep: " + r.stderr.strip()[:200]}
         matches = [m[2:] if m.startswith("./") else m for m in r.stdout.splitlines()]
