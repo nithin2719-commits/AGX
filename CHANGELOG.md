@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-10-17
+
+### Added
+- Watchers (watchers.py): the assistant acts when files appear or change in a folder you choose, e.g. "say what each new PDF in ~/Downloads is". `agx watch add <name> <folder> "task" [--new|--change|--any] [--glob]`, `agx watchers`, `agx watch on|off|delete|log`. The dashboard service polls; only later changes fire, half-downloaded files wait, one run per 45 s at most. Read-only (no file writes, no commands), home folders only; each run is a report and a desktop notification.
+- tests/test_watchers.py.
+
+### Fixed
+- The crew project page was squeezed into a narrow column with an empty area beside it: the new Projects page reused the class names `pgrid` and `pcard`, and its rules overrode the crew page's. The Projects page now has its own names.
+- Searching code (`search_files`) gave ripgrep no path when searching the whole folder, so whenever stdin was not a terminal (the dashboard service, a pipe, a test runner) it searched stdin instead: nothing found, or a 60-second hang. It now always gets the path and no stdin. This was the "occasional" slow test failure.
+
 ## [0.10.0] - 2026-10-17
 
 ### Added
