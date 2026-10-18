@@ -50,6 +50,13 @@ HELP = ("I'm your AGX. Ask me anything: I search the web, read pages, use the br
         "· /routines · /run <routine> · /new starts a fresh chat · /stop")
 
 
+DESCRIPTION = ("Your own AGX, on your phone. Ask anything: it searches the web, uses a real browser on your computer "
+               "(and asks before it clicks or types), draws pictures, runs your routines, and with /rc you follow and "
+               "steer an agx terminal session, approving its steps with a tap.\n\nPrivate: it only answers chats its "
+               "owner paired with `agx telegram pair`.")
+SHORT_DESCRIPTION = "Your AGX: web search, a real browser, pictures, routines and remote control of your terminal."
+
+
 class TelegramError(Exception):
     pass
 
@@ -59,26 +66,46 @@ def token():
 
 
 # ------------------------------------------------------------------ the Bot API
-def call(method, payload=None, timeout=40, tok=None):
-    """One Bot API call; returns its result or raises TelegramError."""
+def call(method, payload=None, timeout=40, tok=None, tries=3):
+    """One Bot API call; returns its result or raises TelegramError. When
+    Telegram says to slow down (429: a chat takes about one message a
+    second), wait as long as it asks and try again."""
     tok = tok or token()
     if not tok:
         raise TelegramError("no bot token: agx telegram setup <token>")
-    req = urllib.request.Request(f"{API}/bot{tok}/{method}", data=json.dumps(payload or {}).encode(),
-                                 headers={"Content-Type": "application/json", "User-Agent": "AGX/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            got = json.load(r)
-    except urllib.error.HTTPError as e:
+    for attempt in range(tries):
+        req = urllib.request.Request(f"{API}/bot{tok}/{method}", data=json.dumps(payload or {}).encode(),
+                                     headers={"Content-Type": "application/json", "User-Agent": "AGX/1.0"})
         try:
-            got = json.load(e)
-        except ValueError:
-            raise TelegramError(f"HTTP {e.code}") from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise TelegramError(f"cannot reach Telegram: {e}") from None
-    if not got.get("ok"):
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                got = json.load(r)
+        except urllib.error.HTTPError as e:
+            try:
+                got = json.load(e)
+            except ValueError:
+                raise TelegramError(f"HTTP {e.code}") from None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise TelegramError(f"cannot reach Telegram: {e}") from None
+        if got.get("ok"):
+            return got.get("result")
+        wait = (got.get("parameters") or {}).get("retry_after")
+        if got.get("error_code") == 429 and wait and attempt < tries - 1 and method != "getUpdates":
+            time.sleep(min(float(wait), 30) + 0.2)
+            continue
         raise TelegramError(f"{got.get('error_code', '')} {got.get('description', 'failed')}".strip())
-    return got.get("result")
+    raise TelegramError("Telegram kept asking to slow down")
+
+
+def set_profile(tok=None):
+    """The bot's command menu, its description (shown before someone starts
+    it) and the short one on its profile. Best effort."""
+    for method, payload in (("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]}),
+                            ("setMyDescription", {"description": DESCRIPTION}),
+                            ("setMyShortDescription", {"short_description": SHORT_DESCRIPTION})):
+        try:
+            call(method, payload, timeout=15, tok=tok)
+        except TelegramError:
+            pass
 
 
 def send_photo(chat_id, path, caption=""):
@@ -475,6 +502,20 @@ def on_button(cq):
 VIEWS = {}                   # chat_id -> RCView
 
 
+def _esc(text):
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def log(line):
+    """Problems talking to Telegram, for `agx telegram status` and you."""
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(_path("telegram.log"), "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + str(line)[:500] + "\n")
+    except OSError:
+        pass
+
+
 class RCView:
     """A paired chat following one agx session on remote control: steps go
     into one live message, answers and questions arrive as messages."""
@@ -490,7 +531,8 @@ class RCView:
         try:
             return call("sendMessage", {"chat_id": self.chat_id, "text": text[:4000], "disable_web_page_preview": True,
                                         **kw})
-        except TelegramError:
+        except TelegramError as e:
+            log(f"rc send: {e}")
             return None
 
     def _show_progress(self, final=False):
@@ -521,9 +563,15 @@ class RCView:
                     break
             touched = False
             for e in pending:
-                touched |= self.handle(e)
+                try:
+                    touched |= bool(self.handle(e))
+                except Exception as err:                 # one bad event never stops the follower
+                    log(f"rc {e.get('type')}: {type(err).__name__}: {err}")
             if touched:
-                self._show_progress()
+                try:
+                    self._show_progress()
+                except Exception as err:
+                    log(f"rc progress: {err}")
 
     def handle(self, ev):
         t = ev.get("type")
@@ -552,16 +600,20 @@ class RCView:
                 md += f"\n\n_{ev['model'].split('/')[-1]}_"
             try:
                 send_text(self.chat_id, md)
-            except TelegramError:
-                pass
+            except TelegramError as e:
+                log(f"rc reply: {e}")
+                self._send(md[:4000])                   # as plain text, rather than not at all
         elif t == "status" and not ev.get("busy"):
             self._show_progress(final=True)
         elif t == "ask":
             self._show_progress()
-            text = "❓ " + ev.get("question", "")
-            if ev.get("preview"):
-                text += "\n\n" + ev["preview"][:2500]
-            m = self._send(text, reply_markup=buttons(f"r:{self.sid}:{ev.get('aid', '')}"))
+            text = "❓ <b>" + _esc(ev.get("question", "")) + "</b>"
+            if ev.get("preview"):                  # a command or a diff: kept exactly as it is
+                text += "\n<pre>" + _esc(ev["preview"][:2500]) + "</pre>"
+            m = self._send(text, parse_mode="HTML", reply_markup=buttons(f"r:{self.sid}:{ev.get('aid', '')}"))
+            if not m:                              # the markup was refused: the question still gets through
+                m = self._send(re.sub(r"<[^>]+>", "", text).replace("&lt;", "<").replace("&gt;", ">")
+                               .replace("&amp;", "&"), reply_markup=buttons(f"r:{self.sid}:{ev.get('aid', '')}"))
             if m:
                 self.asks[ev.get("aid")] = (m["message_id"], text)
         elif t == "asked":
@@ -569,10 +621,10 @@ class RCView:
             if got:
                 who = " (in the terminal)" if ev.get("from") == "terminal" else ""
                 try:
-                    call("editMessageText", {"chat_id": self.chat_id, "message_id": got[0],
+                    call("editMessageText", {"chat_id": self.chat_id, "message_id": got[0], "parse_mode": "HTML",
                                              "text": f"{got[1][:3800]}\n\n{ANSWERED.get(ev.get('answer'), '')}{who}"})
-                except TelegramError:
-                    pass
+                except TelegramError as e:
+                    log(f"rc asked: {e}")
         elif t == "closed":
             self._show_progress(final=True)
             self._send(f"Remote control of {self.name} ended ({ev.get('why', 'closed')}). You're talking to the "
@@ -694,10 +746,7 @@ def serve(stop=None):
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return "another gateway is already running"
-    try:
-        call("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in COMMANDS]})
-    except TelegramError:
-        pass
+    set_profile()
     offset, wait = None, 1
     GATEWAY.set()
     try:
