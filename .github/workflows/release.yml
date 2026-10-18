@@ -1,0 +1,34 @@
+name: release
+
+# Push a tag like v0.12.0 (scripts/release.sh makes one) and this publishes a
+# GitHub release whose notes are that version's section of CHANGELOG.md,
+# after the tests pass.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dependencies
+        run: pip install rich prompt_toolkit pillow playwright
+      - name: Tests
+        run: python -m unittest discover -s tests
+      - name: The tag matches the version in agx.py
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "^VERSION = \"$v\"" agx.py || { echo "agx.py says $(grep '^VERSION' agx.py), the tag says $v"; exit 1; }
+      - name: Notes from CHANGELOG.md
+        run: python scripts/release_notes.py "${GITHUB_REF_NAME#v}" > notes.md
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "AGX $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
