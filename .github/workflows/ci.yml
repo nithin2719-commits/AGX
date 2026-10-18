@@ -15,13 +15,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Terminal client dependencies
-        run: pip install rich prompt_toolkit pillow
+      - name: Terminal client and browser dependencies
+        # Playwright drives the Chrome the runner already has (no download)
+        run: pip install rich prompt_toolkit pillow playwright
       - name: Byte-compile every module
-        run: python -m py_compile *.py
-      - name: Unit tests (offline)
+        run: python -m py_compile *.py scripts/*.py
+      - name: Unit tests (offline; the browser tests use the runner's Chrome)
+        env:
+          AGX_CHROMIUM: google-chrome
         run: python -m unittest discover -s tests -v
+      - name: The changelog covers this version
+        run: python scripts/release_notes.py "$(sed -n 's/^VERSION = "\(.*\)"/\1/p' agx.py)" > /dev/null
       - name: The web app parses
         run: node --check web/app.js
       - name: Shell scripts parse
-        run: for f in *.sh agx; do bash -n "$f"; done
+        run: for f in *.sh scripts/*.sh agx; do bash -n "$f"; done
