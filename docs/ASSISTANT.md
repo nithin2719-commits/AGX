@@ -16,6 +16,7 @@ a plain chat with that model instead.
 |---|---|---|
 | `web_search` | Searches the web and returns titles, links and snippets | Anything current, factual or that it is unsure of |
 | `read_url` | Reads a public web page as text | To check a search result properly before relying on it |
+| `browser` | A real browser: opens, reads, clicks, types, scrolls, screenshots ([more](BROWSER.md)) | Pages that need JavaScript, searching inside a site, clicking through, filling in ordinary forms |
 | `list_files` | Lists the folder you started `agx` in (two levels deep) | Questions about "this project", "my code" |
 | `read_file` | Reads a text, code or PDF file from that folder | Reviewing, explaining or fixing your files |
 | `search_files` | Searches the code for a pattern (ripgrep) | Finding where something is defined or used |
@@ -33,7 +34,8 @@ Every tool step shows as a line under the answer — in `agx` as
 `⎿ searched Wikipedia for "…" · 6 results`, in the web app as a chip — and
 pages it read are listed as **Sources**.
 
-The web app and the API use the web, memory and skill tools on their own.
+The web app and the API use the web, memory and skill tools on their own, and
+the web app the browser too (it asks before it clicks or types).
 Reading files and running code need you in the loop: `agx` asks before every
 run, and the web app runs code only when you press **Run**.
 
@@ -45,11 +47,20 @@ The assistant uses the best search you have set up:
 |---|---|---|
 | Tavily | a free API key (tavily.com) | `agx key tavily <key>` |
 | Brave Search | a free API key (brave.com/search/api) | `agx key brave <key>` |
-| SearXNG | your own instance | `agx key searxng https://search.example.org` |
+| SearXNG | Docker, or your own instance | `agx search setup` runs one on this machine; or `agx key searxng https://search.example.org` |
 | Wikipedia | nothing | the fallback, good for reference questions |
 
+**`agx search setup`** is the quickest way to real web search with no key and
+no account: it starts [SearXNG](https://docs.searxng.org), an open-source
+metasearch engine, in Docker on `127.0.0.1:8888` (the image is pulled once,
+it restarts with Docker, and it is reachable from this machine only), and
+points AGX at it. SearXNG asks Google, Bing, DuckDuckGo, Brave and others for
+you and merges the results. `agx search status` checks it; restart the
+dashboard (`agx down && agx up`) so the web app uses it too.
+
 Keys are written to `config.env` (mode 600). `/search` in `agx` shows which
-backend is active. Search engines are only reached through their APIs.
+backend is active. Search engines are only reached through their APIs (or your
+SearXNG).
 
 Pages are fetched only from public addresses: anything that resolves to this
 machine, your LAN or your tailnet is refused, and every redirect is checked.
