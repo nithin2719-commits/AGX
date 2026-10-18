@@ -1074,7 +1074,7 @@ function asksHTML(m) {
     ${a.said ? `<div class="ask-said">“${esc(a.said)}”${a.submit ? ' ⏎' : ''}</div>` : ''}
     ${a.answer ? `<div class="ask-ans ${a.answer === 'n' || a.answer === 'none' ? 'no' : 'yes'}">${ic(a.answer === 'n' || a.answer === 'none' ? 'x' : 'check')}${esc(ANSWERED[a.answer] || a.answer)}</div>`
       : `<div class="ask-row"><button class="btn sm primary" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="y">${ic('check')}Yes</button>
-      <button class="btn sm" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="a">Always on ${esc(a.site || 'this site')}</button>
+      <button class="btn sm" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="a">${a.label ? 'Always for ' + esc(a.label) : 'Always on ' + esc(a.site || 'this site')}</button>
       <button class="btn sm ghost" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="n">${ic('x')}No</button></div>`}
   </div>`).join('');
 }
