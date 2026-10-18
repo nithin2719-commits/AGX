@@ -202,6 +202,81 @@ class ClientOverHTTP(unittest.TestCase):
             bad.start()
 
 
+class ClientTrouble(unittest.TestCase):
+    """What agy's review found: lost batches, double reopening, a zombie
+    session after close, a poll thread killed by a strange reply."""
+
+    def setUp(self):
+        rc.SESSIONS.clear()
+        self.posts, self.down = [], threading.Event()
+        self.c = rc.Client("http://x", "tok", "n", "~", lambda *a: None, lambda *a: None, lambda: None)
+        mock.patch.object(rc, "POLL_MAX", 0).start()
+
+        def post(body, timeout=15):
+            self.posts.append(body)
+            if self.down.is_set():
+                raise OSError("connection refused")
+            return rc.handle(dict(body))
+        self.c._post = post
+
+    def tearDown(self):
+        self.down.clear()
+        self.c.close()
+        mock.patch.stopall()
+        rc.SESSIONS.clear()
+
+    def events(self):
+        return [e for s in rc.SESSIONS.values() for e in s.events if e["type"] == "tool"]
+
+    def test_a_failed_batch_is_sent_again(self):
+        self.c.start()
+        self.down.set()
+        self.c.push(type="tool", summary="one")
+        self.c.push(type="tool", summary="two")
+        time.sleep(1)
+        self.assertEqual(self.events(), [])
+        self.down.clear()
+        self.assertTrue(wait_for(lambda: len(self.events()) == 2, 5))
+        self.assertEqual([e["summary"] for e in self.events()], ["one", "two"])
+
+    def test_one_reopen_after_a_restart(self):
+        self.c.start()
+        old = self.c.id
+        rc.SESSIONS.clear()                              # the dashboard restarted
+        threads = [threading.Thread(target=self.c._reopen, args=(old,)) for _ in range(5)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(rc.SESSIONS), 1)
+        self.assertEqual(list(rc.SESSIONS), [self.c.id])
+
+    def test_no_session_is_opened_after_close(self):
+        self.c.start()
+        self.c.push(type="tool", summary="last")
+        self.c.close()
+        time.sleep(0.8)
+        self.assertEqual(rc.SESSIONS, {})
+        self.assertEqual([b["op"] for b in self.posts].count("open"), 1)
+
+    def test_a_strange_reply_does_not_stop_polling(self):
+        answers = iter([[], None, "x", {"commands": [{"type": "stop"}]}])
+        got = []
+        self.c.on_stop = lambda: got.append("stop")
+        self.c._post = lambda body, timeout=15: self._strange(next(answers, {"commands": []}))
+        self.c.id = "s"
+        th = threading.Thread(target=self.c._poll, daemon=True)
+        with mock.patch.object(self.c.closed, "wait", lambda t=None: time.sleep(0.01)):
+            th.start()
+            self.assertTrue(wait_for(lambda: got == ["stop"], 3))
+
+    @staticmethod
+    def _strange(value):
+        if not isinstance(value, dict):
+            raise ValueError("not a JSON object")
+        return value
+
+
 class Tee(unittest.TestCase):
     class Fake:
         def __init__(self):
