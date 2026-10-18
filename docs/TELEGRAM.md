@@ -33,15 +33,21 @@ minutes.
 
 The assistant gets its safe tools: web search and reading pages, memory,
 skills, searching your past chats, helper agents for research with several
-parts, its checklist, and saving new skills. It does **not** write files, edit
-code or run commands from a phone; do that in `agx`, where you see and approve
-each change.
+parts, its checklist, saving new skills, and AGX's [browser](BROWSER.md) on
+your computer. It reads pages freely; before it clicks or types on a site it
+asks you with **Yes / Always / No** buttons (Always: that site, for this chat).
+The phone assistant does **not** write files, edit code or run commands; for
+that, start the work in `agx` and follow it from here with
+[remote control](REMOTE.md), where you approve each step with a tap.
 
 | Send | Does |
 |---|---|
 | any message | a reply from the assistant with its tools; the tools it used are listed under the answer |
 | a photo (with a question as the caption) | a vision model looks at it |
 | `/img a fox in the snow, watercolour` | draws it and sends the picture |
+| `/shot` | a picture of what AGX's browser shows right now |
+| `/rc` | agx terminals on [remote control](REMOTE.md): tap one to follow and steer it |
+| `/detach` | stop following a terminal; talk to the phone assistant again |
 | `/routines` | your routines and when they run next |
 | `/run morning-brief` | runs a routine now and sends its report |
 | `/new` | starts a fresh chat |
@@ -51,6 +57,9 @@ each change.
 Phone chats are saved with the others (state/chats), so they show up in the
 web app's sidebar with a paper-plane icon, and the assistant can recall them
 from any device with `search_chats`.
+
+Routines that want to click or type in the browser ask the first paired chat
+the same way, with the routine's name on the question.
 
 ## Running it
 
