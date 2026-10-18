@@ -43,6 +43,8 @@ assistant does on its own, on a schedule (the dashboard service runs them):
   agx project <name> ["goal"]  open or start a project · agx projects lists them
   agx routine add <name> "every day at 8am" "what to do"   [-p project]
   agx routine run|log|on|off|delete <name> · agx routines lists them
+  agx watch add <name> <folder> "what to do" [--new|--change|--any] [--glob '*.pdf']
+  agx watch on|off|delete|log <name> · agx watchers lists them (acts when files change)
 
 Telegram: talk to AGX from your phone (paired chats only; no files or commands):
   agx telegram setup <token>   the token @BotFather gives you · agx telegram pair
@@ -58,7 +60,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
@@ -1087,6 +1089,74 @@ def routine_cmd(be, s, words, project=None):
             con.print(f"[mute]deleted {rec['name']}[/mute]")
     else:
         con.print("[warn]agx routine add | run | log | on | off | delete · agx routines[/warn]")
+
+
+def watch_cmd(words, project=None):
+    """agx watch add <name> <folder> "what to do" [--new|--change|--any] [--glob '*.pdf'] · list, on, off, delete, log."""
+    import watchers as W
+    act = words[0].lower() if words else "list"
+    rest = words[1:]
+    if act in ("list", "ls"):
+        recs = W.list_all()
+        if not recs:
+            con.print('[mute]no watchers yet · agx watch add downloads ~/Downloads "summarise each new PDF" --glob \'*.pdf\'[/mute]')
+        for r in recs:
+            off = "  [warn]off[/warn]" if not r.get("enabled", True) else ""
+            proj = f"  [acc]◆ {r['project']}[/acc]" if r.get("project") else ""
+            last = (f"last {time.strftime('%d %b %H:%M', time.localtime(r['last_run']))} · {r.get('last_status')}"
+                    if r.get("last_run") else "not fired yet")
+            con.print(f"  [acc]{r['name']}[/acc]  [fg2]{W.describe(r)}[/fg2]  [dim]{last}[/dim]{proj}{off}")
+            con.print(f"     [dim]{r['prompt'][:110]}{'…' if len(r['prompt']) > 110 else ''}[/dim]")
+        if recs and not dashboard_up():
+            con.print("[warn]the dashboard service is not running, so watchers will not fire (agx up)[/warn]")
+        return
+    if act == "add":
+        event, pattern = "new", "*"
+        opts = [w for w in rest if w.startswith("--")]
+        pos = [w for w in rest if not w.startswith("--")]
+        for i, w in enumerate(rest):
+            if w in ("--new", "--change", "--any"):
+                event = w[2:]
+            elif w == "--glob" and i + 1 < len(rest):
+                pattern = rest[i + 1]
+                pos = [p for p in pos if p != pattern]
+        if len(pos) < 3:
+            con.print('[warn]agx watch add <name> <folder> "what to do" [--new|--change|--any] [--glob \'*.pdf\'][/warn]')
+            return
+        try:
+            rec = W.add(pos[0], pos[1], " ".join(pos[2:]), event=event, pattern=pattern,
+                        project=project or None)
+        except ValueError as e:
+            die(str(e))
+        con.print(f"[ok]✓[/ok] watching [acc]{rec['name']}[/acc] · {W.describe(rec)}"
+                  + (f" · in project ◆ {rec['project']}" if rec.get("project") else ""))
+        con.print(f"  [dim]it starts from what's there now, so only later changes fire · reports in "
+                  f"{rec['dir'].replace(os.path.expanduser('~'), '~', 1)}/runs[/dim]")
+        if not dashboard_up():
+            con.print("[warn]the dashboard service is not running, so it will not fire yet (agx up)[/warn]")
+        return
+    name = " ".join(rest).strip()
+    rec = W.get(name) if name else None
+    if not rec:
+        con.print(f"[warn]{'no watcher called ' + repr(name) if name else 'which watcher?'} · agx watchers lists them[/warn]")
+        return
+    if act in ("on", "off"):
+        W.set_enabled(rec["slug"], act == "on")
+        con.print(f"[mute]{rec['name']} is {act}[/mute]")
+    elif act in ("delete", "rm", "remove"):
+        if input(f"  Delete the watcher {rec['name']} and its reports? [y/N] ").strip().lower() == "y":
+            W.remove(rec["slug"])
+            con.print(f"[mute]deleted {rec['name']}[/mute]")
+    elif act in ("log", "last", "report"):
+        files = W.reports(rec["slug"], 1)
+        if not files:
+            con.print("[mute]it has not fired yet[/mute]")
+            return
+        with open(files[0], encoding="utf-8") as f:
+            text = f.read()
+        agxui.answer(con, text, files[0].replace(os.path.expanduser("~"), "~", 1)) if RICH else print(text)
+    else:
+        con.print("[warn]agx watch add | list | on | off | delete | log[/warn]")
 
 
 def uses_tools(be, s):
@@ -2363,6 +2433,8 @@ def main(argv):
         one_shot(be, args.model, " ".join(sub[1:]) or "Describe this picture in detail.", pic)
     elif cmd in ("routines", "routine"):
         routine_cmd(be, new_chat(args.model), ["list"] if cmd == "routines" else sub, project=args.project)
+    elif cmd in ("watch", "watchers"):
+        watch_cmd(["list"] if cmd == "watchers" else sub, project=args.project)
     elif cmd == "projects":
         recs = _store().list_projects()
         if not recs:
