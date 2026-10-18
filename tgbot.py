@@ -575,7 +575,12 @@ class RCView:
 
     def handle(self, ev):
         t = ev.get("type")
-        if t == "user" and ev.get("from") not in ("telegram", "phone"):
+        if t == "hello":
+            self._send(f"💻 Following {self.name}" + (f" in {ev['cwd']}" if ev.get("cwd") else "")
+                       + " on remote control.\nMessages you send now go to it, and it asks you here before risky "
+                       "steps. /stop stops a reply · /shot shows its browser · /detach talks to the phone assistant "
+                       "again.")
+        elif t == "user" and ev.get("from") not in ("telegram", "phone"):
             self._show_progress(final=True)
             self._send(f"💻 › {ev.get('text', '')}", disable_notification=True)
         elif t == "tool":
@@ -633,23 +638,28 @@ class RCView:
         return False
 
 
+VIEWS_LOCK = threading.Lock()
+
+
 def attach(chat_id, pub, announce=True):
-    old = VIEWS.get(chat_id)
-    if old and old.sid == pub["id"]:
-        return old
-    if old:
-        old.gone = True
-        old.q.put({"type": "noop"})
-    v = VIEWS[chat_id] = RCView(chat_id, pub)
+    """Follow session `pub` in this chat. Never talks to Telegram itself:
+    it runs on rc's delivery thread, so the view's own thread says hello."""
+    with VIEWS_LOCK:
+        old = VIEWS.get(chat_id)
+        if old and old.sid == pub["id"]:
+            return old
+        if old:
+            old.gone = True
+            old.q.put({"type": "noop"})
+        v = VIEWS[chat_id] = RCView(chat_id, pub)
     if announce:
-        v._send(f"💻 Following {v.name}" + (f" in {pub['cwd']}" if pub.get("cwd") else "") + " on remote control.\n"
-                "Messages you send now go to it, and it asks you here before risky steps. /stop stops a reply · "
-                "/shot shows its browser · /detach talks to the phone assistant again.")
+        v.q.put({"type": "hello", "cwd": pub.get("cwd") or ""})
     return v
 
 
 def detach(chat_id, quiet=False):
-    v = VIEWS.pop(chat_id, None)
+    with VIEWS_LOCK:
+        v = VIEWS.pop(chat_id, None)
     if v:
         v.gone = True
         v.q.put({"type": "noop"})
@@ -665,7 +675,9 @@ def on_rc(pub, ev):
         for cid in load().get("allowed", {}):
             attach(int(cid), pub)
         return
-    for v in list(VIEWS.values()):
+    with VIEWS_LOCK:
+        views = list(VIEWS.values())
+    for v in views:
         if v.sid == pub["id"]:
             v.q.put(ev)
 
