@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.1] - 2026-10-19
+
+### Fixed
+- The browser starts the next installed Chromium-family browser when the first one will not (on Ubuntu `chromium` can be a snap stub that never starts); the error names every one it tried.
+- The release workflow pointed the browser tests at the wrong browser, so publishing 0.12.0 and 0.13.0 failed. It now uses the runner's Chrome, and can publish a tag that is already pushed (Actions → release → Run workflow).
+
 ## [0.13.0] - 2026-10-19
 
 ### Added
