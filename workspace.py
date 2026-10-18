@@ -11,7 +11,7 @@ browser: the key panel only learns whether a key is set.
 Images are drawn by images.py (NVIDIA FLUX, Pollinations, Hugging Face) and
 saved to state/images, which the gallery and /media/<file> serve.
 """
-import base64, binascii, json, os, re, time
+import base64, binascii, json, os, queue, re, secrets, threading, time
 
 import images
 import providers
@@ -187,7 +187,11 @@ def _resolve(body):
 # Tools the web chat may use on its own. Reading the user's files and running
 # code need the user in the loop (agx asks; the web runs code only on a click);
 # a project's own folder, under state/projects, is the one place it may read.
-WEB_TOOLS = ("web_search", "read_url", "remember", "use_skill", "search_chats", "delegate", "make_skill", "todo")
+WEB_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
+             "todo")
+ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing waiting for the page's answer
+ASK_SECONDS = 600
+WEB_STEPS = 24               # tool steps per message: a browser task takes a dozen
 PROJECT_TOOLS = ("list_files", "read_file", "search_files", "find_files", "project_note")
 
 
@@ -197,6 +201,89 @@ def _sources(name, result):
     if name == "read_url" and result.get("url"):
         return [{"title": result.get("title") or result["url"], "url": result["url"]}]
     return []
+
+
+def _run_with_asks(convo, tools, project, sites):
+    """agent.run on a thread, so a browser step can stop and ask the page:
+    the stream carries {ask} with Yes / Always / No, the page answers with
+    ws_answer, and {asked} follows. Sites in `sites` (Always, earlier in the
+    chat) are not asked about again."""
+    import agent
+    q, stop, mine, sites = queue.Queue(), threading.Event(), [], set(map(str, sites))
+
+    def approve(kind, args):
+        if kind != "browser" or stop.is_set():
+            return False
+        site = args.get("site", "")
+        if site in sites:
+            return True
+        aid = secrets.token_hex(6)
+        box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
+        mine.append(box)
+        verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
+                "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
+        said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
+        q.put({"ask": {"aid": aid, "site": site, "question": f"May AGX {verb} {args.get('element') or 'the page'} "
+                                                               f"on {site or 'this site'}?",
+                       "said": (said or "")[:400], "submit": bool(args.get("submit"))}})
+        box["ev"].wait(ASK_SECONDS)
+        ASKS.pop(aid, None)
+        ans = box["ans"] if not stop.is_set() else "n"
+        if ans == "a":
+            sites.add(site)
+        q.put({"asked": {"aid": aid, "answer": ans or "", "site": site}})
+        return ans in ("y", "a")
+
+    def work():
+        try:
+            for item in agent.run(convo, tools=tools, project=project, approve=approve, max_steps=WEB_STEPS):
+                if stop.is_set():
+                    break
+                q.put(item)
+        except Exception as e:
+            q.put(("error", f"{type(e).__name__}: {e}"))
+        finally:
+            q.put(None)
+    threading.Thread(target=work, daemon=True, name="web-agent").start()
+    try:
+        while True:
+            item = q.get()
+            if item is None:
+                return
+            if isinstance(item, dict):
+                yield item
+                continue
+            kind, val = item
+            if kind == "model":
+                yield {"model": val}
+            elif kind == "delta":
+                yield {"delta": val}
+            elif kind == "tool":
+                yield {"tool": {"name": val["name"], "args": {k: str(v)[:200] for k, v in val["args"].items()}}}
+            elif kind == "tool_done":
+                res = val.get("result") or {}
+                yield {"tool_done": {"name": val["name"], "summary": val["summary"], "error": val["error"],
+                                     "sources": _sources(val["name"], res),
+                                     **({"media": res["media"]} if isinstance(res, dict) and res.get("media") else {})}}
+            elif kind == "done":
+                yield {"done": True}
+            elif kind == "error":
+                yield {"error": val}
+    finally:                                     # the page went away or the reply ended: nobody is asked any more
+        stop.set()
+        for box in mine:
+            box["ev"].set()
+
+
+def answer(body):
+    """ws_answer: the page's Yes / Always / No to a browser step."""
+    box = ASKS.get(str(body.get("aid") or ""))
+    if not box:
+        return {"ok": False, "msg": "that question has expired"}
+    ans = str(body.get("answer") or "n")[:1]
+    box["ans"] = ans if ans in ("y", "a", "n") else "n"
+    box["ev"].set()
+    return {"ok": True}
 
 
 def chat_stream(body):
@@ -220,20 +307,7 @@ def chat_stream(body):
         # In a project the assistant also reads its folder (only that folder)
         # and keeps its notes; agent.run adds the project's brief.
         tools = WEB_TOOLS + (PROJECT_TOOLS if proj else ())
-        for kind, val in agent.run(convo, tools=tools, project=proj["slug"] if proj else None):
-            if kind == "model":
-                yield {"model": val}
-            elif kind == "delta":
-                yield {"delta": val}
-            elif kind == "tool":
-                yield {"tool": {"name": val["name"], "args": {k: str(v)[:200] for k, v in val["args"].items()}}}
-            elif kind == "tool_done":
-                yield {"tool_done": {"name": val["name"], "summary": val["summary"], "error": val["error"],
-                                     "sources": _sources(val["name"], val["result"])}}
-            elif kind == "done":
-                yield {"done": True}
-            elif kind == "error":
-                yield {"error": val}
+        yield from _run_with_asks(convo, tools, proj["slug"] if proj else None, body.get("sites") or [])
         return
     if proj:
         msgs.insert(1, {"role": "system", "content": agent.project_brief(proj["slug"])})
@@ -761,4 +835,4 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_project_note": project_note, "ws_project_delete": project_delete, "ws_project_file": project_file,
            "ws_routines": routines_list, "ws_routine_parse": routine_parse, "ws_routine_save": routine_save,
            "ws_routine_toggle": routine_toggle, "ws_routine_delete": routine_delete, "ws_routine_run": routine_run,
-           "ws_routine_reports": routine_reports}
+           "ws_routine_reports": routine_reports, "ws_answer": answer}
