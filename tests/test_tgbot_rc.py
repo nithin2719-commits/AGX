@@ -172,5 +172,49 @@ class Dispatch(Base):
         self.assertEqual(rc.handle({"op": "poll", "id": sid})["commands"], [{"type": "stop"}])
 
 
+class Robust(Base):
+    def test_a_bad_event_does_not_stop_the_follower(self):
+        sid, pub = self.session()
+        logged = []
+        with mock.patch.object(T, "log", logged.append):
+            with mock.patch.object(T, "send_text", mock.Mock(side_effect=[ValueError("boom"), None])):
+                T.on_rc(pub, {"type": "reply", "text": "first"})
+                time.sleep(1)
+                T.on_rc(pub, {"type": "reply", "text": "second"})
+                self.assertTrue(wait_for(lambda: T.send_text.call_count == 2))
+        self.assertTrue(any("boom" in l for l in logged))
+
+    def test_question_with_a_diff_is_kept_exact(self):
+        sid, pub = self.session()
+        T.on_rc(pub, {"type": "ask", "aid": "a1", "question": "Apply this edit to a.py (+1 −1)?",
+                      "preview": "-    return sum(p for _, p, q in items)\n+    return sum(p * q for _, p, q in items)"})
+        self.assertTrue(wait_for(lambda: any(p.get("reply_markup") for p in self.sent())))
+        ask = [p for p in self.sent() if p.get("reply_markup")][-1]
+        self.assertEqual(ask["parse_mode"], "HTML")
+        self.assertIn("<pre>-    return sum(p for _, p, q in items)", ask["text"])
+
+
+class SlowDown(unittest.TestCase):
+    """Telegram's 429: wait as long as it says, then send."""
+
+    def test_waits_and_retries(self):
+        import io, json as J
+        answers = [{"ok": False, "error_code": 429, "description": "Too Many Requests: retry after 2",
+                    "parameters": {"retry_after": 2}}, {"ok": True, "result": {"message_id": 7}}]
+
+        class R(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        slept = []
+        with mock.patch.object(T.urllib.request, "urlopen", lambda req, timeout=0: R(J.dumps(answers.pop(0)).encode())), \
+                mock.patch.object(T.time, "sleep", slept.append):
+            self.assertEqual(T.call("sendMessage", {"chat_id": 1, "text": "hi"}, tok="x"), {"message_id": 7})
+        self.assertEqual(len(slept), 1)
+        self.assertGreaterEqual(slept[0], 2)
+
+
 if __name__ == "__main__":
     unittest.main()
