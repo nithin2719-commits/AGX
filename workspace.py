@@ -188,7 +188,7 @@ def _resolve(body):
 # code need the user in the loop (agx asks; the web runs code only on a click);
 # a project's own folder, under state/projects, is the one place it may read.
 WEB_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
-             "todo")
+             "todo", "mcp")
 ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing waiting for the page's answer
 ASK_SECONDS = 600
 WEB_STEPS = 24               # tool steps per message: a browser task takes a dozen
@@ -212,20 +212,25 @@ def _run_with_asks(convo, tools, project, sites):
     q, stop, mine, sites = queue.Queue(), threading.Event(), [], set(map(str, sites))
 
     def approve(kind, args):
-        if kind != "browser" or stop.is_set():
+        if kind not in ("browser", "mcp") or stop.is_set():
             return False
-        site = args.get("site", "")
+        site = args.get("site", "") if kind == "browser" else f"mcp:{args.get('server')}:{args.get('tool')}"
         if site in sites:
             return True
         aid = secrets.token_hex(6)
         box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
         mine.append(box)
-        verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
-                "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
-        said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
-        q.put({"ask": {"aid": aid, "site": site, "question": f"May AGX {verb} {args.get('element') or 'the page'} "
-                                                               f"on {site or 'this site'}?",
-                       "said": (said or "")[:400], "submit": bool(args.get("submit"))}})
+        if kind == "mcp":                          # an outside tool server's tool
+            q.put({"ask": {"aid": aid, "site": site, "label": f"{args.get('tool')}",
+                           "question": f"May AGX use {args.get('server')}'s {args.get('tool')}?",
+                           "said": (args.get("arguments") or "")[:400], "submit": False}})
+        else:
+            verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
+                    "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
+            said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
+            q.put({"ask": {"aid": aid, "site": site, "question": f"May AGX {verb} {args.get('element') or 'the page'} "
+                                                                   f"on {site or 'this site'}?",
+                           "said": (said or "")[:400], "submit": bool(args.get("submit"))}})
         box["ev"].wait(ASK_SECONDS)
         ASKS.pop(aid, None)
         ans = box["ans"] if not stop.is_set() else "n"
