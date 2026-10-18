@@ -294,6 +294,30 @@ def _finish(rec, text, steps, error, model, t0, stopped):
     return path
 
 
+def approver(rec):
+    """What a routine may do with nobody watching: write in its own folder,
+    never run shell commands, and click or type in the browser only when your
+    phone says yes (Telegram buttons, while the dashboard runs the bot)."""
+    sites = set()
+
+    def approve(kind, args):
+        if kind == "run_command":
+            return False
+        if kind != "browser":
+            return True
+        if args.get("site") in sites:
+            return True
+        try:
+            import tgbot
+            ans = tgbot.ask_owner(f"⏰ Routine “{rec['name']}”\n" + tgbot.browser_question(args))
+        except Exception:
+            ans = ""
+        if ans == "a":
+            sites.add(args.get("site"))
+        return ans in ("y", "a")
+    return approve
+
+
 def stream(name):
     """Run a routine now. Yields the assistant's events, like agent.run, and
     saves the report when it ends (also when it is stopped)."""
@@ -315,7 +339,7 @@ def stream(name):
     try:
         tools = [t for t in agent.UNATTENDED if t != "project_note" or project]   # no shell commands, ever
         for kind, val in agent.run([{"role": "user", "content": prompt}], tools=tools,
-                                   approve=lambda k, a: k != "run_command",
+                                   approve=approver(rec),
                                    cwd=None if project else rec["files"], project=project, max_steps=STEPS):
             if kind == "delta":
                 text += val
