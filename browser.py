@@ -1,0 +1,1004 @@
+#!/usr/bin/env python3
+"""A real web browser for the assistant: Chromium, driven through Playwright.
+
+It opens pages (JavaScript-built ones too), reads them, clicks, types, picks
+from lists, presses keys, scrolls, goes back, works with tabs and takes
+screenshots. Every page comes back as its text plus a numbered list of what
+can be clicked or typed into, and the assistant acts on those numbers:
+
+  [4] link "Pricing" -> /pricing
+  [7] textbox "Search" (search)
+  [9] button "Sign in"
+
+One browser is shared by the terminal, the web app and Telegram: it runs as
+its own Chromium process with its own profile in ~/.agx/browser, so a site you
+sign in to once stays signed in. It is hidden (headless) unless you want to
+watch it work:
+
+  browser.py show | hide        watch it on your screen, or hide it again
+  browser.py open <url>         open a page and print what the assistant sees
+  browser.py shot               save a screenshot of the current tab
+  browser.py status | close
+
+Clicks and typing are asked about once per site (the "a" answer allows that
+site for the chat). It never types passwords - sign in yourself in the shown
+window - and on tests, quizzes and graded forms (Google Forms, Microsoft Forms,
+Moodle and Canvas quizzes, ...) it only reads: clicking and typing there are
+refused. It stays off pages on this machine, your LAN and your tailnet
+(AGX_BROWSER_LOCAL=1 allows them, to test a web app you are building) and
+never opens AGX's own dashboard.
+"""
+import atexit, ipaddress, json, os, queue, re, shutil, signal, socket, subprocess, sys, threading, time
+import urllib.parse, urllib.request
+
+import providers
+
+HOME = os.path.expanduser(os.environ.get("AGX_BROWSER_HOME", "~/.agx/browser"))
+PROFILE = os.path.join(HOME, "profile")
+RUN = os.path.join(HOME, "run.json")              # the shared Chromium: pid, port, shown or not
+SHOTS = os.path.join(providers.STATE, "images")   # screenshots are served like pictures (/media/<name>)
+IDLE = int(os.environ.get("AGX_BROWSER_IDLE", "900"))   # a hidden browser nobody used for 15 min closes
+TIMEOUT = 25_000                                  # ms for a page load or an action
+TEXT_CHARS = 3500                                 # page text sent back after an action
+READ_CHARS = 12000                                # ... and by "read"
+MAX_ELEMENTS = 150
+VIEWPORT = {"width": 1280, "height": 860}
+
+READ_ACTIONS = ("open", "read", "scroll", "back", "forward", "reload", "tabs", "tab", "close_tab", "screenshot",
+                "wait", "find")
+ACT_ACTIONS = ("click", "type", "select", "press", "hover", "check")
+ACTIONS = READ_ACTIONS + ACT_ACTIONS
+
+# Tests, quizzes and graded forms: reading them is fine (to study), filling
+# them in is not something AGX does.
+GRADED = [
+    (r"(^|\.)docs\.google\.com$", r"^/forms/"), (r"^forms\.gle$", ""), (r"(^|\.)forms\.app\.goo\.gl$", ""),
+    (r"^forms\.office\.com$", ""), (r"^forms\.microsoft\.com$", ""), (r"(^|\.)forms\.cloud\.microsoft$", ""),
+    (r"", r"/mod/quiz/"),                                        # Moodle
+    (r"(^|\.)instructure\.com$", r"/quizzes"),                   # Canvas
+    (r"", r"/webapps/assessment/"),                              # Blackboard
+    (r"(^|\.)quizizz\.com$", ""), (r"(^|\.)wayground\.com$", ""), (r"(^|\.)kahoot\.it$", ""),
+    (r"(^|\.)testbook\.com$", ""), (r"(^|\.)mettl\.com$", ""), (r"(^|\.)hackerrank\.com$", r"^/test"),
+    (r"(^|\.)codility\.com$", ""), (r"(^|\.)testmoz\.com$", ""), (r"(^|\.)classmarker\.com$", ""),
+    (r"(^|\.)edpuzzle\.com$", ""), (r"(^|\.)examsoft\.com$", ""), (r"(^|\.)proprofs\.com$", r"quiz"),
+]
+
+
+class BrowserError(Exception):
+    pass
+
+
+_PROCS = []
+
+
+def graded(url):
+    """True for a test, quiz or graded form, where AGX reads but does not act."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return False
+    host, path = (u.hostname or "").lower(), u.path or "/"
+    return any((not h or re.search(h, host)) and (not p or re.search(p, path)) for h, p in GRADED)
+
+
+CGNAT = ipaddress.ip_network("100.64.0.0/10")        # Tailscale addresses
+
+
+def _public(host):
+    """Every address the name resolves to is on the public internet."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (OSError, UnicodeError):
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+                or ip.is_unspecified or (ip.version == 4 and ip in CGNAT)):
+            return False
+    return bool(infos)
+
+
+def off_limits(url):
+    """Why AGX's browser stays away from url ('' when it may go there).
+
+    Pages on this machine, your LAN or your tailnet are off limits unless
+    AGX_BROWSER_LOCAL=1 (to test a web app you are building): a page the
+    assistant reads could otherwise steer it to your router, your local
+    services or AGX's own dashboard and carry what it saw back out in a link.
+    AGX's own dashboard is never opened."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return "an address AGX cannot read"
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return ""
+    if _public(u.hostname):
+        return ""
+    try:
+        port = u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        port = 0
+    if port == int(os.environ.get("AGX_PORT", "8765")):
+        return "AGX's own dashboard"
+    if os.environ.get("AGX_BROWSER_LOCAL") == "1":
+        return ""
+    return "an address on this machine or your network (AGX_BROWSER_LOCAL=1 allows them, e.g. to test your own web app)"
+
+
+def site(url):
+    host = (urllib.parse.urlsplit(url or "").hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def binary():
+    for name in (os.environ.get("AGX_CHROMIUM", ""), "chromium", "google-chrome-stable", "google-chrome",
+                 "chromium-browser", "brave", "microsoft-edge-stable"):
+        if name and shutil.which(name):
+            return shutil.which(name)
+    return None
+
+
+def available():
+    """'' when the browser can run here, else why not."""
+    try:
+        import playwright.sync_api  # noqa: F401
+    except ImportError:
+        return "Playwright is not installed (pip install playwright)"
+    if not binary():
+        return "no Chromium or Chrome found (install chromium, or set AGX_CHROMIUM)"
+    return ""
+
+
+# ------------------------------------------------------------------ the shared Chromium process
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except (OSError, TypeError):
+        return False
+    for p in _PROCS:                              # our own child that ended is a zombie until reaped
+        if p.pid == pid and p.poll() is not None:
+            return False
+    return True
+
+
+def _run():
+    try:
+        with open(RUN) as f:
+            r = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not _alive(r.get("pid")):
+        return None
+    try:
+        urllib.request.urlopen(f"http://127.0.0.1:{r['port']}/json/version", timeout=3).read()
+    except Exception:
+        return None
+    return r
+
+
+def _display_env():
+    """A shown window needs the desktop session; the dashboard service may not
+    have it in its environment, so borrow it from systemd's user manager."""
+    env = dict(os.environ)
+    if env.get("WAYLAND_DISPLAY") or env.get("DISPLAY"):
+        return env
+    try:
+        out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True,
+                             timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    for line in out.splitlines():
+        k, _, v = line.partition("=")
+        if k in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "XDG_SESSION_TYPE"):
+            env[k] = v
+    return env
+
+
+def _die_with_parent():
+    """In the child, before Chromium starts: a hidden browser ends when the
+    process that started it ends, however it ends (a closed terminal, a kill),
+    so none is left running out of sight. A shown one stays until you close it."""
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)    # PR_SET_PDEATHSIG
+    except Exception:
+        pass
+
+
+def launch(show=False):
+    """Start the shared Chromium (shown or hidden) unless it already runs;
+    returns its record."""
+    r = _run()
+    if r and bool(r.get("show")) == bool(show):
+        return r
+    if r:
+        stop()
+    why = available()
+    if why:
+        raise BrowserError(why)
+    os.makedirs(PROFILE, exist_ok=True)
+    port_file = os.path.join(PROFILE, "DevToolsActivePort")
+    try:
+        os.remove(port_file)
+    except OSError:
+        pass
+    env = _display_env() if show else dict(os.environ)
+    if show and not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
+        raise BrowserError("no desktop to show the browser on (no WAYLAND_DISPLAY or DISPLAY)")
+    args = [binary(), f"--user-data-dir={PROFILE}", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
+            "--no-first-run", "--no-default-browser-check", "--disable-features=Translate",
+            "--disable-session-crashed-bubble", "--password-store=basic", f"--window-size={VIEWPORT['width']},{VIEWPORT['height'] + 120}"]
+    if show:
+        if env.get("WAYLAND_DISPLAY"):
+            args.append("--ozone-platform-hint=auto")
+    else:
+        args.append("--headless=new")
+    args.append("about:blank")
+    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True, env=env, preexec_fn=None if show else _die_with_parent)
+    _PROCS.append(proc)                           # it outlives this call (and maybe this process)
+    port = None
+    for _ in range(150):
+        try:
+            with open(port_file) as f:
+                first = f.readline().strip()
+            if first:
+                port = int(first)
+                break
+        except (OSError, ValueError):
+            pass
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    if not port:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        raise BrowserError("Chromium did not start (is another Chromium using ~/.agx/browser?)")
+    rec = {"pid": proc.pid, "port": port, "show": bool(show), "started": time.time(), "by": os.getpid()}
+    with open(RUN, "w") as f:
+        json.dump(rec, f)
+    return rec
+
+
+def stop():
+    """Close the shared Chromium."""
+    r = None
+    try:
+        with open(RUN) as f:
+            r = json.load(f)
+    except (OSError, ValueError):
+        pass
+    if r and _alive(r.get("pid")):
+        try:
+            os.killpg(r["pid"], signal.SIGTERM)
+        except OSError:
+            try:
+                os.kill(r["pid"], signal.SIGTERM)
+            except OSError:
+                pass
+        for i in range(40):
+            if not _alive(r["pid"]):
+                break
+            if i == 20:                           # still there after 2 s
+                try:
+                    os.killpg(r["pid"], signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.1)
+        for p in _PROCS:                          # reap our own child
+            if p.pid == r["pid"]:
+                try:
+                    p.wait(1)
+                except Exception:
+                    pass
+    try:
+        os.remove(RUN)
+    except OSError:
+        pass
+    return bool(r)
+
+
+# ------------------------------------------------------------------ what the assistant sees
+SNAPSHOT_JS = r"""
+([maxN]) => {
+  const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],' +
+    '[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=switch],[role=combobox],' +
+    '[role=textbox],[role=searchbox],[role=treeitem],' +
+    '[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  document.querySelectorAll('[data-agx]').forEach(e => e.removeAttribute('data-agx'));
+  const vh = innerHeight, out = [], seen = new Set();
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const label = el => {
+    const by = el.getAttribute('aria-labelledby');
+    if (by) { const t = by.split(' ').map(i => document.getElementById(i)).filter(Boolean).map(e => e.innerText).join(' '); if (clean(t)) return t; }
+    if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+    if (el.id) { const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l && clean(l.innerText)) return l.innerText; }
+    const wrap = el.closest('label'); if (wrap && clean(wrap.innerText) && el.tagName !== 'BUTTON') return wrap.innerText;
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return el.placeholder || el.title || el.name || '';
+    if (tag === 'SELECT') return el.title || el.name || '';
+    if (tag === 'IMG') return el.alt;
+    const t = el.innerText || el.value || el.title || '';
+    if (clean(t)) return t;
+    const img = el.querySelector('img[alt]'); return img ? img.alt : (el.title || '');
+  };
+  const kind = el => {
+    const r = el.getAttribute('role'); if (r) return r;
+    const t = el.tagName.toLowerCase();
+    if (t === 'a') return 'link';
+    if (t === 'input') {
+      const ty = (el.type || 'text').toLowerCase();
+      if (['checkbox', 'radio'].includes(ty)) return ty;
+      if (['submit', 'button', 'reset', 'image'].includes(ty)) return 'button';
+      return ty === 'text' ? 'textbox' : ty;
+    }
+    if (t === 'textarea' || el.isContentEditable) return 'textbox';
+    if (t === 'summary') return 'button';
+    return t === 'select' ? 'select' : (t === 'button' ? 'button' : 'clickable');
+  };
+  const els = [...document.querySelectorAll(sel)];
+  for (const el of els) {
+    if (out.length >= maxN * 3) break;
+    if (seen.has(el) || el.closest('[aria-hidden=true]') || el.disabled && el.tagName !== 'A') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || +st.opacity === 0) continue;
+    let parent = el.parentElement, nested = false;
+    while (parent) { if (seen.has(parent) && parent.tagName !== 'LABEL' && parent.tagName !== 'FORM') { nested = kind(el) === 'clickable'; break; } parent = parent.parentElement; }
+    if (nested) continue;
+    seen.add(el);
+    const k = kind(el);
+    let name = clean(label(el)).slice(0, 90);
+    if (!name && k === 'clickable') continue;
+    // On screen and not covered or scrolled out of its box: what a person sees now comes first.
+    const cx = r.left + Math.min(r.width / 2, 20), cy = r.top + r.height / 2;
+    let seenNow = false;
+    if (cy >= 0 && cy < vh && cx >= 0 && cx < innerWidth) {
+      const hit = document.elementFromPoint(cx, cy);
+      seenNow = !!hit && (hit === el || el.contains(hit) || hit.contains(el));
+    }
+    const item = {k, name, el, n: out.length,
+                  dist: seenNow ? 0 : r.bottom < 0 ? -r.bottom + 1 : r.top > vh ? r.top - vh + 1 : vh * 0.5};
+    if (k === 'link') { const h = el.getAttribute('href') || ''; item.href = h.startsWith('javascript') ? '' : h.slice(0, 80); }
+    if (['checkbox', 'radio', 'switch'].includes(k)) item.on = el.checked ?? el.getAttribute('aria-checked') === 'true';
+    if (k === 'select') item.value = clean(el.options[el.selectedIndex]?.text || '').slice(0, 40), item.options = [...el.options].slice(0, 12).map(o => clean(o.text).slice(0, 30));
+    if (['textbox', 'search', 'email', 'url', 'tel', 'number', 'password', 'date', 'combobox', 'searchbox'].includes(k)) {
+      const v = el.isContentEditable ? el.innerText : el.value; item.value = clean(v).slice(0, 40); item.input = true;
+      if (el.type === 'password') item.password = true;
+    }
+    out.push(item);
+  }
+  const keep = new Set([...out].sort((a, b) => a.dist - b.dist || a.n - b.n).slice(0, maxN));
+  const list = out.filter(i => keep.has(i));
+  list.forEach((i, n) => i.el.setAttribute('data-agx', String(n + 1)));
+  const tidy = t => (t || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  const main = document.querySelector('main, [role=main], article');
+  const mainText = main ? tidy(main.innerText) : '';
+  const text = mainText.length > 400 ? mainText : tidy(document.body ? document.body.innerText : '');
+  return {
+    elements: list.map((i, n) => ({ref: n + 1, k: i.k, name: i.name, href: i.href, on: i.on, value: i.value,
+                                   options: i.options, input: i.input, password: i.password, off: i.dist > 0})),
+    more: out.length - list.length, text, scrollY: Math.round(scrollY),
+    height: Math.round(document.documentElement.scrollHeight), vh,
+  };
+}
+"""
+
+TEXT_JS = r"""() => {
+  const b = document.body; if (!b) return '';
+  return b.innerText.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+}"""
+
+
+def _line(e):
+    s = f"[{e['ref']}] {e['k']}"
+    if e.get("name"):
+        s += f' "{e["name"]}"'
+    if e.get("href") and e["k"] == "link":
+        s += f" -> {e['href']}"
+    if e.get("on") is not None:
+        s += " (on)" if e["on"] else " (off)"
+    if e.get("k") == "select":
+        s += f" = {e.get('value') or '-'}"
+        if e.get("options"):
+            s += " [" + " | ".join(e["options"]) + "]"
+    elif e.get("input"):
+        s += f" = \"{e['value']}\"" if e.get("value") else " (empty)"
+        if e.get("password"):
+            s += " (password)"
+    if e.get("off"):
+        s += " ·"
+    return s
+
+
+# ------------------------------------------------------------------ the worker
+class _Worker:
+    """Playwright's sync API must stay on the thread that started it, and the
+    terminal, web chats and Telegram all call from their own threads - so one
+    thread here owns the connection and runs every command in turn."""
+
+    def __init__(self):
+        self.q = queue.Queue()
+        self.pw = self.cdp = self.page = None
+        self.port = None
+        self.last = time.time()
+        self.refs = {}
+        threading.Thread(target=self._loop, daemon=True, name="agx-browser").start()
+
+    def call(self, fn, *a, timeout=120):
+        box = queue.Queue()
+        self.q.put((fn, a, box))
+        try:
+            ok, val = box.get(timeout=timeout)
+        except queue.Empty:
+            raise BrowserError("the browser did not answer in time") from None
+        if not ok:
+            raise val
+        return val
+
+    def _loop(self):
+        while True:
+            try:
+                item = self.q.get(timeout=30)
+            except queue.Empty:
+                self._idle()
+                continue
+            fn, a, box = item
+            self.last = time.time()
+            try:
+                box.put((True, fn(self, *a)))
+            except BrowserError as e:
+                box.put((False, e))
+            except Exception as e:                     # Playwright's errors are long: keep the first line
+                msg = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
+                box.put((False, BrowserError(msg[:300])))
+                if "closed" in msg.lower() or "disconnected" in msg.lower():
+                    self._drop()
+
+    def _idle(self):
+        r = _run()
+        if (self.cdp and r and not r.get("show") and r.get("by") == os.getpid()
+                and time.time() - self.last > IDLE):
+            self._drop()
+            stop()
+
+    def _drop(self):
+        try:
+            if self.cdp:
+                self.cdp.close()
+        except Exception:
+            pass
+        self.cdp = self.page = None
+        self.port = None
+
+    def connect(self, show=None):
+        r = _run()
+        if show is not None and (not r or bool(r.get("show")) != bool(show)):
+            urls = self._urls() if self.cdp else []
+            self._drop()
+            r = launch(show)
+            self._connect(r)
+            for i, u in enumerate(urls):
+                if u and not u.startswith("about:"):
+                    p = self.cdp.contexts[0].pages[0] if i == 0 and self.cdp.contexts[0].pages else self.cdp.contexts[0].new_page()
+                    try:
+                        p.goto(u, timeout=TIMEOUT, wait_until="domcontentloaded")
+                    except Exception:
+                        pass
+                    self.page = p
+            return
+        if not r:
+            self._drop()
+            r = launch(False)
+        if not self.cdp or self.port != r["port"] or not self.cdp.is_connected():
+            self._connect(r)
+
+    def _connect(self, r):
+        if not self.pw:
+            from playwright.sync_api import sync_playwright
+            self.pw = sync_playwright().start()
+        self.cdp = self.pw.chromium.connect_over_cdp(f"http://127.0.0.1:{r['port']}", timeout=TIMEOUT)
+        self.port = r["port"]
+        ctx = self.cdp.contexts[0] if self.cdp.contexts else self.cdp.new_context()
+        pages = [p for p in ctx.pages if not p.is_closed()]
+        self.page = pages[-1] if pages else ctx.new_page()
+
+    def _urls(self):
+        try:
+            return [p.url for p in self.cdp.contexts[0].pages]
+        except Exception:
+            return []
+
+    def ctx(self):
+        self.connect()
+        return self.cdp.contexts[0]
+
+    def cur(self):
+        ctx = self.ctx()
+        if self.page is None or self.page.is_closed():
+            pages = [p for p in ctx.pages if not p.is_closed()]
+            self.page = pages[-1] if pages else ctx.new_page()
+        return self.page
+
+
+W = None
+_W_LOCK = threading.Lock()
+
+
+def worker():
+    global W
+    with _W_LOCK:
+        if W is None:
+            W = _Worker()
+        return W
+
+
+def _close_mine():
+    """When the process that started a hidden browser ends, the browser goes too."""
+    r = _run()
+    if r and r.get("by") == os.getpid() and not r.get("show"):
+        stop()
+
+
+atexit.register(_close_mine)
+
+
+# ------------------------------------------------------------------ actions (run on the worker thread)
+def _settle(page, ms=1500):
+    """Wait until the page has its content (at most 4 x ms), then for the
+    network to go quiet (at most ms). A page from the back/forward cache is
+    ready at once and fires no load events, so ask the page itself."""
+    end = time.time() + ms * 4 / 1000
+    while time.time() < end:
+        try:
+            if page.evaluate("document.readyState") != "loading":
+                break
+        except Exception:                        # mid-navigation: the old document is gone
+            pass
+        time.sleep(0.1)
+    try:
+        page.wait_for_load_state("networkidle", timeout=ms)
+    except Exception:
+        pass
+
+
+QUIET_JS = r"""() => new Promise(done => {
+  // resolve once the page has stopped changing for 350 ms (at most 2.5 s): menus that filter as you type,
+  // results that render after a click
+  let t; const end = () => { mo.disconnect(); clearTimeout(t); clearTimeout(cap); done(true); };
+  const mo = new MutationObserver(() => { clearTimeout(t); t = setTimeout(end, 350); });
+  mo.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+  t = setTimeout(end, 350); const cap = setTimeout(end, 2500);
+})"""
+
+
+def _quiet(page):
+    try:
+        page.evaluate(QUIET_JS)
+    except Exception:                            # navigated away meanwhile: the new page settles itself
+        _settle(page, 800)
+
+
+def _allowed(page):
+    why = off_limits(page.url)
+    if why:
+        raise BrowserError(f"this tab is on {why} ({site(page.url) or page.url}); AGX does not read or use pages "
+                           "there. Open a public site instead.")
+
+
+def _view(w, chars=TEXT_CHARS, note=None, offset=0):
+    page = w.cur()
+    if note:                                     # after an action: let the page finish reacting
+        _quiet(page)
+    _allowed(page)
+    try:
+        snap = page.evaluate(SNAPSHOT_JS, [MAX_ELEMENTS])
+    except Exception:
+        _settle(page, 800)
+        snap = page.evaluate(SNAPSHOT_JS, [MAX_ELEMENTS])
+    pages = [p for p in w.ctx().pages if not p.is_closed()]
+    text = snap.get("text") or ""
+    out = {"url": page.url, "title": page.title()[:200], "tab": f"{pages.index(page) + 1 if page in pages else 1}/{len(pages)}",
+           "scroll": f"{snap.get('scrollY', 0)} of {max(snap.get('height', 0) - snap.get('vh', 0), 0)} px",
+           "elements": "\n".join(_line(e) for e in snap.get("elements", [])) or "(nothing to click or type into)",
+           "text": text[offset:offset + chars] + (f" … ({len(text) - offset - chars} more characters: read with offset "
+                                                  f"{offset + chars})" if len(text) > offset + chars else "")}
+    if snap.get("more"):
+        out["elements"] += f"\n(+{snap['more']} more further down: scroll to reach them)"
+    if any(e.get("off") for e in snap.get("elements", [])):
+        out["elements"] += "\n(· = not visible right now: scrolled away, covered, or inside a closed menu)"
+    w.refs = {e["ref"]: e for e in snap.get("elements", [])}
+    if graded(page.url):
+        out["graded"] = ("This is a test, quiz or graded form: AGX reads it but does not fill it in or submit it. "
+                         "Help the user study it instead (explain the questions; do not hand over answers to submit).")
+    if note:
+        out["note"] = note
+    return out
+
+
+def _url(u):
+    u = (u or "").strip()
+    if not u:
+        raise BrowserError("which page? give a url")
+    if re.match(r"^(javascript|data|file|chrome|view-source):", u, re.I):
+        raise BrowserError("only web pages (http/https) can be opened")
+    if not re.match(r"^https?://", u, re.I) and not u.startswith("about:"):
+        u = "https://" + u
+    return u
+
+
+def _open(w, url, new_tab=False):
+    url = _url(url)
+    why = off_limits(url)
+    if why:
+        raise BrowserError(f"AGX's browser does not open {why}")
+    if new_tab:
+        w.page = w.ctx().new_page()
+    page = w.cur()
+    try:
+        page.goto(url, timeout=TIMEOUT, wait_until="domcontentloaded")
+    except Exception as e:
+        if "timeout" not in str(e).lower():
+            raise
+    _settle(page)
+    return _view(w)
+
+
+def _el(w, ref):
+    try:
+        ref = int(str(ref).strip("[] "))
+    except (TypeError, ValueError):
+        raise BrowserError("say which element by its number, e.g. ref 7") from None
+    loc = w.cur().locator(f'[data-agx="{ref}"]')
+    if loc.count() == 0:
+        raise BrowserError(f"there is no element [{ref}] on the page now; look at the page again for fresh numbers")
+    return ref, loc.first
+
+
+def _words(w, ref):
+    e = w.refs.get(ref)
+    if not e:
+        return f"[{ref}]"
+    what = KIND_WORDS.get(e["k"], "the " + e["k"])
+    return f"{what} “{e['name']}”" if e.get("name") else what
+
+
+def _act(fn, ref, *a, **kw):
+    """An element action with a plain error when the element cannot be used."""
+    try:
+        return fn(*a, **kw)
+    except Exception as e:
+        if "timeout" in str(e).lower():
+            raise BrowserError(f"[{ref}] cannot be used right now: it is hidden, covered, disabled or inside a closed "
+                               "menu. Look at the page again (open the menu, scroll, or close what covers it).") from None
+        raise
+
+
+def _guard(w, action):
+    _allowed(w.cur())
+    if graded(w.cur().url):
+        raise BrowserError("this is a test, quiz or graded form: AGX reads it but does not click or type in it")
+
+
+def _click(w, ref):
+    _guard(w, "click")
+    ref, el = _el(w, ref)
+    said = _words(w, ref)
+    page = w.cur()
+    pages_before = len(w.ctx().pages)
+    _act(el.click, ref, timeout=8000)
+    _settle(page)
+    pages = [p for p in w.ctx().pages if not p.is_closed()]
+    if len(pages) > pages_before:                 # it opened a new tab: follow it
+        w.page = pages[-1]
+        _settle(w.page)
+    return _view(w, note=f"clicked {said}")
+
+
+def _type(w, ref, text, submit=False, clear=True):
+    _guard(w, "type")
+    ref, el = _el(w, ref)
+    said = _words(w, ref)
+    info = w.refs.get(ref) or {}
+    if info.get("password") or (el.get_attribute("type") or "").lower() == "password":
+        raise BrowserError("AGX does not type passwords: the user signs in themselves in the shown browser "
+                           "(agx browser show), and the sign-in is kept")
+    if clear:
+        try:
+            el.fill(text, timeout=8000)
+        except Exception:
+            _act(el.click, ref, timeout=5000)
+            w.cur().keyboard.press("Control+A")
+            w.cur().keyboard.type(text, delay=10)
+    else:
+        _act(el.click, ref, timeout=5000)
+        w.cur().keyboard.type(text, delay=10)
+    if submit:
+        el.press("Enter")
+        _settle(w.cur())
+    return _view(w, note=f"typed into {said}" + (" and pressed Enter" if submit else ""))
+
+
+def _select(w, ref, option):
+    _guard(w, "select")
+    ref, el = _el(w, ref)
+    said = _words(w, ref)
+    try:
+        el.select_option(label=option, timeout=5000)
+    except Exception:
+        _act(el.select_option, ref, value=option, timeout=5000)
+    _settle(w.cur(), 800)
+    return _view(w, note=f"chose “{option}” in {said}")
+
+
+def _check(w, ref, on=True):
+    _guard(w, "check")
+    ref, el = _el(w, ref)
+    said = _words(w, ref)
+    _act(el.set_checked, ref, bool(on), timeout=5000)
+    return _view(w, note=f"{'ticked' if on else 'unticked'} {said}")
+
+
+def _hover(w, ref):
+    _guard(w, "hover")
+    ref, el = _el(w, ref)
+    said = _words(w, ref)
+    _act(el.hover, ref, timeout=5000)
+    w.cur().wait_for_timeout(500)
+    return _view(w, note=f"pointed at {said}")
+
+
+KEY_ALIASES = {"ctrl": "Control", "control": "Control", "cmd": "Meta", "esc": "Escape", "escape": "Escape",
+               "return": "Enter", "enter": "Enter", "space": "Space", "del": "Delete", "pgdn": "PageDown",
+               "pgup": "PageUp", "shift": "Shift", "alt": "Alt", "tab": "Tab", "up": "ArrowUp", "down": "ArrowDown",
+               "left": "ArrowLeft", "right": "ArrowRight", "backspace": "Backspace", "pagedown": "PageDown",
+               "pageup": "PageUp", "home": "Home", "end": "End"}
+KEY_RE = re.compile(r"^((Control|Shift|Alt|Meta)\+)*([A-Za-z0-9]|F\d{1,2}|Enter|Escape|Tab|Backspace|Delete|Space|"
+                    r"ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown|Home|End)$")
+
+
+def _press(w, key):
+    _guard(w, "press")
+    key = (key or "").strip()
+    key = "+".join(KEY_ALIASES.get(k.lower(), k) for k in key.split("+")) if key != "+" else key
+    if not KEY_RE.match(key):
+        raise BrowserError("press takes one key like Enter, Escape, Tab, ArrowDown, PageDown or Control+F")
+    w.cur().keyboard.press(key)
+    _settle(w.cur(), 800)
+    return _view(w, note=f"pressed {key}")
+
+
+def _scroll(w, direction="down", amount=1):
+    page = w.cur()
+    amount = max(1, min(int(amount or 1), 10))
+    if direction in ("top", "bottom"):
+        page.evaluate("y => scrollTo(0, y)", 0 if direction == "top" else 10 ** 9)
+    else:
+        page.mouse.wheel(0, (VIEWPORT["height"] - 120) * amount * (-1 if direction == "up" else 1))
+    page.wait_for_timeout(500)
+    return _view(w, note=f"scrolled {direction}")
+
+
+def _nav(w, how):
+    page = w.cur()
+    try:                                          # a page from the back/forward cache never "loads": wait for the commit
+        getattr(page, {"back": "go_back", "forward": "go_forward", "reload": "reload"}[how])(
+            timeout=TIMEOUT, wait_until="commit")
+    except Exception as e:
+        if "timeout" not in str(e).lower():
+            raise
+    _settle(page)
+    return _view(w)
+
+
+def _tabs(w):
+    pages = [p for p in w.ctx().pages if not p.is_closed()]
+    cur = w.cur()
+    return {"tabs": [{"tab": i + 1, "title": p.title()[:80], "url": p.url, "current": p == cur} if not off_limits(p.url)
+                     else {"tab": i + 1, "title": "(a page AGX does not use)", "url": "", "current": p == cur}
+                     for i, p in enumerate(pages)]}
+
+
+def _tab(w, n):
+    pages = [p for p in w.ctx().pages if not p.is_closed()]
+    try:
+        w.page = pages[int(n) - 1]
+    except (ValueError, TypeError, IndexError):
+        raise BrowserError(f"there are {len(pages)} tabs; say which one by number") from None
+    try:
+        w.page.bring_to_front()
+    except Exception:
+        pass
+    return _view(w)
+
+
+def _close_tab(w):
+    pages = [p for p in w.ctx().pages if not p.is_closed()]
+    if len(pages) <= 1:
+        w.cur().goto("about:blank")
+        return {"note": "closed the page (it was the last tab)"}
+    w.cur().close()
+    w.page = None
+    return _view(w, note="closed the tab")
+
+
+def _read(w, offset=0):
+    return _view(w, chars=READ_CHARS, offset=max(int(offset or 0), 0))
+
+
+def _find(w, text):
+    page = w.cur()
+    _allowed(page)
+    body = page.evaluate(TEXT_JS)
+    hits = [m.start() for m in re.finditer(re.escape(text), body, re.I)][:8] if text else []
+    return {"url": page.url, "count": len(hits),
+            "matches": [body[max(i - 160, 0):i + 220].replace("\n", " ") for i in hits]}
+
+
+def _wait(w, seconds=2, text=None):
+    page = w.cur()
+    if text:
+        try:
+            page.get_by_text(text).first.wait_for(timeout=min(float(seconds or 10), 20) * 1000)
+        except Exception:
+            return _view(w, note=f"“{text}” did not appear")
+    else:
+        page.wait_for_timeout(min(float(seconds or 2), 10) * 1000)
+    return _view(w)
+
+
+def _shot(w, full=False):
+    page = w.cur()
+    _allowed(page)
+    os.makedirs(SHOTS, exist_ok=True)
+    name = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex() + ".png"
+    path = os.path.join(SHOTS, name)
+    page.screenshot(path=path, full_page=bool(full), timeout=TIMEOUT)
+    return {"url": page.url, "title": page.title()[:200], "screenshot": path, "media": f"/media/{name}"}
+
+
+# ------------------------------------------------------------------ the tool
+def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=None, option=None, submit=None,
+        new_tab=None, offset=None, tab=None, full=None, seconds=None, on=None):
+    """One browser action; returns what the page looks like afterwards (or an
+    {"error"})."""
+    action = (action or "").strip().lower()
+    if action not in ACTIONS:
+        return {"error": f"unknown browser action '{action}'; use one of: {', '.join(ACTIONS)}"}
+    why = available()
+    if why:
+        return {"error": why}
+    w = worker()
+    table = {
+        "open": lambda: w.call(_open, url or text, bool(new_tab)),
+        "read": lambda: w.call(_read, offset),
+        "find": lambda: w.call(_find, text or ""),
+        "scroll": lambda: w.call(_scroll, (direction or "down").lower(), amount),
+        "back": lambda: w.call(_nav, "back"), "forward": lambda: w.call(_nav, "forward"),
+        "reload": lambda: w.call(_nav, "reload"),
+        "tabs": lambda: w.call(_tabs), "tab": lambda: w.call(_tab, tab or ref),
+        "close_tab": lambda: w.call(_close_tab),
+        "screenshot": lambda: w.call(_shot, bool(full)),
+        "wait": lambda: w.call(_wait, seconds, text),
+        "click": lambda: w.call(_click, ref),
+        "type": lambda: w.call(_type, ref, text or "", bool(submit), True),
+        "select": lambda: w.call(_select, ref, option or text or ""),
+        "check": lambda: w.call(_check, ref, True if on is None else bool(on)),
+        "press": lambda: w.call(_press, key or text or ""),
+        "hover": lambda: w.call(_hover, ref),
+    }
+    try:
+        return table[action]()
+    except BrowserError as e:
+        return {"error": str(e)}
+
+
+KIND_WORDS = {"link": "the link", "button": "the button", "textbox": "the text box", "search": "the search box",
+              "searchbox": "the search box", "email": "the email box", "checkbox": "the checkbox", "radio": "the option",
+              "select": "the list", "combobox": "the box", "tab": "the tab", "menuitem": "the menu item",
+              "switch": "the switch", "option": "the option", "menuitemradio": "the option",
+              "menuitemcheckbox": "the option", "treeitem": "the item", "clickable": "the item"}
+
+
+def element(ref):
+    """Element [ref] from the latest page listing, in words: 'the button
+    “Sign in”' ('' if unknown)."""
+    try:
+        e = W.refs.get(int(str(ref).strip("[] "))) if W else None
+    except (TypeError, ValueError):
+        e = None
+    if not e:
+        return ""
+    what = KIND_WORDS.get(e["k"], "the " + e["k"])
+    return f"{what} “{e['name']}”" if e.get("name") else what
+
+
+def current_url():
+    """The page the browser is on, or '' (cheap: no new browser)."""
+    if not W or not W.page:
+        return ""
+    try:
+        return W.call(lambda w: w.page.url if w.page and not w.page.is_closed() else "", timeout=10)
+    except BrowserError:
+        return ""
+
+
+def show(on=True):
+    """Put the browser on the screen (or hide it again); open tabs come along."""
+    why = available()
+    if why:
+        raise BrowserError(why)
+    w = worker()
+    w.call(lambda w, s: w.connect(show=s), bool(on), timeout=60)
+    return status()
+
+
+def close():
+    if W:
+        try:
+            W.call(lambda w: w._drop(), timeout=15)
+        except BrowserError:
+            pass
+    return stop()
+
+
+def status():
+    r = _run()
+    out = {"running": bool(r), "shown": bool(r and r.get("show")), "profile": PROFILE, "available": available() or "yes"}
+    if r and W and W.cdp:
+        try:
+            out["tabs"] = W.call(_tabs, timeout=15)["tabs"]
+        except BrowserError:
+            pass
+    return out
+
+
+def describe(args, result):
+    """A short line for the user about a browser step."""
+    a = (args.get("action") or "").lower()
+    if result.get("error"):
+        return f"browser {a}: {result['error'][:90]}"
+    where = result.get("title") or site(result.get("url", "")) or ""
+    host = site(result.get("url", "")) or where
+    if a == "open":
+        return f"opened {where}" if where else "opened a page"
+    if a == "screenshot":
+        return f"took a screenshot of {where}"
+    if a == "tabs":
+        return f"listed {len(result.get('tabs') or [])} tabs"
+    if a == "find":
+        n = result.get("count", 0)
+        return f"found “{args.get('text', '')}” " + ({0: "nowhere", 1: "once", 2: "twice"}.get(n) or f"{n} times")
+    if a == "read":
+        return f"read {where}"
+    if a in ("type", "click", "select", "check", "hover", "press"):
+        return f"{result.get('note') or a} on {host}"
+    if a == "scroll":
+        return f"scrolled {args.get('direction') or 'down'} on {host}"
+    return f"{a} · {where}" if where else a
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    cmd = a[0] if a else ""
+    try:
+        if cmd in ("show", "hide"):
+            print(json.dumps(show(cmd == "show"), indent=1))
+            if cmd == "show":
+                print("The browser is on your screen. Sign in to the sites you want AGX to use; it keeps the sign-ins.")
+        elif cmd == "open" and len(a) > 1:
+            r = act("open", url=a[1])
+            print(r.get("error") or f"{r['title']}\n{r['url']}\n\n{r['elements']}\n\n{r['text'][:1500]}")
+        elif cmd == "shot":
+            print(json.dumps(act("screenshot", full="--full" in a), indent=1))
+        elif cmd == "status":
+            print(json.dumps(status(), indent=1))
+        elif cmd == "close":
+            print("closed" if close() else "it was not running")
+        else:
+            sys.exit(__doc__)
+    except BrowserError as e:
+        sys.exit(f"browser: {e}")
