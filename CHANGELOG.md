@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-10-18
+
+### Added
+- A real browser for the assistant (browser.py, docs/BROWSER.md): Chromium driven through Playwright. It opens pages (JavaScript apps too), reads them, clicks, types, picks from lists, ticks boxes, presses keys, scrolls, goes back, uses tabs and takes screenshots. Each step returns the page's text and a numbered list of what can be clicked or typed into, with what is on screen first; after an action it waits until the page stops changing. One shared Chromium with its own profile in `~/.agx/browser` serves the terminal, the web app, Telegram and routines.
+- Browser safety: reading needs no OK, the first click or typing on a site asks (once, always for that site in the chat, or no) in the terminal, the web chat (a Yes / Always / No card) and Telegram (buttons); it never types passwords (sign in yourself with `agx browser show`); it stays off localhost, the LAN, the tailnet and AGX's own dashboard (`AGX_BROWSER_LOCAL=1` allows local pages for testing a web app); the assistant is told to ask before spending money or posting; tests, quizzes and graded forms are read-only.
+- `agx browser [status] | show | hide | open <url> | shot [--full] | close` and `/browser` in agx.
+- Remote control (rc.py, docs/REMOTE.md): `agx rc` or `/rc` hands a running terminal session to your phone. Every step, answer and question goes to Telegram and the web app's new **Remote** page; questions (commands, edits, browser steps) come with Yes / Always / No and the first answer, terminal or phone, wins; what you send from the phone is agx's next message; Stop stops a reply.
+- Telegram: follows sessions on remote control in one live progress message, with question buttons; `/rc`, `/detach`, `/shot`; the phone assistant can use the browser and asks with buttons before acting.
+- Routines ask your phone (Telegram buttons) before clicking or typing in the browser; without Telegram they only read.
+- Your own search engine: `agx search setup` runs SearXNG in Docker on 127.0.0.1:8888 and uses it for web search, so search works with no key (no longer Wikipedia only). `agx search status`, `/search setup`.
+- Release automation: `scripts/release.sh X.Y.Z` (checks the changelog, sets the version, runs the tests, tags), a release workflow that publishes a GitHub release from the changelog when a tag is pushed, Dependabot for GitHub Actions, and a CI check that the changelog covers the current version. CI runs the browser tests on the runner's Chrome.
+- tests/test_browser.py (including a real Chromium run against a local page), tests/test_rc.py, tests/test_tgbot_rc.py, tests/test_release.py.
+
+### Changed
+- The web chat runs the assistant on a thread so a browser step can wait for your answer, and allows 24 tool steps per message (was 8).
+
+### Fixed
+- When a model wrote a tool call as text on its last allowed step, the raw markup was shown as the answer; it now says it stopped at the step limit.
+- Numbered lists with blank lines between the items showed as 1. 1. 1. in the web app.
+
 ## [0.11.0] - 2026-10-17
 
 ### Added
