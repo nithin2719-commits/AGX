@@ -1091,6 +1091,11 @@ if __name__ == "__main__":
         telegram.start_gateway()
     except Exception as e:
         print(f"telegram is off: {e}")
+    try:                                         # and watchers: act when files change
+        import watchers
+        watchers.start_watchers()
+    except Exception as e:
+        print(f"watchers are off: {e}")
     with srv as s:
         print(f"Agent Team dashboard -> http://localhost:{PORT}  (Ctrl+C to stop)")
         try:
