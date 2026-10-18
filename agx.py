@@ -75,7 +75,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.path.join(HOME, "state")
