@@ -37,6 +37,11 @@ from html.parser import HTMLParser
 import providers
 from providers import ProviderError
 
+try:
+    import browser as browser_mod
+except Exception:                                  # the browser is optional
+    browser_mod = None
+
 BASE = providers.BASE
 STATE = providers.STATE
 CHATS = os.path.join(STATE, "chats")
@@ -128,13 +133,29 @@ TOOLS = {
                       "case. Saving under an existing name of your own updates it.",
                       {"name": {"type": "string"}, "description": {"type": "string", "description": "one line"},
                        "instructions": {"type": "string"}}, ["name", "description", "instructions"]),
+    "browser": _fn("browser", "Use a real web browser (Chromium) like a person: for pages that need JavaScript, "
+                   "signing-in the user already did, searching inside sites, clicking through, filling in search "
+                   "boxes and ordinary web forms. Every result shows the page's text and a numbered list of what "
+                   "can be clicked or typed into; act on those numbers (ref). Actions: open (url, new_tab), click "
+                   "(ref), type (ref, text, submit), select (ref, option), check (ref, on), press (key), hover "
+                   "(ref), scroll (direction up/down/top/bottom, amount), read (offset: more of the page text), "
+                   "find (text), back, forward, reload, tabs, tab (tab number), close_tab, screenshot (full), "
+                   "wait (seconds or text). The user approves clicking and typing once per site. Numbers change "
+                   "when the page changes: use the latest list.",
+                   {"action": {"type": "string", "enum": list(browser_mod.ACTIONS) if browser_mod else []},
+                    "url": {"type": "string"}, "ref": {"type": "integer", "description": "element number"},
+                    "text": {"type": "string"}, "submit": {"type": "boolean", "description": "press Enter after typing"},
+                    "option": {"type": "string"}, "key": {"type": "string"}, "on": {"type": "boolean"},
+                    "direction": {"type": "string"}, "amount": {"type": "integer"},
+                    "offset": {"type": "integer"}, "tab": {"type": "integer"}, "new_tab": {"type": "boolean"},
+                    "full": {"type": "boolean"}, "seconds": {"type": "number"}}, ["action"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
                     "functions and methods, one per line. Call it first on a coding task in a folder you have not "
                     "seen; focus (part of a path) narrows it.", {"focus": {"type": "string"}}, []),
 }
 # Plan mode: look, never touch.
-PLAN_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
-              "todo", "use_skill", "search_chats", "delegate")
+PLAN_TOOLS = ("web_search", "read_url", "browser", "list_files", "read_file", "search_files", "find_files",
+              "repo_map", "todo", "use_skill", "search_chats", "delegate")
 # What a helper agent from delegate may use: read-only, and no helpers of its own.
 HELPER_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
                 "search_chats", "use_skill")
@@ -1086,6 +1107,14 @@ def system_prompt(cwd=None, tools=()):
     if "web_search" in tools:
         lines.append(f"- web_search ({search_backend()}) and read_url for anything current or factual you are "
                      "unsure of; cite the pages you used as Markdown links.")
+    if "browser" in tools:
+        lines.append("- browser for what needs a real browser: JavaScript apps, sites the user is signed in to, "
+                     "searching inside a site, clicking through pages and filling in ordinary forms. For a plain "
+                     "article read_url is faster. Look at the numbered elements and act on them; check the page "
+                     "after each step. Never type passwords or card details: when a site needs a sign-in, ask the "
+                     "user to sign in themselves in the shown browser (/browser show). Do not fill in or submit "
+                     "tests, quizzes or graded forms; help the user study them instead. Before anything that "
+                     "spends money, sends a message or posts in the user's name, stop and ask the user.")
     if "read_file" in tools:
         lines.append(f"- list_files and read_file for the user's working folder: {cwd or os.getcwd()}")
     if "repo_map" in tools:
@@ -1333,7 +1362,32 @@ def make_skill(name, description, instructions):
             "use": f"/{slug} in agx, or use_skill"}
 
 
+BROWSE_ARGS = ("action", "ref", "url", "text", "key", "direction", "amount", "option", "submit", "new_tab", "offset",
+               "tab", "full", "seconds", "on")
+
+
+def browse(args, approve=None):
+    """The browser tool: reading needs no OK; clicking and typing need the
+    user's yes for the site (the approve callback remembers "always")."""
+    if not browser_mod or browser_mod.available():
+        return {"error": (browser_mod.available() if browser_mod else "") or "the browser is not available here"}
+    action = str(args.get("action") or "").strip().lower()
+    if action in browser_mod.ACT_ACTIONS:
+        url = browser_mod.current_url()
+        if not browser_mod.graded(url):
+            ask = {"action": action, "site": browser_mod.site(url) or "this page", "url": url,
+                   "element": browser_mod.element(args.get("ref")), **{k: args[k] for k in ("text", "key", "option",
+                                                                                         "submit") if args.get(k)}}
+            if not approve or not approve("browser", ask):
+                return {"error": f"the user did not allow AGX to {action} on {ask['site']}"
+                                 + ("" if approve else " (this chat can only read pages; clicking and typing "
+                                                     "need someone to approve them)")}
+    return browser_mod.act(**{k: args.get(k) for k in BROWSE_ARGS})
+
+
 def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
+    if name == "browser":
+        return browse(args, approve)
     if name == "search_chats":
         return search_chats(args.get("query", ""), skip=(ctx or {}).get("chat_id"))
     if name == "delegate":
@@ -1419,6 +1473,8 @@ def summary(name, args, result):
         if result.get("error"):
             return "could not map the code"
         return f"mapped the code · {result.get('files', 0)} files"
+    if name == "browser" and browser_mod:
+        return browser_mod.describe(args, result)
     if name == "web_search":
         n = len(result.get("results", []))
         return f"searched {result.get('engine', 'the web')} for “{args.get('query', '')}” · {n} results"
@@ -1577,6 +1633,8 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         t for t in TOOLS if (t not in NEEDS_APPROVAL or approve) and (t != "project_note" or rec)]
     if not shutil.which("bwrap") and "run_code" in names:
         names.remove("run_code")
+    if "browser" in names and (not browser_mod or browser_mod.available()):
+        names.remove("browser")
     if mode == "plan":
         names = [n for n in names if n in PLAN_TOOLS]
     schemas = [TOOLS[n] for n in names if n in TOOLS]
@@ -1643,6 +1701,9 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
             if written:
                 calls = [{"id": f"text_{step}_{i}", "name": n, "arguments": json.dumps(a)}
                          for i, (n, a) in enumerate(written)]
+            elif last and held and text_tool_calls(rest, set(names)):   # a call written out on the last step
+                yield "delta", rest[:rest.find("<")].rstrip() + ("\n\n" if rest[:rest.find("<")].strip() else "") + \
+                    "(I stopped at the step limit for one message. Say “go on” and I will carry on.)"
             else:
                 yield "delta", rest
         if not calls:
