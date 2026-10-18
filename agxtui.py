@@ -839,7 +839,7 @@ class TUI:
         no_args = {"/help", "/new", "/models", "/status", "/history", "/crew", "/web", "/exit", "/retry",
                    "/copy", "/drop", "/gallery", "/code", "/clear", "/quit", "/artifacts", "/memory", "/skills",
                    "/undo", "/routines", "/projects", "/todo", "/map", "/mode",
-                   "/search", "/tools"}
+                   "/search", "/tools", "/browser", "/rc"}
 
         @kb.add("enter", filter=~asking)
         def _(e):
@@ -1107,6 +1107,8 @@ def run(agx, be, s):
                 ui.note(agx.project_card(rec, s.get("resumed")))
         if s["log"]:
             ui.replay(s["log"])
+        if s.get("start_with"):                   # e.g. `agx rc` starts with /rc
+            threading.Timer(0.8, ui.submit, args=(s.pop("start_with"),)).start()
         ui.run()
     finally:
         agx.TUI = None
