@@ -130,12 +130,20 @@ def site(url):
     return host[4:] if host.startswith("www.") else host
 
 
-def binary():
+def binaries():
+    """Every Chromium-family browser here, the one you chose (AGX_CHROMIUM) first."""
+    out = []
     for name in (os.environ.get("AGX_CHROMIUM", ""), "chromium", "google-chrome-stable", "google-chrome",
                  "chromium-browser", "brave", "microsoft-edge-stable"):
-        if name and shutil.which(name):
-            return shutil.which(name)
-    return None
+        path = shutil.which(name) if name else None
+        if path and os.path.realpath(path) not in [os.path.realpath(p) for p in out]:
+            out.append(path)
+    return out
+
+
+def binary():
+    found = binaries()
+    return found[0] if found else None
 
 
 def available():
@@ -225,41 +233,56 @@ def launch(show=False):
     env = _display_env() if show else dict(os.environ)
     if show and not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
         raise BrowserError("no desktop to show the browser on (no WAYLAND_DISPLAY or DISPLAY)")
-    args = [binary(), f"--user-data-dir={PROFILE}", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
+    tried = []
+    for exe in binaries():                        # one that will not start (a snap stub, a broken install): the next
+        proc, port = _start(exe, env, show, port_file)
+        if port:
+            break
+        tried.append(os.path.basename(exe))
+    else:
+        raise BrowserError(f"no browser would start ({', '.join(tried) or 'none found'}); is another Chromium "
+                           "using ~/.agx/browser?")
+    rec = {"pid": proc.pid, "port": port, "show": bool(show), "started": time.time(), "by": os.getpid()}
+    with open(RUN, "w") as f:
+        json.dump(rec, f)
+    return rec
+
+
+def _start(exe, env, show, port_file):
+    """Start one browser; (process, DevTools port) or (None, None)."""
+    args = [exe, f"--user-data-dir={PROFILE}", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
             "--no-first-run", "--no-default-browser-check", "--disable-features=Translate",
-            "--disable-session-crashed-bubble", "--password-store=basic", f"--window-size={VIEWPORT['width']},{VIEWPORT['height'] + 120}"]
+            "--disable-session-crashed-bubble", "--password-store=basic",
+            f"--window-size={VIEWPORT['width']},{VIEWPORT['height'] + 120}"]
     if show:
         if env.get("WAYLAND_DISPLAY"):
             args.append("--ozone-platform-hint=auto")
     else:
         args.append("--headless=new")
     args.append("about:blank")
-    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True, env=env, preexec_fn=None if show else _die_with_parent)
+    try:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, env=env, preexec_fn=None if show else _die_with_parent)
+    except OSError:
+        return None, None
     _PROCS.append(proc)                           # it outlives this call (and maybe this process)
-    port = None
     for _ in range(150):
         try:
             with open(port_file) as f:
                 first = f.readline().strip()
             if first:
-                port = int(first)
-                break
+                return proc, int(first)
         except (OSError, ValueError):
             pass
         if proc.poll() is not None:
             break
         time.sleep(0.1)
-    if not port:
-        try:
-            proc.kill()
-        except OSError:
-            pass
-        raise BrowserError("Chromium did not start (is another Chromium using ~/.agx/browser?)")
-    rec = {"pid": proc.pid, "port": port, "show": bool(show), "started": time.time(), "by": os.getpid()}
-    with open(RUN, "w") as f:
-        json.dump(rec, f)
-    return rec
+    try:
+        proc.kill()
+        proc.wait(2)
+    except Exception:
+        pass
+    return None, None
 
 
 def stop():
