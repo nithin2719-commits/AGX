@@ -55,11 +55,14 @@ HELP = ("I'm your AGX on WhatsApp. Ask me anything: I search the web, read pages
         "/new starts a fresh chat · /stop")
 
 COMMANDS_NOTE = ("You are answering on the user's phone, over WhatsApp. run_command runs on their own computer "
-                 "(Linux), in their home folder, and the user replies yes to each command before it runs. Use it when "
-                 "they ask for something done on the computer (its status, apps, files, settings, sleep with "
-                 "systemctl suspend, shut down with shutdown, ...). Run exactly what the task needs, one step at a "
-                 "time, never anything destructive they did not ask for, and nothing interactive: commands get no "
-                 "keyboard (sudo cannot ask for a password). Then say briefly what happened, with the relevant output.")
+                 "(Linux, Arch + Hyprland), in their home folder, and the user replies yes to each command before it "
+                 "runs. Use it when they ask for something done on the computer (its status, apps, files, settings). "
+                 "Power actions use systemd and need no password: shut down with `systemctl poweroff`, restart with "
+                 "`systemctl reboot`, sleep with `systemctl suspend`, lock with `hyprlock` or `loginctl lock-session`. "
+                 "`sudo` does NOT work here (it cannot prompt for a password), so never use sudo or plain `shutdown`; "
+                 "prefer a command that needs no root. Run exactly what the task needs, one step at a time, never "
+                 "anything destructive they did not ask for, and nothing interactive (commands get no keyboard). Then "
+                 "say briefly what happened, with the relevant output.")
 
 
 def commands_on():
@@ -552,29 +555,50 @@ def routines_text():
     return "\n".join(lines) + "\n\n/run <name> runs one now."
 
 
+def _display_env():
+    """An environment a screenshot tool can use even when the background service
+    did not inherit the graphical session: point it at the user's Wayland (and
+    X11) display by finding the socket under the runtime dir."""
+    env = dict(os.environ)
+    xdg = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    env["XDG_RUNTIME_DIR"] = xdg
+    if not env.get("WAYLAND_DISPLAY"):
+        try:
+            socks = sorted(n for n in os.listdir(xdg) if n.startswith("wayland-") and not n.endswith(".lock"))
+            if socks:
+                env["WAYLAND_DISPLAY"] = socks[0]
+        except OSError:
+            pass
+    env.setdefault("DISPLAY", ":0")
+    return env
+
+
 def desktop_screenshot():
     """A picture of the whole desktop. Returns (path, None) or (None, reason).
     Uses whatever is installed; grim for Wayland/Hyprland, then X11 fallbacks."""
     out = os.path.join(tempfile.gettempdir(), f"agx-shot-{int(time.time())}.png")
+    env = _display_env()
     candidates = [["grim", out], ["grimshot", "--notify", "save", "screen", out],
                   ["maim", out], ["scrot", "-o", out], ["spectacle", "-b", "-n", "-o", out],
                   ["gnome-screenshot", "-f", out]]
-    tried = []
+    tried, last = [], ""
     for cmd in candidates:
         if not shutil.which(cmd[0]):
             continue
         tried.append(cmd[0])
         try:
-            subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=25)
-        except Exception:
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                               timeout=25, env=env)
+            last = (r.stderr or b"").decode("utf-8", "replace").strip()[:200]
+        except Exception as e:
+            last = str(e)[:200]
             continue
         if os.path.exists(out) and os.path.getsize(out) > 0:
             return out, None
     if not tried:
-        return None, "no screenshot tool found (install grim, maim, scrot, or spectacle)"
-    return None, (f"{', '.join(tried)} ran but produced nothing - the service may not see your display "
-                  "(WAYLAND_DISPLAY). Try it from `agx whatsapp run` in your session.")
+        return None, "no screenshot tool found (install grim for Hyprland, or maim/scrot/spectacle)"
+    return None, (f"{', '.join(tried)} could not grab the screen "
+                  f"(WAYLAND_DISPLAY={env.get('WAYLAND_DISPLAY') or 'unset'}). {last}").strip()
 
 
 # ------------------------------------------------------------------ dispatch
