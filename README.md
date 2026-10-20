@@ -85,7 +85,8 @@ cd ~/agx && bash install.sh
 
 `install.sh` puts `agx` on your `PATH`, runs the dashboard as a user service and
 tells you what is missing (`AGX_HOME` picks the folder, `AGX_NO_SERVICE=1`
-skips the service). Then:
+skips the service). Update any time with `agx upgrade` (`agx upgrade --check`
+just looks). Then:
 
 ```bash
 agx                                  # chat in the terminal

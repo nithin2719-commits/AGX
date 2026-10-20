@@ -24,6 +24,7 @@
   agx code [dir]               the opencode coding agent, on AGX's config
   agx api [--show-token]       the API address, token and examples
   agx web | up | down          open the dashboard, start it, stop it
+  agx upgrade [--check]        update AGX to the latest and restart (--check only looks)
 
 The assistant has tools: it searches the web, searches and reads your files,
 writes and edits them and runs your tests and git (you approve each change),
@@ -2602,6 +2603,81 @@ def cmd_whatsapp(words):
         die("agx whatsapp setup | pair | code | status | commands on|off | autorun on|off | unpair [jid] | logout | run")
 
 
+def _git(args):
+    return subprocess.run(["git", "-C", HOME] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def _file_version():
+    """VERSION as it stands in agx.py on disk (after a pull, the running process
+    still holds the old constant)."""
+    try:
+        with open(os.path.join(HOME, "agx.py"), encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r'VERSION\s*=\s*["\']([^"\']+)', line)
+                if m:
+                    return m.group(1)
+    except OSError:
+        pass
+    return "?"
+
+
+def cmd_upgrade(words):
+    """agx upgrade [--check]: fetch the latest AGX, show what's new, fast-forward
+    to it and restart the service. --check only reports whether one is waiting."""
+    check_only = any(w in ("--check", "-n", "--dry-run") for w in words)
+    if not shutil.which("git"):
+        die("git is needed to upgrade.")
+    if not os.path.isdir(os.path.join(HOME, ".git")):
+        die("This AGX is not a git checkout, so it can't self-update. Re-run the installer:\n"
+            "  curl -fsSL https://raw.githubusercontent.com/nithin2719-commits/AGX/main/install.sh | bash")
+    con.print("[mute]checking for updates…[/mute]")
+    f = _git(["fetch", "--quiet", "--tags", "origin"])
+    if f.returncode != 0:
+        die(f"could not reach origin: {f.stderr.strip()[:300]}")
+    branch = _git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() or "main"
+    up = _git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).stdout.strip()
+    if not up:
+        up = f"origin/{branch}" if _git(["rev-parse", "--verify", f"origin/{branch}"]).returncode == 0 else "origin/main"
+    local = _git(["rev-parse", "HEAD"]).stdout.strip()
+    remote = _git(["rev-parse", up]).stdout.strip()
+    if not remote:
+        die(f"no upstream branch {up} to compare against.")
+    ahead = int(_git(["rev-list", "--count", f"{remote}..{local}"]).stdout.strip() or 0)
+    behind = int(_git(["rev-list", "--count", f"{local}..{remote}"]).stdout.strip() or 0)
+    if behind == 0:
+        con.print(f"[ok]✓[/ok] AGX is up to date [dim](v{VERSION})[/dim]"
+                  + (f"  ·  you have [acc]{ahead}[/acc] unpushed commit(s)" if ahead else ""))
+        return
+    con.print(f"[acc]{behind}[/acc] new commit(s) on [acc]{up}[/acc]:")
+    for line in _git(["log", "--oneline", "--no-decorate", f"{local}..{remote}"]).stdout.splitlines()[:15]:
+        con.print(f"  [dim]•[/dim] {line}")
+    changed = _git(["diff", "--name-only", f"{local}..{remote}"]).stdout
+    if ahead > 0:
+        con.print(f"[warn]you also have {ahead} local commit(s) not on origin, so a clean fast-forward isn't "
+                  "possible. Push or rebase them first, then upgrade.[/warn]")
+        return
+    if check_only:
+        con.print("[mute]run `agx upgrade` to apply.[/mute]")
+        return
+    if _git(["status", "--porcelain"]).stdout.strip():
+        con.print("[warn]you have uncommitted changes; commit or stash them first, then `agx upgrade`.[/warn]")
+        return
+    p = _git(["merge", "--ff-only", remote])
+    if p.returncode != 0:
+        die(f"could not fast-forward: {p.stderr.strip()[:300]}")
+    newver = _file_version()
+    if "wa/package.json" in changed:
+        con.print("[warn]the WhatsApp helper changed — run `agx whatsapp setup` to update its packages.[/warn]")
+    if "install.sh" in changed:
+        con.print("[dim]install.sh changed; re-run it if a new system dependency is needed.[/dim]")
+    if dashboard_up():
+        r = subprocess.run(["systemctl", "--user", "restart", "agent-dashboard"])
+        con.print("[mute]dashboard restarted on the new code[/mute]" if r.returncode == 0
+                  else "[warn]restart it yourself: agx down && agx up[/warn]")
+    tag = "" if newver == VERSION else f" [dim]v{VERSION} → v{newver}[/dim]"
+    con.print(f"[ok]✓ upgraded[/ok]{tag}  ·  what changed is in CHANGELOG.md")
+
+
 def cmd_exec(be, model, words):
     """agx exec "task": one task with no questions asked, for scripts and CI.
     On its own it reads, searches and answers but changes nothing; --auto
@@ -2702,6 +2778,9 @@ def main(argv):
         r = subprocess.run(["systemctl", "--user", "start" if cmd == "up" else "stop", "agent-dashboard"])
         con.print(f"[mute]dashboard {'started' if cmd == 'up' else 'stopped'}[/mute]" if r.returncode == 0
                   else "[bad]systemctl failed[/bad]")
+        return
+    if cmd in ("upgrade", "update", "self-update"):
+        cmd_upgrade(sub)
         return
     if cmd == "web":
         subprocess.Popen(["xdg-open", DASH], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

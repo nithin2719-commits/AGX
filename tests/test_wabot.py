@@ -32,6 +32,9 @@ class Base(unittest.TestCase):
         mock.patch.object(W, "send_text", lambda jid, md: self.texts.append((jid, md))).start()
         mock.patch.object(W, "send_image", lambda *a, **k: self.images.append(a)).start()
         mock.patch.object(W, "presence", lambda *a, **k: None).start()
+        # isolate from the live config.env: default auto-run off (tests that want
+        # it on patch it inside their own `with`).
+        mock.patch.object(W, "autorun_on", lambda: False).start()
         # one owner: the "message yourself" chat
         self._state = {"allowed": {}, "chats": {}, "me": "15550001111@s.whatsapp.net"}
         mock.patch.object(W, "load", lambda: self._state).start()
