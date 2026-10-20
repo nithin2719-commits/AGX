@@ -51,8 +51,8 @@ SHELL_JOIN = tgbot.SHELL_JOIN
 
 HELP = ("I'm your AGX on WhatsApp. Ask me anything: I search the web, read pages, use the browser on your computer "
         "(I ask before I click or type), remember what you tell me and use your skills.\n\n"
-        "/shot a picture of your desktop · /img <prompt> draws a picture · /routines · /run <routine> · "
-        "/new starts a fresh chat · /stop")
+        "📷 send a photo to ask about it · /shot a picture of your desktop · /img <prompt> draws a picture · "
+        "/get <path> sends you a file from the computer · /routines · /run <routine> · /new starts a fresh chat · /stop")
 
 COMMANDS_NOTE = ("You are answering on the user's phone, over WhatsApp. run_command runs on their own computer "
                  "(Linux, Arch + Hyprland), in their home folder, and the user replies yes to each command before it "
@@ -60,9 +60,11 @@ COMMANDS_NOTE = ("You are answering on the user's phone, over WhatsApp. run_comm
                  "Power actions use systemd and need no password: shut down with `systemctl poweroff`, restart with "
                  "`systemctl reboot`, sleep with `systemctl suspend`, lock with `hyprlock` or `loginctl lock-session`. "
                  "`sudo` does NOT work here (it cannot prompt for a password), so never use sudo or plain `shutdown`; "
-                 "prefer a command that needs no root. Run exactly what the task needs, one step at a time, never "
-                 "anything destructive they did not ask for, and nothing interactive (commands get no keyboard). Then "
-                 "say briefly what happened, with the relevant output.")
+                 "prefer a command that needs no root. If they ask for a screenshot or a picture of the screen, do NOT "
+                 "run a command (a command only returns text, it cannot send an image) - tell them to send /shot, "
+                 "which sends the actual picture. Run exactly what the task needs, one step at a time, never anything "
+                 "destructive they did not ask for, and nothing interactive (commands get no keyboard). Then say "
+                 "briefly what happened, with the relevant output.")
 
 
 def commands_on():
@@ -268,6 +270,33 @@ def send_image(jid, path, caption=""):
         BRIDGE.op({"op": "sendImage", "to": jid, "path": path, "caption": caption[:900]})
 
 
+def send_file(jid, path, caption="", name=None, mimetype=None):
+    if BRIDGE is not None:
+        BRIDGE.op({"op": "sendFile", "to": jid, "path": path, "caption": caption[:900],
+                   "name": name or os.path.basename(path), "mimetype": mimetype or "application/octet-stream"})
+
+
+def _data_url(path, limit=8 * 1024 * 1024):
+    """A photo on disk as a data: URL a vision model accepts (PNG/JPEG/WebP/GIF,
+    8 MB max). '' if it cannot be read or is too big."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(limit + 1)
+    except OSError:
+        return ""
+    if not raw or len(raw) > limit:
+        return ""
+    import base64
+    kind = "jpeg"
+    if raw[:4] == b"\x89PNG":
+        kind = "png"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        kind = "webp"
+    elif raw[:6] in (b"GIF87a", b"GIF89a"):
+        kind = "gif"
+    return f"data:image/{kind};base64," + base64.b64encode(raw).decode()
+
+
 def _split(text, limit):
     out, cur = [], ""
     for line in text.split("\n"):
@@ -418,8 +447,11 @@ class Chat:
             finally:
                 self.busy = False
 
-    def handle(self, text):
-        text = (text or "").strip()
+    def handle(self, msg):
+        if isinstance(msg, str):
+            msg = {"text": msg}
+        text = (msg.get("text") or "").strip()
+        image = msg.get("image")
         cmd, _, arg = text.partition(" ")
         cmd = cmd.lower()
         if cmd in ("/start", "/help"):
@@ -438,16 +470,19 @@ class Chat:
             return self.run_routine(arg.strip())
         if cmd in ("/img", "/draw", "/image"):
             return self.draw(arg.strip())
+        if cmd in ("/get", "/file", "/send"):
+            return self.get_file(arg.strip())
         if cmd.startswith("/") and cmd != "/stop":
             return send_text(self.jid, f"I don't know {cmd}. /help lists what I do.")
-        if not text:
+        if not text and not image:
             return
-        self.reply(text)
+        self.reply(text, image)
 
-    def reply(self, text):
+    def reply(self, text, image=None):
         import agent
         c = self._record()
-        c["log"].append({"role": "user", "content": text, "kind": "text", "at": time.strftime("%H:%M")})
+        c["log"].append({"role": "user", "content": text or "What's in this picture?", "kind": "text",
+                         "at": time.strftime("%H:%M")})
         msgs = [{"role": m["role"], "content": m["content"]} for m in c["log"][-16:]
                 if m.get("kind", "text") == "text" and m.get("content") and not m.get("err")]
         ctx = {"todo": c.get("todo") or [], "chat_id": c["id"],
@@ -456,10 +491,19 @@ class Chat:
         threading.Thread(target=self._busy, args=(done,), daemon=True).start()
         out, used, model, error = "", [], "", ""
         try:
-            if commands_on():
-                msgs.insert(0, {"role": "system", "content": COMMANDS_NOTE})
-            gen = agent.run(msgs, tools=phone_tools(), ctx=ctx, max_steps=STEPS, approve=self.approve,
-                            cwd=os.path.expanduser("~"))
+            if image:                                     # a photo: straight to a vision model
+                import workspace
+                data_url = _data_url(image)
+                if not data_url:
+                    done.set()
+                    return send_text(self.jid, "I couldn't read that image (PNG/JPEG/WebP/GIF, 8 MB max).")
+                gen = ((k, v) for piece in workspace.chat_stream({"messages": msgs, "image": data_url})
+                       for k, v in piece.items())
+            else:
+                if commands_on():
+                    msgs.insert(0, {"role": "system", "content": COMMANDS_NOTE})
+                gen = agent.run(msgs, tools=phone_tools(), ctx=ctx, max_steps=STEPS, approve=self.approve,
+                                cwd=os.path.expanduser("~"))
             for kind, val in gen:
                 if self.stop.is_set():
                     error = "stopped"
@@ -480,6 +524,11 @@ class Chat:
                     error = str(val)
         finally:
             done.set()
+            if image:
+                try:
+                    os.unlink(image)                      # the downloaded photo was only needed for this reply
+                except OSError:
+                    pass
         if used:
             out = out.rstrip() + "\n\n" + "_" + " · ".join(used[:6]) + ("…" if len(used) > 6 else "") + "_"
         send_text(self.jid, out.strip() or f"No answer just now ({error or 'every model was busy'}). Try again.")
@@ -498,6 +547,24 @@ class Chat:
         if err:
             return send_text(self.jid, f"No picture: {err}")
         send_image(self.jid, path, "your desktop")
+
+    def get_file(self, arg):
+        """/get <path>: send a file from the computer to this chat."""
+        if not arg:
+            return send_text(self.jid, "Which file? e.g. /get ~/Downloads/report.pdf")
+        path = os.path.expanduser(os.path.expandvars(arg.strip().strip('"').strip("'")))
+        if not os.path.isfile(path):
+            return send_text(self.jid, f"No such file: {path}")
+        size = os.path.getsize(path)
+        if size > 90 * 1024 * 1024:
+            return send_text(self.jid, f"That's {size // (1024 * 1024)} MB — too big to send over WhatsApp (90 MB max).")
+        import mimetypes
+        mt = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        self._busy_once("document")
+        send_file(self.jid, path, caption=os.path.basename(path), mimetype=mt)
+
+    def _busy_once(self, _kind="composing"):
+        presence(self.jid, "composing")
 
     def draw(self, prompt):
         import images
@@ -622,7 +689,7 @@ def dispatch(ev):
         return send_text(jid, "Stopped." if chat.busy else "Nothing is running.")
     if chat.busy:
         send_text(jid, "Still on your last message; this one is next.")
-    chat.inbox.put(text)
+    chat.inbox.put({"text": text, "image": ev.get("image")})
 
 
 # ------------------------------------------------------------------ gateway

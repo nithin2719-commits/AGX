@@ -30,9 +30,12 @@ import makeWASocket, {
   Browsers,
   fetchLatestBaileysVersion,
   jidNormalizedUser,
+  downloadMediaMessage,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import fs from 'fs';
+import path from 'path';
+import { tmpdir } from 'os';
 import readline from 'readline';
 
 const AUTH_DIR = process.argv[2] || process.env.AGX_WA_AUTH || './auth';
@@ -113,7 +116,7 @@ async function connect() {
     }
   });
 
-  sock.ev.on('messages.upsert', ({ messages, type }) => {
+  sock.ev.on('messages.upsert', async ({ messages, type }) => {
     // 'notify' = fresh incoming; 'append' = your own message mirrored here from
     // another device (your "message yourself" chat lands here). Accept both, but
     // ignore anything older than 90 s so an initial history sync never replays.
@@ -135,13 +138,14 @@ async function connect() {
         // Only one-to-one chats: never groups, status, or broadcasts.
         if (jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@broadcast')) continue;
         const msg = m.message;
+        const hasImage = !!msg.imageMessage;
         const text =
           msg.conversation ||
           (msg.extendedTextMessage && msg.extendedTextMessage.text) ||
           (msg.imageMessage && msg.imageMessage.caption) ||
           (msg.videoMessage && msg.videoMessage.caption) ||
           '';
-        if (!text) continue;
+        if (!text && !hasImage) continue;                     // nothing we can act on
         const normJid = jidNormalizedUser(jid);
         const isSelf = (!!meUser && normJid === meUser) || (!!meLid && normJid === meLid);
         const fromMe = !!m.key.fromMe;
@@ -149,6 +153,17 @@ async function connect() {
         // chats - never touch them. Only your "message yourself" chat and
         // messages other people send you reach the gateway.
         if (fromMe && !isSelf) continue;
+        let image = null;                                     // a photo: download it for the vision model
+        if (hasImage) {
+          try {
+            const buf = await downloadMediaMessage(m, 'buffer', {},
+              { logger, reuploadRequest: sock.updateMediaMessage });
+            image = path.join(tmpdir(), `agx-wa-img-${Date.now()}.jpg`);
+            fs.writeFileSync(image, buf);
+          } catch (e) {
+            note('image download failed:', e.message);
+          }
+        }
         emit({
           type: 'message',
           from: jid,
@@ -157,6 +172,7 @@ async function connect() {
           name: m.pushName || '',
           id: m.key.id,
           text,
+          image,
         });
       } catch (e) {
         note('message parse error:', e.message);
@@ -199,6 +215,15 @@ rl.on('line', async (line) => {
       emit({ type: 'sent', to: op.to });
     } else if (op.op === 'sendImage') {
       const r = await sock.sendMessage(op.to, { image: fs.readFileSync(op.path), caption: op.caption || '' });
+      if (r && r.key && r.key.id) markSent(r.key.id);
+      emit({ type: 'sent', to: op.to });
+    } else if (op.op === 'sendFile') {
+      const r = await sock.sendMessage(op.to, {
+        document: fs.readFileSync(op.path),
+        fileName: op.name || path.basename(op.path),
+        mimetype: op.mimetype || 'application/octet-stream',
+        caption: op.caption || '',
+      });
       if (r && r.key && r.key.id) markSent(r.key.id);
       emit({ type: 'sent', to: op.to });
     } else if (op.op === 'presence') {

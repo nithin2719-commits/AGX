@@ -96,7 +96,9 @@ it stays off until you run the command above.
 | Send | Does |
 |---|---|
 | any message | a reply from the assistant with its tools; the tools it used are listed under the answer |
+| a **photo** (with a question as the caption) | a vision model looks at it and answers |
 | `/shot` | a picture of your whole desktop (uses `grim`/`maim`/`scrot`/`spectacle`) |
+| `/get ~/Downloads/report.pdf` | sends you that file from the computer (90 MB max) |
 | `/img a fox in the snow, watercolour` | draws it and sends the picture |
 | `/routines` | your routines and when they run next |
 | `/run morning-brief` | runs a routine now and sends its report |
