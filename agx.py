@@ -58,6 +58,7 @@ assistant does on its own, on a schedule (the dashboard service runs them):
 Telegram: talk to AGX from your phone (paired chats only; no files or commands):
   agx telegram setup <token>   the token @BotFather gives you · agx telegram pair
   agx telegram status · unpair · run (answer here instead of the service)
+  agx telegram commands on|off let it run commands on this computer from the phone (each one tapped Yes)
 
 Remote control: start work here, carry on from your phone.
   agx rc  (or /rc in agx)      the phone follows this session: every step, the answers,
@@ -2469,6 +2470,15 @@ def cmd_telegram(words):
         tg.set_profile(tok=words[1].strip())         # its menu of commands and its description
         con.print(f"[ok]✓[/ok] bot [acc]@{me.get('username')}[/acc] · now [acc]agx telegram pair[/acc] and send the "
                   "code to it. The dashboard service answers it (agx down && agx up to restart it).")
+    elif act == "commands":
+        if len(words) > 1 and words[1].lower() in ("on", "off"):
+            tg.set_commands(words[1].lower() == "on")
+        if tg.commands_on():
+            con.print("  [ok]commands from the phone are on[/ok]: the assistant may run commands on this computer "
+                      "from Telegram, in your home folder, and each one waits for your tap (Yes / Always / No). "
+                      "[dim]agx telegram commands off[/dim]")
+        else:
+            con.print("  [mute]commands from the phone are off[/mute] [dim]· agx telegram commands on[/dim]")
     elif act == "pair":
         if not tg.token():
             die("set the bot up first: agx telegram setup <token>")

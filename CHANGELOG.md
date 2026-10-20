@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Run commands on your computer from Telegram, off until you turn it on (`agx telegram commands on`). Each command waits for your tap (Yes / Always / No) with the command shown; "Always" remembers a plain program for that chat, but shells, `sudo`, `rm`, `git`, `curl`, `ssh`, interpreters, `systemctl`, `reboot`/`shutdown` and anything with a pipe, redirect or `$(…)` are asked every time. Runs in your home folder, nothing interactive. See docs/TELEGRAM.md.
+
 ### Fixed
 - A cold Chromium on a slow machine (a CI runner) may take more than 15 s to start; AGX now waits up to 30 s (`AGX_BROWSER_START`).
 

@@ -36,6 +36,12 @@ API = "https://api.telegram.org"
 PHONE_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
                "todo")
 ASK_MINUTES = 10             # how long a question with buttons waits for a tap
+# Programs "Always" never covers: each run of these is asked about (they can do anything, or undo a lot).
+ASK_EVERY_TIME = {"sh", "bash", "zsh", "fish", "sudo", "doas", "su", "pkexec", "rm", "dd", "mkfs", "shred", "chmod", "chown",
+                  "python", "python3", "node", "perl", "ruby", "eval", "exec", "env", "xargs", "find", "git", "curl",
+                  "wget", "ssh", "scp", "rsync", "mv", "cp", "kill", "pkill", "killall", "systemctl", "reboot",
+                  "shutdown", "poweroff"}
+SHELL_JOIN = re.compile(r"[;&|`<>\n]|\$\(")
 PAIR_MINUTES = 10
 STEPS = 16
 COMMANDS = [("new", "start a fresh chat"), ("img", "draw a picture: /img a fox in snow"),
@@ -57,8 +63,53 @@ DESCRIPTION = ("Your own AGX, on your phone. Ask anything: it searches the web, 
 SHORT_DESCRIPTION = "Your AGX: web search, a real browser, pictures, routines and remote control of your terminal."
 
 
+COMMANDS_NOTE = ("You are answering on the user's phone. run_command runs on their own computer (Linux), in their "
+                 "home folder, and the user taps Yes on each command before it runs. Use it when they ask for "
+                 "something done on the computer (its status, apps, files, settings, sleep with systemctl suspend, "
+                 "...). Run exactly what the task needs, one step at a time, never anything destructive they did not "
+                 "ask for, and nothing interactive: commands get no keyboard (sudo cannot ask for a password). Then "
+                 "say briefly what happened, with the relevant output.")
+
+
 class TelegramError(Exception):
     pass
+
+
+def commands_on():
+    """Whether the phone assistant may run commands on this computer (each
+    one approved with a tap): `agx telegram commands on|off`. Read from
+    config.env every time, so switching needs no restart."""
+    value = os.environ.get("TELEGRAM_COMMANDS", "")
+    try:
+        with open(providers.CONFIG, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*(?:export\s+)?TELEGRAM_COMMANDS=[\"']?([A-Za-z0-9]*)", line)
+                if m:
+                    value = m.group(1)
+    except OSError:
+        pass
+    return value.lower() in ("1", "on", "yes", "true")
+
+
+def set_commands(on):
+    """Switch commands from the phone on or off in config.env (mode 600)."""
+    try:
+        with open(providers.CONFIG, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    lines = [l for l in lines if not re.match(r"^\s*#?\s*(export\s+)?TELEGRAM_COMMANDS=", l)]
+    lines.append(f'export TELEGRAM_COMMANDS="{"on" if on else "off"}"')
+    tmp = providers.CONFIG + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, providers.CONFIG)
+    os.environ["TELEGRAM_COMMANDS"] = "on" if on else "off"
+
+
+def phone_tools():
+    return PHONE_TOOLS + (("run_command",) if commands_on() else ())
 
 
 def token():
@@ -220,11 +271,27 @@ class Chat:
         self.chat_id, self.inbox, self.stop = chat_id, queue.Queue(), threading.Event()
         self.busy = False
         self.sites = set()                       # sites "Always" was tapped for
+        self.cmds = set()                        # programs "Always" was tapped for
         threading.Thread(target=self._loop, daemon=True).start()
 
     def approve(self, kind, args):
-        """The phone assistant wants to click or type in the browser: ask with
-        buttons and wait for a tap (or /stop, or ASK_MINUTES)."""
+        """The phone assistant wants to run a command on the computer, or click
+        or type in the browser: ask with buttons and wait for a tap (or /stop,
+        or ASK_MINUTES)."""
+        if kind == "run_command":
+            if not commands_on():
+                return False
+            cmd = (args.get("command") or "").strip()
+            prog = os.path.basename((cmd.split() or [""])[0])
+            simple = bool(prog) and not SHELL_JOIN.search(cmd) and prog not in ASK_EVERY_TIME
+            if simple and prog in self.cmds:
+                return True
+            note = "" if simple else "\n<i>(asked every time: it can do a lot)</i>"
+            ans = ask(self.chat_id, f"💻 <b>Run this on your computer?</b>\n<pre>{_esc(cmd[:3000])}</pre>{note}",
+                      stop=self.stop, html=True)
+            if ans == "a" and simple:
+                self.cmds.add(prog)
+            return ans in ("y", "a")
         if kind != "browser":
             return False
         site = args.get("site", "")
@@ -276,7 +343,8 @@ class Chat:
         cmd, _, arg = text.partition(" ")
         cmd = cmd.split("@")[0].lower()
         if cmd in ("/start", "/help"):
-            return send_text(self.chat_id, HELP)
+            return send_text(self.chat_id, HELP + ("\n\n💻 I can also run commands on your computer; each one waits "
+                                                  "for your tap." if commands_on() else ""))
         if cmd == "/new":
             d = load()
             d.get("chats", {}).pop(str(self.chat_id), None)
@@ -314,7 +382,10 @@ class Chat:
                 gen = ((k, v) for piece in workspace.chat_stream({"messages": msgs, "image": image})
                        for k, v in piece.items())
             else:
-                gen = agent.run(msgs, tools=PHONE_TOOLS, ctx=ctx, max_steps=STEPS, approve=self.approve)
+                if commands_on():
+                    msgs.insert(0, {"role": "system", "content": COMMANDS_NOTE})
+                gen = agent.run(msgs, tools=phone_tools(), ctx=ctx, max_steps=STEPS, approve=self.approve,
+                                cwd=os.path.expanduser("~"))
             for kind, val in gen:
                 if self.stop.is_set():
                     error = "stopped"
@@ -427,13 +498,15 @@ def browser_question(args):
     return q + (f"\n\n“{said}”" + (" ⏎" if args.get("submit") else "") if said else "")
 
 
-def ask(chat_id, question, stop=None, minutes=ASK_MINUTES):
+def ask(chat_id, question, stop=None, minutes=ASK_MINUTES, html=False):
     """Send a question with Yes / Always / No and wait for the tap: 'y',
-    'a', 'n', or '' when nobody answered."""
+    'a', 'n', or '' when nobody answered. `html`: the question is Telegram
+    HTML (already escaped)."""
     token = "p:" + secrets.token_hex(4)
     box = ASKS[token] = {"ev": threading.Event(), "ans": ""}
+    mode = {"parse_mode": "HTML"} if html else {}
     try:
-        m = call("sendMessage", {"chat_id": chat_id, "text": question[:4000], "reply_markup": buttons(token)})
+        m = call("sendMessage", {"chat_id": chat_id, "text": question[:4000], "reply_markup": buttons(token), **mode})
     except TelegramError:
         ASKS.pop(token, None)
         return ""
@@ -443,7 +516,7 @@ def ask(chat_id, question, stop=None, minutes=ASK_MINUTES):
             break
     ASKS.pop(token, None)
     try:
-        call("editMessageText", {"chat_id": chat_id, "message_id": m["message_id"],
+        call("editMessageText", {"chat_id": chat_id, "message_id": m["message_id"], **mode,
                                  "text": f"{question[:3800]}\n\n{ANSWERED.get(box['ans'], box['ans'])}"})
     except TelegramError:
         pass

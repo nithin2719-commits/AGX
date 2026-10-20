@@ -36,9 +36,29 @@ skills, searching your past chats, helper agents for research with several
 parts, its checklist, saving new skills, and AGX's [browser](BROWSER.md) on
 your computer. It reads pages freely; before it clicks or types on a site it
 asks you with **Yes / Always / No** buttons (Always: that site, for this chat).
-The phone assistant does **not** write files, edit code or run commands; for
-that, start the work in `agx` and follow it from here with
-[remote control](REMOTE.md), where you approve each step with a tap.
+The phone assistant does **not** write or edit files; for that, start the work
+in `agx` and follow it from here with [remote control](REMOTE.md), where you
+approve each step with a tap.
+
+### Running commands from the phone (off until you turn it on)
+
+If you want to ask AGX to do things on the computer itself from your phone — "is
+the disk full?", "update my packages", "put the laptop to sleep" — turn it on:
+
+```bash
+agx telegram commands on        # off again with: agx telegram commands off
+```
+
+Then the phone assistant can run commands, in your home folder, and **every
+command waits for your tap** (Yes / Always / No) with the exact command shown
+first. "Always" remembers a plain program so you are not asked for it again in
+that chat — but anything that can do a lot is asked **every time** regardless:
+shells (`bash`, `sh`), `sudo`/`su`/`doas`, `rm`/`dd`/`shred`/`mkfs`, `git`,
+`curl`/`wget`, `ssh`/`scp`/`rsync`, interpreters (`python`, `node`…),
+`systemctl`, `reboot`/`shutdown`, and any command with a pipe, redirect, `&&`
+or `$(…)` in it. Commands get no keyboard, so nothing interactive runs (`sudo`
+cannot prompt for a password). This is off by default; it stays off until you
+run the command above.
 
 | Send | Does |
 |---|---|
