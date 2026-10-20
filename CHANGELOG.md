@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Talk to AGX from your own WhatsApp (wabot.py, wa/bridge.js, docs/WHATSAPP.md): it links to your WhatsApp as a device (scan a QR once, like WhatsApp Web), so there is no public address or webhook — the dashboard service answers. `agx whatsapp setup | pair | status | unpair | logout | run`. Your command channel is your own "message yourself" chat; it never answers your real conversations with other people. The assistant gets its safe tools (web search, pages, memory, skills, the browser), `/shot` sends a picture of your desktop, `/img` draws one, `/routines` and `/run` work with your routines.
+- Run commands on your computer from WhatsApp, off until you turn it on (`agx whatsapp commands on`). Each command waits for you to reply *yes* / *always* / *no* with the command shown; the same safety list as Telegram — shells, `sudo`, `rm`, `git`, `curl`, `ssh`, interpreters, `systemctl`, `reboot`/`shutdown` and anything with a pipe, redirect or `$(…)` are asked every time; "always" only ever remembers a plain program. Runs in your home folder, nothing interactive.
 - Run commands on your computer from Telegram, off until you turn it on (`agx telegram commands on`). Each command waits for your tap (Yes / Always / No) with the command shown; "Always" remembers a plain program for that chat, but shells, `sudo`, `rm`, `git`, `curl`, `ssh`, interpreters, `systemctl`, `reboot`/`shutdown` and anything with a pipe, redirect or `$(…)` are asked every time. Runs in your home folder, nothing interactive. See docs/TELEGRAM.md.
 
 ### Fixed

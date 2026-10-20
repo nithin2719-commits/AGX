@@ -21,3 +21,10 @@ dashboard.py.bak
 
 # Generated at runtime: tokens, rest timers, model caches, opencode config
 state/
+
+# WhatsApp bridge: installed Node deps, local npm overrides, device credentials
+wa/node_modules/
+wa/auth/
+wa/.npmrc
+wa/package-lock.json
+**/baileys_auth*/

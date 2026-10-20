@@ -1098,6 +1098,11 @@ if __name__ == "__main__":
         telegram.start_gateway()
     except Exception as e:
         print(f"telegram is off: {e}")
+    try:                                         # and the WhatsApp gateway, when a device is linked
+        import wabot
+        wabot.start_gateway()
+    except Exception as e:
+        print(f"whatsapp is off: {e}")
     try:                                         # and watchers: act when files change
         import watchers
         watchers.start_watchers()

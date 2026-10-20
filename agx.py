@@ -60,6 +60,11 @@ Telegram: talk to AGX from your phone (paired chats only; no files or commands):
   agx telegram status · unpair · run (answer here instead of the service)
   agx telegram commands on|off let it run commands on this computer from the phone (each one tapped Yes)
 
+WhatsApp: talk to AGX from your own WhatsApp (your "message yourself" chat):
+  agx whatsapp setup           installs the helper · agx whatsapp pair (scan a QR)
+  agx whatsapp status · code (add a chat) · unpair · logout · run (answer here)
+  agx whatsapp commands on|off let it run commands on this computer from WhatsApp (each one you reply yes to)
+
 Remote control: start work here, carry on from your phone.
   agx rc  (or /rc in agx)      the phone follows this session: every step, the answers,
                                and its questions with Yes / Always / No buttons; what you
@@ -2509,6 +2514,79 @@ def cmd_telegram(words):
         die("agx telegram setup <token> | pair | status | unpair [chat] | run")
 
 
+def cmd_whatsapp(words):
+    """agx whatsapp setup | pair | status | commands on|off | unpair [jid] | logout | run"""
+    import wabot as wa
+    act = words[0] if words else "status"
+    if act == "setup":
+        con.print("[mute]installing the WhatsApp helper (npm install in wa/)…[/mute]")
+        ok, msg = wa.install_deps()
+        if not ok:
+            die(msg)
+        con.print(f"[ok]✓[/ok] {msg} · now [acc]agx whatsapp pair[/acc] and scan the QR from your phone.")
+    elif act == "commands":
+        if len(words) > 1 and words[1].lower() in ("on", "off"):
+            wa.set_commands(words[1].lower() == "on")
+        if wa.commands_on():
+            con.print("  [ok]commands from WhatsApp are on[/ok]: the assistant may run commands on this computer, in "
+                      "your home folder, and each one waits for you to reply yes / always / no. "
+                      "[dim]agx whatsapp commands off[/dim]")
+        else:
+            con.print("  [mute]commands from WhatsApp are off[/mute] [dim]· agx whatsapp commands on[/dim]")
+    elif act == "pair":
+        if not wa.deps_ready():
+            die("install the helper first: agx whatsapp setup")
+        if wa.linked() and dashboard_up():
+            con.print("[warn]already linked. To re-link, run agx whatsapp logout first (the service is using the "
+                      "current link).[/warn]")
+            return
+        con.print(f"[mute]opening WhatsApp… scan the QR below within {wa.PAIR_MINUTES} minutes "
+                  "(WhatsApp → Settings → Linked devices → Link a device). Ctrl+C to stop.[/mute]")
+        res = wa.pair_interactive()
+        if res == "ready":
+            con.print("[ok]✓ linked[/ok] · text your own chat (the one labelled “You”) to reach AGX. Restart the "
+                      "service so it answers:  [acc]agx down && agx up[/acc]")
+        elif res == "nodeps":
+            die("install the helper first: agx whatsapp setup")
+        else:
+            con.print("[warn]not linked (no scan in time). Run agx whatsapp pair again.[/warn]")
+    elif act == "code":
+        if not wa.linked():
+            die("link your device first: agx whatsapp pair")
+        code = wa.new_code()
+        con.print(f"To let another chat talk to your AGX, message this code from it within {wa.PAIR_MINUTES} "
+                  f"minutes:  [acc]{code}[/acc]  [dim](your own “message yourself” chat already works)[/dim]")
+        if not dashboard_up():
+            con.print("[warn]the service is not running, so nothing will answer: agx up (or agx whatsapp run)[/warn]")
+    elif act == "status":
+        st = wa.status()
+        if not st["deps"]:
+            con.print("[mute]not set up · agx whatsapp setup, then agx whatsapp pair[/mute]")
+            return
+        if not st["linked"]:
+            con.print("[mute]helper installed, but not linked yet · agx whatsapp pair[/mute]")
+            return
+        con.print(f"linked as [acc]{(st.get('me') or '?').split('@')[0].split(':')[0]}[/acc]  "
+                  f"[dim]({'commands on' if st['commands'] else 'commands off'})[/dim]")
+        con.print("  [ok]●[/ok] your “message yourself” chat")
+        for p in st["paired"]:
+            con.print(f"  [ok]●[/ok] {p['jid'].split('@')[0]}  [dim]since "
+                      f"{time.strftime('%d %b', time.localtime(p.get('since', 0)))}[/dim]")
+        con.print(f"  [dim]answered by the dashboard service ({'running' if dashboard_up() else 'not running: agx up'})[/dim]")
+    elif act == "unpair":
+        gone = wa.unpair(words[1] if len(words) > 1 else None)
+        con.print(f"[mute]unpaired {len(gone)} extra chat{'s' if len(gone) != 1 else ''}[/mute] "
+                  "[dim](to unlink the device itself, use agx whatsapp logout)[/dim]")
+    elif act == "logout":
+        con.print("[mute]unlinking the device…[/mute]")
+        con.print("[ok]✓ unlinked[/ok]" if wa.logout() == "ok" else "[mute]was not linked[/mute]")
+    elif act == "run":
+        con.print("[mute]answering WhatsApp here · Ctrl+C stops[/mute]")
+        con.print(wa.serve())
+    else:
+        die("agx whatsapp setup | pair | code | status | commands on|off | unpair [jid] | logout | run")
+
+
 def cmd_exec(be, model, words):
     """agx exec "task": one task with no questions asked, for scripts and CI.
     On its own it reads, searches and answers but changes nothing; --auto
@@ -2770,6 +2848,8 @@ def main(argv):
         cmd_exec(be, args.model, sub)
     elif cmd == "telegram":
         cmd_telegram(sub)
+    elif cmd in ("whatsapp", "wa"):
+        cmd_whatsapp(sub)
     else:
         one_shot(be, args.model, " ".join(rest))
 

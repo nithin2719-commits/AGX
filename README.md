@@ -60,9 +60,10 @@ images). A free NVIDIA key adds the fastest models and FLUX image generation.
   pick up any day where you stopped, in the terminal or the web app.
 - **It works while you don't.** [Routines](#routines) run on a schedule:
   "every day at 8am, put today's AI news in brief.md".
-- **It's a personal agent.** Text it on [Telegram](docs/TELEGRAM.md) (paired
-  chats only); it recalls your earlier chats, splits research across helper
-  agents working in parallel, and saves what it learns as new skills.
+- **It's a personal agent.** Text it on [Telegram](docs/TELEGRAM.md) or your own
+  [WhatsApp](docs/WHATSAPP.md); it recalls your earlier chats, splits research
+  across helper agents working in parallel, and saves what it learns as new
+  skills.
 - **One install, three ways in.** A full-screen terminal app, a web app with
   image mode and a gallery, and an OpenAI-compatible API for anything else.
 - **Pictures too.** FLUX images in seconds, drawn right in the terminal.
@@ -225,6 +226,20 @@ browser on your computer and asks with buttons before it clicks or types. Only
 paired chats are answered, and the phone assistant itself never writes files
 or runs commands; for that, [remote control](#remote-control) lets you approve
 a terminal session's steps with a tap. More in [docs/TELEGRAM.md](docs/TELEGRAM.md).
+
+Prefer WhatsApp? AGX links to your own WhatsApp as a device (scan a QR, like
+WhatsApp Web) and answers your "message yourself" chat — never your real
+conversations with other people:
+
+```bash
+agx whatsapp setup             # installs a small helper
+agx whatsapp pair              # scan the QR from WhatsApp > Linked devices
+```
+
+`/shot` sends a picture of your desktop, `/img` draws one. Running commands on
+your computer is off until you turn it on (`agx whatsapp commands on`), and then
+every command waits for you to reply *yes* / *always* / *no* — the same safety
+gate as Telegram. More in [docs/WHATSAPP.md](docs/WHATSAPP.md).
 
 ## Routines
 
