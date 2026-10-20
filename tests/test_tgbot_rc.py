@@ -3,6 +3,7 @@ tgbot.py: following an agx session, its questions with Yes / Always / No,
 taps, and the phone assistant's own questions. Telegram itself is faked."""
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -10,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import providers
 import rc
 import tgbot as T
 
@@ -242,6 +244,108 @@ class SlowDown(unittest.TestCase):
             self.assertEqual(T.call("sendMessage", {"chat_id": 1, "text": "hi"}, tok="x"), {"message_id": 7})
         self.assertEqual(len(slept), 1)
         self.assertGreaterEqual(slept[0], 2)
+
+
+class Commands(Base):
+    """Running commands on the computer from the phone: off by default, turned
+    on in config.env, and each command tapped Yes / Always / No, with the ones
+    that can do a lot (shells, rm, sudo, git, a pipe...) asked every time."""
+
+    def test_off_by_default_and_round_trip_through_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "config.env")
+            with mock.patch.object(providers, "CONFIG", cfg):
+                os.environ.pop("TELEGRAM_COMMANDS", None)
+                self.assertFalse(T.commands_on())                 # off until he turns it on
+                self.assertNotIn("run_command", T.phone_tools())
+                T.set_commands(True)
+                self.assertTrue(T.commands_on())
+                self.assertIn("run_command", T.phone_tools())
+                self.assertEqual(os.stat(cfg).st_mode & 0o777, 0o600)
+                T.set_commands(False)                             # and off again, same line
+                self.assertFalse(T.commands_on())
+                self.assertNotIn("run_command", T.phone_tools())
+                with open(cfg) as f:                              # written once, not appended each toggle
+                    self.assertEqual(sum("TELEGRAM_COMMANDS" in l for l in f), 1)
+        os.environ.pop("TELEGRAM_COMMANDS", None)
+
+    def test_refused_when_off_even_if_asked(self):
+        with mock.patch.object(T, "commands_on", lambda: False):
+            c = T.Chat(111)
+            self.assertFalse(c.approve("run_command", {"command": "ls"}))
+            self.assertEqual(self.sent(), [])                     # and nothing was sent to ask
+
+    def approve_in_thread(self, chat, args):
+        out = {}
+        th = threading.Thread(target=lambda: out.setdefault("ok", chat.approve("run_command", args)))
+        th.start()
+        return out, th
+
+    def tap(self, answer):
+        self.assertTrue(wait_for(lambda: T.ASKS))
+        token = next(iter(T.ASKS))
+        T.on_button({"id": "c", "data": f"{token}:{answer}", "message": {"chat": {"id": 111}}})
+
+    def test_a_command_is_shown_and_runs_on_yes(self):
+        with mock.patch.object(T, "commands_on", lambda: True):
+            c = T.Chat(111)
+            out, th = self.approve_in_thread(c, {"command": "uptime"})
+            self.tap("y")
+            th.join(3)
+            self.assertTrue(out["ok"])
+            asked = self.sent()[0]
+            self.assertEqual(asked["parse_mode"], "HTML")         # the command is shown as HTML
+            self.assertIn("uptime", asked["text"])
+
+    def test_no_refuses(self):
+        with mock.patch.object(T, "commands_on", lambda: True):
+            c = T.Chat(111)
+            out, th = self.approve_in_thread(c, {"command": "uptime"})
+            self.tap("n")
+            th.join(3)
+            self.assertFalse(out["ok"])
+
+    def test_always_remembers_a_simple_program(self):
+        with mock.patch.object(T, "commands_on", lambda: True):
+            c = T.Chat(111)
+            out, th = self.approve_in_thread(c, {"command": "ls -la /tmp"})
+            self.tap("a")
+            th.join(3)
+            self.assertTrue(out["ok"])
+            self.assertIn("ls", c.cmds)
+            # a second ls needs no tap now
+            self.assertTrue(c.approve("run_command", {"command": "ls /etc"}))
+            # ...but a different program still asks
+            out2, th2 = self.approve_in_thread(c, {"command": "cat /etc/hostname"})
+            self.tap("y")
+            th2.join(3)
+            self.assertTrue(out2["ok"])
+
+    def test_dangerous_programs_are_asked_every_time(self):
+        with mock.patch.object(T, "commands_on", lambda: True):
+            c = T.Chat(111)
+            for cmd in ("rm -rf build", "sudo pacman -Syu", "git push", "bash deploy.sh"):
+                out, th = self.approve_in_thread(c, {"command": cmd})
+                self.tap("a")                                     # even "Always"
+                th.join(3)
+                self.assertTrue(out["ok"])
+            self.assertEqual(c.cmds, set())                       # none of them were remembered
+            # so each one still asks the next time
+            before = len(self.sent())
+            out, th = self.approve_in_thread(c, {"command": "git status"})
+            self.tap("y")
+            th.join(3)
+            self.assertGreater(len(self.sent()), before)
+
+    def test_shell_metacharacters_are_asked_every_time(self):
+        with mock.patch.object(T, "commands_on", lambda: True):
+            c = T.Chat(111)
+            for cmd in ("ls | grep foo", "echo hi > f", "a && b", "echo $(whoami)"):
+                out, th = self.approve_in_thread(c, {"command": cmd})
+                self.tap("a")
+                th.join(3)
+                self.assertTrue(out["ok"])
+            self.assertEqual(c.cmds, set())                       # a pipe or redirect is never remembered
 
 
 if __name__ == "__main__":
