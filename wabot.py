@@ -495,7 +495,10 @@ class Chat:
                 extra = ("\n\n💻 I can run commands on your computer. " +
                          ("Auto-run is *on* — I run them with no confirmation (*/autorun off* to re-enable the "
                           "yes/no)." if autorun_on() else
-                          "Each one waits for your *yes* / *always* / *no* (*/autorun on* to stop being asked)."))
+                          "Each one waits for your *yes* / *always* / *no* (*/autorun on* to stop being asked).") +
+                         "\nKill switch: */commands off* stops me running anything.")
+            else:
+                extra = "\n\n🔒 Commands are off — */commands on* lets me run things on your computer."
             return send_text(self.jid, HELP + extra)
         if cmd == "/new":
             d = load()
@@ -512,6 +515,18 @@ class Chat:
             return self.draw(arg.strip())
         if cmd in ("/get", "/file", "/send"):
             return self.get_file(arg.strip())
+        if cmd in ("/commands", "/cmd", "/cmds"):
+            a = arg.strip().lower()
+            if a in ("on", "yes", "1", "true", "start"):
+                set_commands(True)
+            elif a in ("off", "no", "0", "false", "stop"):
+                set_commands(False)                       # the kill switch: no shell commands at all
+            if commands_on():
+                return send_text(self.jid, "💻 Commands are *on* — I can run things on your computer"
+                                 + (" with no confirmation (auto-run is on)." if autorun_on()
+                                    else ", each one confirmed.") + "\nTurn off any time with */commands off*.")
+            return send_text(self.jid, "🔒 Commands are *off* — I won't run anything on your computer now. "
+                                       "Turn back on with */commands on*.")
         if cmd == "/autorun":
             a = arg.strip().lower()
             if a in ("on", "yes", "1", "true"):
