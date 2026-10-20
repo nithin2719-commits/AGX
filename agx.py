@@ -64,6 +64,7 @@ WhatsApp: talk to AGX from your own WhatsApp (your "message yourself" chat):
   agx whatsapp setup           installs the helper · agx whatsapp pair (scan a QR)
   agx whatsapp status · code (add a chat) · unpair · logout · run (answer here)
   agx whatsapp commands on|off let it run commands on this computer from WhatsApp (each one you reply yes to)
+  agx whatsapp autorun on|off  run those commands with NO confirmation (your own machine; use with care)
 
 Remote control: start work here, carry on from your phone.
   agx rc  (or /rc in agx)      the phone follows this session: every step, the answers,
@@ -2531,8 +2532,22 @@ def cmd_whatsapp(words):
             con.print("  [ok]commands from WhatsApp are on[/ok]: the assistant may run commands on this computer, in "
                       "your home folder, and each one waits for you to reply yes / always / no. "
                       "[dim]agx whatsapp commands off[/dim]")
+            if wa.autorun_on():
+                con.print("  [warn]auto-run is ON[/warn]: commands run with NO confirmation. [dim]agx whatsapp autorun off[/dim]")
         else:
             con.print("  [mute]commands from WhatsApp are off[/mute] [dim]· agx whatsapp commands on[/dim]")
+    elif act == "autorun":
+        if len(words) > 1 and words[1].lower() in ("on", "off"):
+            on = words[1].lower() == "on"
+            wa.set_autorun(on)
+            if on:
+                wa.set_commands(True)                    # autorun is meaningless without commands on
+        if wa.autorun_on():
+            con.print("  [warn]auto-run is ON[/warn]: WhatsApp commands run with NO confirmation — including rm, "
+                      "shutdown, git. Anyone with your WhatsApp can control this computer. "
+                      "[dim]turn it off: agx whatsapp autorun off[/dim]")
+        else:
+            con.print("  [mute]auto-run is off[/mute] [dim]· each command waits for your reply · agx whatsapp autorun on[/dim]")
     elif act == "pair":
         if not wa.deps_ready():
             die("install the helper first: agx whatsapp setup")
@@ -2584,7 +2599,7 @@ def cmd_whatsapp(words):
         con.print("[mute]answering WhatsApp here · Ctrl+C stops[/mute]")
         con.print(wa.serve())
     else:
-        die("agx whatsapp setup | pair | code | status | commands on|off | unpair [jid] | logout | run")
+        die("agx whatsapp setup | pair | code | status | commands on|off | autorun on|off | unpair [jid] | logout | run")
 
 
 def cmd_exec(be, model, words):

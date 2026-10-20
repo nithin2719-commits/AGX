@@ -122,6 +122,19 @@ class Approval(Base):
             self.assertIn("ls", c.cmds)
             self.assertTrue(c.approve("run_command", {"command": "ls /etc"}))   # no question now
 
+    def test_autorun_skips_the_prompt_entirely(self):
+        with mock.patch.object(W, "commands_on", lambda: True), mock.patch.object(W, "autorun_on", lambda: True):
+            c = W.Chat("x@s.whatsapp.net")
+            # even a dangerous command runs with no question when auto-run is on
+            self.assertTrue(c.approve("run_command", {"command": "rm -rf build"}))
+            self.assertTrue(c.approve("run_command", {"command": "systemctl poweroff"}))
+            self.assertEqual(self.texts, [])              # nothing was asked
+
+    def test_autorun_still_needs_commands_on(self):
+        with mock.patch.object(W, "commands_on", lambda: False), mock.patch.object(W, "autorun_on", lambda: True):
+            c = W.Chat("x@s.whatsapp.net")
+            self.assertFalse(c.approve("run_command", {"command": "ls"}))
+
     def test_dangerous_programs_asked_every_time(self):
         with mock.patch.object(W, "commands_on", lambda: True):
             c = W.Chat("x@s.whatsapp.net")

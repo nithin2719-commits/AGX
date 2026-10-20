@@ -43,6 +43,7 @@ ASK_MINUTES = 10                 # how long a yes/always/no question waits for a
 PAIR_MINUTES = 10
 STEPS = 16
 CONFIG_VAR = "WHATSAPP_COMMANDS"
+AUTORUN_VAR = "WHATSAPP_AUTORUN"  # run commands with no yes/no confirmation (opt-in, needs commands on)
 
 # Programs "always" never covers and the shell markers that make a command
 # "asked every time": shared with the Telegram gateway so the two never drift.
@@ -67,15 +68,14 @@ COMMANDS_NOTE = ("You are answering on the user's phone, over WhatsApp. run_comm
                  "briefly what happened, with the relevant output.")
 
 
-def commands_on():
-    """Whether the phone assistant may run commands on this computer (each one
-    confirmed with a reply): `agx whatsapp commands on|off`. Read from
-    config.env every time, so switching needs no restart."""
-    value = os.environ.get(CONFIG_VAR, "")
+def _flag_on(var):
+    """Read a boolean flag from config.env every time, so switching needs no
+    restart. Variables already in the environment lose to the file."""
+    value = os.environ.get(var, "")
     try:
         with open(providers.CONFIG, encoding="utf-8") as f:
             for line in f:
-                m = re.match(rf"\s*(?:export\s+)?{CONFIG_VAR}=[\"']?([A-Za-z0-9]*)", line)
+                m = re.match(rf"\s*(?:export\s+)?{var}=[\"']?([A-Za-z0-9]*)", line)
                 if m:
                     value = m.group(1)
     except OSError:
@@ -83,21 +83,42 @@ def commands_on():
     return value.lower() in ("1", "on", "yes", "true")
 
 
-def set_commands(on):
-    """Switch commands from WhatsApp on or off in config.env (mode 600)."""
+def _set_flag(var, on):
+    """Write a boolean flag to config.env (mode 600), replacing any earlier line."""
     try:
         with open(providers.CONFIG, encoding="utf-8") as f:
             lines = f.read().splitlines()
     except FileNotFoundError:
         lines = []
-    lines = [l for l in lines if not re.match(rf"^\s*#?\s*(export\s+)?{CONFIG_VAR}=", l)]
-    lines.append(f'export {CONFIG_VAR}="{"on" if on else "off"}"')
+    lines = [l for l in lines if not re.match(rf"^\s*#?\s*(export\s+)?{var}=", l)]
+    lines.append(f'export {var}="{"on" if on else "off"}"')
     tmp = providers.CONFIG + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, providers.CONFIG)
-    os.environ[CONFIG_VAR] = "on" if on else "off"
+    os.environ[var] = "on" if on else "off"
+
+
+def commands_on():
+    """Whether the phone assistant may run commands on this computer:
+    `agx whatsapp commands on|off`."""
+    return _flag_on(CONFIG_VAR)
+
+
+def set_commands(on):
+    _set_flag(CONFIG_VAR, on)
+
+
+def autorun_on():
+    """Whether commands run with no yes/no confirmation: `agx whatsapp autorun
+    on|off` (or /autorun from the phone). Opt-in, and only matters while
+    commands are on."""
+    return _flag_on(AUTORUN_VAR)
+
+
+def set_autorun(on):
+    _set_flag(AUTORUN_VAR, on)
 
 
 def phone_tools():
@@ -408,6 +429,8 @@ class Chat:
         if kind == "run_command":
             if not commands_on():
                 return False
+            if autorun_on():                              # the user turned confirmations off
+                return True
             cmd = (args.get("command") or "").strip()
             prog = os.path.basename((cmd.split() or [""])[0])
             simple = bool(prog) and not SHELL_JOIN.search(cmd) and prog not in ASK_EVERY_TIME
@@ -467,8 +490,13 @@ class Chat:
         cmd, _, arg = text.partition(" ")
         cmd = cmd.lower()
         if cmd in ("/start", "/help"):
-            return send_text(self.jid, HELP + ("\n\n💻 I can also run commands on your computer; each one waits for "
-                                               "your *yes*." if commands_on() else ""))
+            extra = ""
+            if commands_on():
+                extra = ("\n\n💻 I can run commands on your computer. " +
+                         ("Auto-run is *on* — I run them with no confirmation (*/autorun off* to re-enable the "
+                          "yes/no)." if autorun_on() else
+                          "Each one waits for your *yes* / *always* / *no* (*/autorun on* to stop being asked)."))
+            return send_text(self.jid, HELP + extra)
         if cmd == "/new":
             d = load()
             d.get("chats", {}).pop(self.jid, None)
@@ -484,6 +512,20 @@ class Chat:
             return self.draw(arg.strip())
         if cmd in ("/get", "/file", "/send"):
             return self.get_file(arg.strip())
+        if cmd == "/autorun":
+            a = arg.strip().lower()
+            if a in ("on", "yes", "1", "true"):
+                set_commands(True)                        # autorun is meaningless without commands on
+                set_autorun(True)
+            elif a in ("off", "no", "0", "false"):
+                set_autorun(False)
+            if autorun_on():
+                return send_text(self.jid, "⚠️ *Auto-run is ON.* I now run every command with no confirmation — "
+                                           "including ones that can wipe or shut down the machine. Anyone who can "
+                                           "message this chat can control your computer. Turn it off any time with "
+                                           "*/autorun off*.")
+            return send_text(self.jid, "Auto-run is *off* — I ask before each command (dangerous ones always). "
+                                       "Turn on with */autorun on*.")
         if cmd.startswith("/") and cmd != "/stop":
             return send_text(self.jid, f"I don't know {cmd}. /help lists what I do.")
         if not text and not image:

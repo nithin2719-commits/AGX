@@ -93,6 +93,28 @@ pipe, redirect, `&&` or `$(…)` in it. Commands get no keyboard, so nothing
 interactive runs (`sudo` cannot prompt for a password). This is off by default;
 it stays off until you run the command above.
 
+Power actions use systemd, which needs no password here: "shut down" →
+`systemctl poweroff`, "restart" → `systemctl reboot`, "sleep" →
+`systemctl suspend`, "lock" → `hyprlock`. Plain `sudo`/`shutdown` will not work
+(sudo cannot prompt). **Turning the computer *on* from WhatsApp is not possible**
+— when it is off, nothing is running to receive your message; that needs
+Wake-on-LAN from another always-on device.
+
+#### Skipping the confirmation (auto-run)
+
+If the yes/no on every command is too much on your own machine, turn it off:
+
+```bash
+agx whatsapp autorun on          # off again with: agx whatsapp autorun off
+```
+
+or send **`/autorun on`** from the chat. With auto-run on, commands run with **no
+confirmation at all** — including `rm`, `shutdown` and the rest. That means
+anyone who can message your command chat can control your computer, so only use
+it if your phone and WhatsApp are well locked down, and turn it off with
+`/autorun off` the moment you want the prompts back. It is off by default, and
+only matters while commands are on.
+
 | Send | Does |
 |---|---|
 | any message | a reply from the assistant with its tools; the tools it used are listed under the answer |
