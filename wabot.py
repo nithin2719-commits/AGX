@@ -324,6 +324,18 @@ _ALWAYS = {"a", "always", "trust", "whitelist", "2"}
 _NO = {"n", "no", "nope", "cancel", "stop", "abort", "never", "dont", "don't", "✖", "❌", "3"}
 
 
+SHOT_INTENT = re.compile(r"screen\s*shot|scrn\s*shot|\bss\b|"
+                         r"\b(capture|grab|snap)\s+(the\s+|my\s+)?screen\b", re.I)
+
+
+def wants_shot(text):
+    """A plain-words request for a screenshot, so the gateway can send the real
+    picture itself instead of the assistant running a command (which can only
+    return text)."""
+    t = (text or "").strip().lower()
+    return t in ("ss", "shot", "screen") or bool(SHOT_INTENT.search(t))
+
+
 def answer_word(raw):
     """Map a free-text reply to 'y' / 'a' / 'n', or '' if it is neither."""
     r = (raw or "").strip().lower()
@@ -476,6 +488,8 @@ class Chat:
             return send_text(self.jid, f"I don't know {cmd}. /help lists what I do.")
         if not text and not image:
             return
+        if image is None and wants_shot(text):        # "take a screenshot" -> send the real picture, no command
+            return self.shot()
         self.reply(text, image)
 
     def reply(self, text, image=None):

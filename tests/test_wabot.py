@@ -179,6 +179,14 @@ class Helpers(unittest.TestCase):
             self.assertEqual(W.answer_word(no), "n")
         self.assertEqual(W.answer_word("maybe later"), "")
 
+    def test_wants_shot(self):
+        for yes in ("screenshot", "take a screenshot", "send me a screenshot", "ss", "capture my screen",
+                    "grab the screen", "snap screen"):
+            self.assertTrue(W.wants_shot(yes), yes)
+        for no in ("what's my uptime?", "get me the screen brightness", "kill chrome", "show my files",
+                   "what resolution is my screen"):
+            self.assertFalse(W.wants_shot(no), no)
+
     def test_wa_format_bold_and_headings(self):
         self.assertEqual(W.wa_format("**hi**"), "*hi*")
         self.assertEqual(W.wa_format("# Title"), "*Title*")
