@@ -52,6 +52,7 @@ SHELL_JOIN = tgbot.SHELL_JOIN
 
 HELP = ("I'm your AGX on WhatsApp. Ask me anything: I search the web, read pages, use the browser on your computer "
         "(I ask before I click or type), remember what you tell me and use your skills.\n\n"
+        "⚡ *!command* runs a shell command instantly (no AI): *!uptime*, *!systemctl poweroff* · "
         "📷 send a photo to ask about it · /shot a picture of your desktop · /img <prompt> draws a picture · "
         "/get <path> sends you a file from the computer · /routines · /run <routine> · /new starts a fresh chat · /stop")
 
@@ -545,9 +546,28 @@ class Chat:
             return send_text(self.jid, f"I don't know {cmd}. /help lists what I do.")
         if not text and not image:
             return
+        if image is None and text[:1] in ("!", "$"):  # !<command>: run it directly, no AI round-trip (fast)
+            return self.run_direct(text[1:].strip())
         if image is None and wants_shot(text):        # "take a screenshot" -> send the real picture, no command
             return self.shot()
         self.reply(text, image)
+
+    def run_direct(self, cmd):
+        """`!<command>`: run a shell command straight away, skipping the assistant
+        — the fast path. Still goes through the same gate (commands on, and the
+        yes/no unless auto-run is on)."""
+        if not commands_on():
+            return send_text(self.jid, "🔒 Commands are off. Turn on with */commands on*.")
+        if not cmd:
+            return send_text(self.jid, "Give a command, e.g. *!uptime*")
+        if not self.approve("run_command", {"command": cmd}):
+            return send_text(self.jid, "Okay, didn't run it.")
+        self._busy_once()
+        import agent
+        r = agent.run_command(cmd, os.path.expanduser("~"))
+        out = (r.get("stdout") or "").strip() or "(no output)"
+        tail = "" if r.get("exit") == 0 else f"\n_exit {r.get('exit')}_"
+        send_text(self.jid, f"```\n{out[:3500]}\n```{tail}")
 
     def reply(self, text, image=None):
         import agent

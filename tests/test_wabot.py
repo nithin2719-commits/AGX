@@ -138,6 +138,21 @@ class Approval(Base):
             c = W.Chat("x@s.whatsapp.net")
             self.assertFalse(c.approve("run_command", {"command": "ls"}))
 
+    def test_direct_bang_command_runs_without_the_model(self):
+        import agent
+        with mock.patch.object(W, "commands_on", lambda: True), \
+                mock.patch.object(W, "autorun_on", lambda: True), \
+                mock.patch.object(agent, "run_command", lambda cmd, cwd, *a, **k: {"stdout": "up 3 days", "exit": 0}):
+            c = W.Chat("x@s.whatsapp.net")
+            c.handle({"text": "!uptime"})                 # runs directly, output sent, no assistant
+            self.assertTrue(any("up 3 days" in t for _, t in self.texts))
+
+    def test_direct_command_refused_when_commands_off(self):
+        with mock.patch.object(W, "commands_on", lambda: False):
+            c = W.Chat("x@s.whatsapp.net")
+            c.handle({"text": "!rm -rf /"})
+            self.assertTrue(any("off" in t.lower() for _, t in self.texts))
+
     def test_dangerous_programs_asked_every_time(self):
         with mock.patch.object(W, "commands_on", lambda: True):
             c = W.Chat("x@s.whatsapp.net")

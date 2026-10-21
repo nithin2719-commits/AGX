@@ -118,6 +118,7 @@ only matters while commands are on.
 | Send | Does |
 |---|---|
 | any message | a reply from the assistant with its tools; the tools it used are listed under the answer |
+| `!uptime` / `!systemctl poweroff` | runs that shell command **directly, with no AI round-trip** — the fast path (still gated by commands on / your yes-no unless auto-run is on) |
 | a **photo** (with a question as the caption) | a vision model looks at it and answers |
 | `/shot` | a picture of your whole desktop (uses `grim`/`maim`/`scrot`/`spectacle`) |
 | `/get ~/Downloads/report.pdf` | sends you that file from the computer (90 MB max) |
