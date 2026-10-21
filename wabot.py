@@ -562,8 +562,7 @@ class Chat:
             return send_text(self.jid, "Give a command, e.g. *!uptime*")
         if not self.approve("run_command", {"command": cmd}):
             return send_text(self.jid, "Okay, didn't run it.")
-        self._busy_once()
-        import agent
+        import agent                                   # no typing indicator: the command is instant
         r = agent.run_command(cmd, os.path.expanduser("~"))
         out = (r.get("stdout") or "").strip() or "(no output)"
         tail = "" if r.get("exit") == 0 else f"\n_exit {r.get('exit')}_"
