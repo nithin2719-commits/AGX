@@ -200,6 +200,42 @@ class WhoItAnswers(Base):
         self.assertEqual(self.texts, [])
 
 
+class Alerts(unittest.TestCase):
+    """Proactive battery/disk alerts: fire once on crossing a threshold, and
+    again only after recovering."""
+
+    def test_disk_full_alerts_once_then_again_after_recovery(self):
+        sent = []
+        def full(p="/"): return 97
+        def ok(p="/"): return 80
+        with mock.patch.object(W, "notify_owner", lambda t: sent.append(t) or True), \
+                mock.patch.object(W, "_battery", lambda: (None, None)):
+            seen = {}
+            with mock.patch.object(W, "_disk_used_pct", full):
+                W._check_alerts(seen)
+                W._check_alerts(seen)                 # still full -> no repeat
+            self.assertEqual(len(sent), 1)
+            self.assertIn("Disk", sent[0])
+            with mock.patch.object(W, "_disk_used_pct", ok):
+                W._check_alerts(seen)                 # recovered -> reset
+            with mock.patch.object(W, "_disk_used_pct", full):
+                W._check_alerts(seen)                 # crosses again -> alert
+            self.assertEqual(len(sent), 2)
+
+    def test_battery_low_only_while_discharging(self):
+        sent = []
+        with mock.patch.object(W, "notify_owner", lambda t: sent.append(t) or True), \
+                mock.patch.object(W, "_disk_used_pct", lambda p="/": 50):
+            seen = {}
+            with mock.patch.object(W, "_battery", lambda: (10, "Charging")):
+                W._check_alerts(seen)                 # low but charging -> no alert
+            self.assertEqual(sent, [])
+            with mock.patch.object(W, "_battery", lambda: (10, "Discharging")):
+                W._check_alerts(seen)
+            self.assertEqual(len(sent), 1)
+            self.assertIn("Battery", sent[0])
+
+
 class Helpers(unittest.TestCase):
     def test_answer_word(self):
         for yes in ("y", "yes", "YES", "ok", "👍", "run it now"):

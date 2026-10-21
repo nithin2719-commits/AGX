@@ -25,7 +25,7 @@ first - the same gate as the Telegram side. /shot sends a picture of your
 desktop, /img draws one, /routines and /run work with your routines, /new starts
 a fresh chat, /stop stops the reply in progress.
 """
-import fcntl, json, os, queue, re, secrets, shutil, subprocess, tempfile, threading, time
+import fcntl, glob, json, os, queue, re, secrets, shutil, subprocess, tempfile, threading, time
 
 import providers
 import tgbot  # single source of truth for the dangerous-command list and shell markers
@@ -44,6 +44,10 @@ PAIR_MINUTES = 10
 STEPS = 16
 CONFIG_VAR = "WHATSAPP_COMMANDS"
 AUTORUN_VAR = "WHATSAPP_AUTORUN"  # run commands with no yes/no confirmation (opt-in, needs commands on)
+ALERTS_VAR = "WHATSAPP_ALERTS"    # proactive alerts (battery/disk); on unless turned off
+ALERT_INTERVAL = 120              # seconds between health checks
+BATTERY_LOW = 15                  # % (and discharging) to warn at
+DISK_FULL = 95                    # % used on / to warn at
 
 # Programs "always" never covers and the shell markers that make a command
 # "asked every time": shared with the Telegram gateway so the two never drift.
@@ -53,7 +57,8 @@ SHELL_JOIN = tgbot.SHELL_JOIN
 HELP = ("I'm your AGX on WhatsApp. Ask me anything: I search the web, read pages, use the browser on your computer "
         "(I ask before I click or type), remember what you tell me and use your skills.\n\n"
         "⚡ *!command* runs a shell command instantly (no AI): *!uptime*, *!systemctl poweroff* · "
-        "/status a quick laptop health card (battery, disk, RAM, temp) · "
+        "/status a quick laptop health card (battery, disk, RAM, temp) · /alerts on|off (I warn you about low "
+        "battery / full disk) · "
         "📷 send a photo to ask about it · /shot a picture of your desktop · /img <prompt> draws a picture · "
         "/get <path> sends you a file from the computer · /routines · /run <routine> · /new starts a fresh chat · /stop")
 
@@ -134,6 +139,102 @@ def autorun_on():
 
 def set_autorun(on):
     _set_flag(AUTORUN_VAR, on)
+
+
+def alerts_on():
+    """Proactive alerts (battery, disk) to your chat: on unless turned off."""
+    value = os.environ.get(ALERTS_VAR, "")
+    try:
+        with open(providers.CONFIG, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(rf"\s*(?:export\s+)?{ALERTS_VAR}=[\"']?([A-Za-z0-9]*)", line)
+                if m:
+                    value = m.group(1)
+    except OSError:
+        pass
+    return value.lower() not in ("0", "off", "no", "false")
+
+
+def set_alerts(on):
+    _set_flag(ALERTS_VAR, on)
+
+
+# ------------------------------------------------------------------ proactive alerts
+def notify_owner(text):
+    """Send a message to your chat without being asked (an alert). Needs the
+    gateway connected. Returns True if it went out."""
+    if BRIDGE is None or not GATEWAY.is_set():
+        return False
+    jid = load().get("self_jid") or load().get("me")
+    if not jid:
+        return False
+    send_text(jid, text)
+    return True
+
+
+def _battery():
+    caps = sorted(glob.glob("/sys/class/power_supply/BAT*/capacity"))
+    if not caps:
+        return None, None
+    try:
+        cap = int(open(caps[0]).read().strip())
+        status = open(os.path.join(os.path.dirname(caps[0]), "status")).read().strip()
+        return cap, status
+    except (OSError, ValueError):
+        return None, None
+
+
+def _disk_used_pct(path="/"):
+    try:
+        s = os.statvfs(path)
+        return round(100 * (s.f_blocks - s.f_bfree) / s.f_blocks) if s.f_blocks else None
+    except OSError:
+        return None
+
+
+def _disk_free_h(path="/"):
+    try:
+        free = os.statvfs(path).f_bavail * os.statvfs(path).f_frsize
+    except OSError:
+        return "?"
+    for unit in ("B", "K", "M", "G"):
+        if free < 1024:
+            return f"{free:.0f}{unit}"
+        free /= 1024
+    return f"{free:.0f}T"
+
+
+def _check_alerts(seen):
+    """One pass: alert on a crossed threshold, once, until it recovers."""
+    cap, status = _battery()
+    if cap is not None:
+        if status == "Discharging" and cap <= BATTERY_LOW:
+            if not seen.get("batlow"):
+                notify_owner(f"🔋 *Battery low* — {cap}% and discharging. Plug in soon.")
+                seen["batlow"] = True
+        elif status != "Discharging" or cap >= BATTERY_LOW + 10:
+            seen["batlow"] = False
+    pct = _disk_used_pct("/")
+    if pct is not None:
+        if pct >= DISK_FULL:
+            if not seen.get("diskfull"):
+                notify_owner(f"💾 *Disk almost full* — {pct}% used on /, only {_disk_free_h()} free. Time to clean up.")
+                seen["diskfull"] = True
+        elif pct < DISK_FULL - 5:
+            seen["diskfull"] = False
+
+
+def _alert_monitor(stop=None):
+    seen = {}
+    while not (stop and stop.is_set()):
+        if alerts_on() and GATEWAY.is_set():
+            try:
+                _check_alerts(seen)
+            except Exception:
+                pass
+            time.sleep(ALERT_INTERVAL)
+        else:
+            time.sleep(5)                             # gateway not up yet; look again soon
 
 
 def phone_tools():
@@ -526,6 +627,15 @@ class Chat:
             return self.shot()
         if cmd in ("/status", "/sys", "/health"):
             return self.status_report()
+        if cmd == "/alerts":
+            a = arg.strip().lower()
+            if a in ("on", "yes", "1", "true"):
+                set_alerts(True)
+            elif a in ("off", "no", "0", "false"):
+                set_alerts(False)
+            return send_text(self.jid, "🔔 Alerts are *on* — I'll warn you about low battery and a full disk. "
+                             "*/alerts off* to stop." if alerts_on() else
+                             "🔕 Alerts are *off*. */alerts on* for battery/disk warnings.")
         if cmd == "/run":
             return self.run_routine(arg.strip())
         if cmd in ("/img", "/draw", "/image"):
@@ -786,6 +896,10 @@ def dispatch(ev):
     text = (ev.get("text") or "").strip()
     if not jid:
         return
+    if ev.get("self") and load().get("self_jid") != jid:    # remember the chat to send alerts to
+        d = load()
+        d["self_jid"] = jid
+        save(d)
     if not is_owner(ev):
         # Not the owner: the only thing we ever act on is a correct pairing code
         # (sent from the chat to be added). Strangers get no reply at all.
@@ -841,6 +955,7 @@ def start_gateway():
     """Run the gateway on a thread of the dashboard service, when linked."""
     if deps_ready() and linked() and os.environ.get("AGX_WHATSAPP", "1") != "0":
         threading.Thread(target=serve, daemon=True, name="whatsapp").start()
+        threading.Thread(target=_alert_monitor, daemon=True, name="wa-alerts").start()
 
 
 def status():

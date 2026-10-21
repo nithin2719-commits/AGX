@@ -2549,6 +2549,12 @@ def cmd_whatsapp(words):
                       "[dim]turn it off: agx whatsapp autorun off[/dim]")
         else:
             con.print("  [mute]auto-run is off[/mute] [dim]· each command waits for your reply · agx whatsapp autorun on[/dim]")
+    elif act == "alerts":
+        if len(words) > 1 and words[1].lower() in ("on", "off"):
+            wa.set_alerts(words[1].lower() == "on")
+        con.print("  [ok]alerts are on[/ok]: AGX warns you on WhatsApp about low battery and a full disk. "
+                  "[dim]agx whatsapp alerts off[/dim]" if wa.alerts_on()
+                  else "  [mute]alerts are off[/mute] [dim]· agx whatsapp alerts on[/dim]")
     elif act == "pair":
         if not wa.deps_ready():
             die("install the helper first: agx whatsapp setup")
@@ -2600,7 +2606,8 @@ def cmd_whatsapp(words):
         con.print("[mute]answering WhatsApp here · Ctrl+C stops[/mute]")
         con.print(wa.serve())
     else:
-        die("agx whatsapp setup | pair | code | status | commands on|off | autorun on|off | unpair [jid] | logout | run")
+        die("agx whatsapp setup | pair | code | status | commands on|off | autorun on|off | alerts on|off | "
+            "unpair [jid] | logout | run")
 
 
 def _git(args):
