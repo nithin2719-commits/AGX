@@ -40,7 +40,7 @@ KEY="$(printf '%s' "$KEY" | tr -d '[:space:]')"
 [ -z "$KEY" ] && { echo "nothing entered - aborted."; exit 1; }
 case "$KEY" in
   "$PREFIX"*) : ;;
-  *) echo "that does not look like a $WHICH key (should start with $PREFIX)"; exit 1 ;;
+  *) echo "note: that doesn't start with \"$PREFIX\" - saving it anyway, the check below will tell you if it works." ;;
 esac
 
 # Replace any previous line for this provider (commented or not).
