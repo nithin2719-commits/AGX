@@ -41,7 +41,8 @@ import readline from 'readline';
 
 const AUTH_DIR = process.argv[2] || process.env.AGX_WA_AUTH || './auth';
 
-const note = (...a) => process.stderr.write('[wa] ' + a.join(' ') + '\n');
+const clock = () => new Date().toISOString().slice(11, 23); // HH:MM:SS.mmm
+const note = (...a) => process.stderr.write(`[wa ${clock()}] ` + a.join(' ') + '\n');
 const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
 
 // Baileys wants a pino-shaped logger; a silent no-op keeps stdout clean.
@@ -176,6 +177,8 @@ async function connect() {
             note('image download failed:', e.message);
           }
         }
+        const age = ts ? (Math.floor(Date.now() / 1000) - ts) : '?';
+        note('recv', text.length + 'ch' + (image ? '+img' : ''), 'age=' + age + 's'); // metadata only, never content
         emit({
           type: 'message',
           from: jid,
@@ -224,6 +227,7 @@ rl.on('line', async (line) => {
     if (op.op === 'send') {
       const r = await sock.sendMessage(op.to, { text: String(op.text || '') });
       if (r && r.key && r.key.id) markSent(r.key.id);
+      note('sent reply');
       emit({ type: 'sent', to: op.to });
     } else if (op.op === 'sendImage') {
       const r = await sock.sendMessage(op.to, { image: fs.readFileSync(op.path), caption: op.caption || '' });

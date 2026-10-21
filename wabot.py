@@ -53,6 +53,7 @@ SHELL_JOIN = tgbot.SHELL_JOIN
 HELP = ("I'm your AGX on WhatsApp. Ask me anything: I search the web, read pages, use the browser on your computer "
         "(I ask before I click or type), remember what you tell me and use your skills.\n\n"
         "⚡ *!command* runs a shell command instantly (no AI): *!uptime*, *!systemctl poweroff* · "
+        "/status a quick laptop health card (battery, disk, RAM, temp) · "
         "📷 send a photo to ask about it · /shot a picture of your desktop · /img <prompt> draws a picture · "
         "/get <path> sends you a file from the computer · /routines · /run <routine> · /new starts a fresh chat · /stop")
 
@@ -67,6 +68,19 @@ COMMANDS_NOTE = ("You are answering on the user's phone, over WhatsApp. run_comm
                  "which sends the actual picture. Run exactly what the task needs, one step at a time, never anything "
                  "destructive they did not ask for, and nothing interactive (commands get no keyboard). Then say "
                  "briefly what happened, with the relevant output.")
+
+
+STATUS_SCRIPT = r"""
+echo "📟 *$(hostname)*"
+up=$(uptime -p 2>/dev/null | sed 's/^up //'); echo "⏱ ${up:-$(awk '{print int($1/3600)"h"}' /proc/uptime)}"
+b=$(cat /sys/class/power_supply/BAT*/capacity 2>/dev/null | head -1)
+[ -n "$b" ] && echo "🔋 ${b}% ($(cat /sys/class/power_supply/BAT*/status 2>/dev/null | head -1))"
+echo "💾 $(df -h / | awk 'NR==2{print $4" free, "$5" used"}')"
+echo "🧠 $(free -h | awk '/Mem:/{print $3" / "$2}')"
+echo "📊 load $(cut -d' ' -f1-3 /proc/loadavg)"
+t=$(sensors 2>/dev/null | awk 'match($0,/\+[0-9]+\.[0-9]/){print substr($0,RSTART+1,RLENGTH-1); exit}')
+[ -n "$t" ] && echo "🌡 ${t}°C"
+"""
 
 
 def _flag_on(var):
@@ -510,6 +524,8 @@ class Chat:
             return send_text(self.jid, routines_text())
         if cmd in ("/shot", "/screen", "/screenshot"):
             return self.shot()
+        if cmd in ("/status", "/sys", "/health"):
+            return self.status_report()
         if cmd == "/run":
             return self.run_routine(arg.strip())
         if cmd in ("/img", "/draw", "/image"):
@@ -637,6 +653,12 @@ class Chat:
         if err:
             return send_text(self.jid, f"No picture: {err}")
         send_image(self.jid, path, "your desktop")
+
+    def status_report(self):
+        """/status: a quick laptop health card — no AI, read-only."""
+        import agent
+        r = agent.run_command(STATUS_SCRIPT, os.path.expanduser("~"), timeout=15)
+        send_text(self.jid, (r.get("stdout") or "").strip() or "Couldn't read system status.")
 
     def get_file(self, arg):
         """/get <path>: send a file from the computer to this chat."""
