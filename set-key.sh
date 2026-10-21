@@ -13,15 +13,22 @@ if [ -z "$WHICH" ]; then
   echo "Which key are you adding?"
   echo "  1) NVIDIA NIM   (recommended - ~40 req/min, 100+ models)"
   echo "  2) OpenRouter   (20 req/min, 50/day under \$10 credits)"
+  echo "  3) Groq         (fastest replies, free tier - great for the phone assistant)"
+  echo "  4) Cerebras     (very fast gpt-oss-120b, free daily tokens)"
   printf '> '
   read -r n
-  case "$n" in 1) WHICH=nvidia ;; 2) WHICH=openrouter ;; *) echo "pick 1 or 2"; exit 1 ;; esac
+  case "$n" in
+    1) WHICH=nvidia ;; 2) WHICH=openrouter ;; 3) WHICH=groq ;; 4) WHICH=cerebras ;;
+    *) echo "pick 1-4"; exit 1 ;;
+  esac
 fi
 
 case "$WHICH" in
   nvidia)     VAR=NVIDIA_API_KEY;     PREFIX="nvapi-";  SITE="https://build.nvidia.com" ;;
   openrouter) VAR=OPENROUTER_API_KEY; PREFIX="sk-or-";  SITE="https://openrouter.ai/keys" ;;
-  *) echo "usage: set-key.sh [nvidia|openrouter]"; exit 1 ;;
+  groq)       VAR=GROQ_API_KEY;       PREFIX="gsk_";    SITE="https://console.groq.com/keys" ;;
+  cerebras)   VAR=CEREBRAS_API_KEY;   PREFIX="csk-";    SITE="https://cloud.cerebras.ai" ;;
+  *) echo "usage: set-key.sh [nvidia|openrouter|groq|cerebras]"; exit 1 ;;
 esac
 
 echo "Get a free key at: $SITE"
