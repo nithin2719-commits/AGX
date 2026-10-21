@@ -31,6 +31,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   jidNormalizedUser,
   downloadMediaMessage,
+  makeCacheableSignalKeyStore,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import fs from 'fs';
@@ -76,13 +77,24 @@ async function connect() {
   }
 
   sock = makeWASocket({
-    auth: state,
+    auth: {
+      creds: state.creds,
+      // caching the signal keys keeps decryption consistent and fast (fewer
+      // "Bad MAC" session races on the self chat).
+      keys: makeCacheableSignalKeyStore(state.keys, logger),
+    },
     version,
     logger,
-    printQRInTerminal: false, // we render it ourselves, to stderr
-    markOnlineOnConnect: false, // do not steal presence from your phone
+    printQRInTerminal: false,      // we render it ourselves, to stderr
+    markOnlineOnConnect: false,    // do not steal presence from your phone
     syncFullHistory: false,
+    shouldSyncHistoryMessage: () => false,
     browser: Browsers.appropriate('AGX'),
+    keepAliveIntervalMs: 15000,    // ping often so WhatsApp doesn't drop us (the 408 loop)
+    connectTimeoutMs: 60000,
+    retryRequestDelayMs: 2000,
+    maxMsgRetryCount: 5,
+    getMessage: async () => undefined,
   });
 
   sock.ev.on('creds.update', saveCreds);
