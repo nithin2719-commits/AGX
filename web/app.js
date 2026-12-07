@@ -14,7 +14,8 @@ const STATE = {working: 'Working', idle: 'Idle', done: 'Done', nocommit: 'No com
   stopped: 'Stopped', error: 'Error', waiting: 'Waiting for the project'};
 const WIDE = matchMedia('(min-width: 961px)');
 
-let DATA = [], MODELS = {}, SET = {}, BUSY = false, TICKING = false, LOADED = false;
+let DATA = [], MODELS = {}, SET = {}, CYCLE = null, BUSY = false, TICKING = false, LOADED = false;
+let WHO = '';                // first name to greet, from the computer's account
 let VIEW = 'chat';           // chat | images | crew | api | proj
 let SEL = null;              // project in the address (#/p/name)
 const CHAT = {};             // project -> [{who, text, err, pending}]
@@ -97,7 +98,7 @@ function runAct(a, p) {
 
 // ---------------------------------------------------------------- routing
 // #/ chat · #/c/<id> a saved chat · #/images · #/crew · #/api · #/p/<crew repo>
-// #/projects · #/project/<slug> · #/routines · #/compare · #/remote
+// #/projects · #/project/<slug> · #/routines · #/compare · #/remote · #/phone · #/computer
 function route() {
   const raw = location.hash.slice(1) || '/';
   if (raw.startsWith('/p/')) { VIEW = 'proj'; SEL = decodeURIComponent(raw.slice(3)); }
@@ -110,6 +111,8 @@ function route() {
   else if (raw === '/routines') VIEW = 'routines';
   else if (raw === '/compare') VIEW = 'compare';
   else if (raw === '/remote') VIEW = 'remote';
+  else if (raw === '/phone') VIEW = 'phone';
+  else if (raw === '/computer') VIEW = 'computer';
   else if (raw === '/crew') VIEW = 'crew';
   else if (raw === '/images') VIEW = 'images';
   else if (raw === '/api') VIEW = 'api';
@@ -117,20 +120,24 @@ function route() {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'remote'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'remote', 'phone', 'computer'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
   const nav = VIEW === 'project' ? 'projects' : VIEW;
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
   closeMenu(); closeModal();
   if (!WIDE.matches) setSide(false);
-  if (VIEW === 'chat') { wsRefresh(); if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
+  if (VIEW === 'chat') { wsRefresh(); if (deckOn()) { deckClock(); hudFetch(); } if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
   if (VIEW === 'images') loadGallery(true);
   if (VIEW === 'api') { renderApi(); wsRefresh(); }
   if (VIEW === 'projects') { renderProjects(); loadProjects(); }
   if (VIEW === 'routines') { renderRoutines(); loadRoutines(); }
   if (VIEW === 'remote') rcLoad();
+  if (VIEW === 'phone') phLoad();
+  if (VIEW === 'computer') pcLoad();
   if (VIEW === 'compare') { wsRefresh(); renderComparePicked(); if (WIDE.matches) $('#cmpq').focus({preventScroll: true}); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
+  railInd();
+  viewIn();
 }
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
@@ -196,9 +203,8 @@ function parseProg(line) {
 function renderSideAgents() {
   setHTML($('#sideagents'), AGENTS.map(a => {
     const n = agentNow(a), on = n.on.length > 0;
-    return `<button class="srow agent${on ? ' working' : ''}" data-do="goAgent" data-agent="${a}"
-        aria-label="${NAME[a]}: ${esc(n.line)}">${av(a, on)}
-      <span class="st"><b>${NAME[a]}</b><small>${esc(n.line)}</small></span></button>`;
+    return `<button class="ragent t-${a}${on ? ' working' : ''}" data-do="goAgent" data-agent="${a}"
+        aria-label="${NAME[a]}: ${esc(n.line)}" data-tip="${NAME[a]} · ${esc(n.line)}">${av(a, on)}</button>`;
   }).join(''));
 }
 function renderSideProjects() {
@@ -239,6 +245,28 @@ function renderBadge() {
 }
 
 // ---------------------------------------------------------------- crew
+// Every sweep keeps time with the page, not with its element: a working
+// agent's card drawn again (its "ago" text changed) picks up at the same
+// angle instead of jumping back, and all sweeps turn together.
+function syncSweeps() {
+  if (!document.getAnimations) return;
+  document.getAnimations().forEach(a => { if (a.animationName === 'borderangle' && a.startTime !== 0) a.startTime = 0; });
+}
+// The last scheduled cycle, one chip per project: a planning meeting (and how
+// many tasks it agreed), work, nothing to do, or the problem it hit.
+function renderCycle() {
+  const el = $('#crewcycle'), c = CYCLE;
+  if (!el) return;
+  el.hidden = !(c && c.projects && c.projects.length);
+  if (el.hidden) return;
+  const when = new Date(c.at * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'});
+  const chip = p => {
+    const what = p.problem ? 'problem' : p.did === 'meeting' ? `meeting → ${plural(p.made || 0, 'task')}`
+      : p.did === 'nothing' ? 'nothing to do' : `worked · ${p.waiting} waiting`;
+    return `<span class="cy${p.problem ? ' bad' : p.did === 'meeting' && p.made ? ' ok' : ''}"${p.problem ? ` title="${esc(p.problem)}"` : ''}><b>${esc(p.name)}</b>${esc(what)}</span>`;
+  };
+  setHTML(el, `<span class="cy-k">${c.done ? 'Last auto cycle' : 'Auto cycle running'} · ${esc(when)}</span>${c.projects.map(chip).join('')}`);
+}
 function renderCrew() {
   if (!DATA.length) {
     setHTML($('#now'), 'No repos yet');
@@ -260,6 +288,7 @@ function renderCrew() {
     setHTML($('#now'), lead);
     setHTML($('#nowsub'), sub + bits.join(' · '));
   }
+  renderCycle();
   setHTML($('#crewagents'), AGENTS.map(a => {
     const n = agentNow(a), on = n.on.length > 0, s = n.last && n.last.s;
     const bad = s && (s.state === 'error' || s.state === 'nocommit');
@@ -855,8 +884,6 @@ function setMode(mode) {
   $('#cmode').setAttribute('aria-controls', img ? 'imgmenu' : 'modemenu');
   $('#cattach').dataset.tip = img ? 'Remix a picture' : 'Attach an image';
   renderChatProject();               // the placeholder and greeting, for this mode and project
-  setText($('#dockhint'), img ? 'Enter draws · pick the engine and shape from the menu'
-    : 'Enter sends · Shift+Enter for a new line · /img draws · Esc stops');
   closeMenu();
   renderTasks();
   renderWhy();
@@ -1038,7 +1065,8 @@ function thinkHTML(m) {
   return `<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim" data-verb>${esc(VERB[0])}…</span>
     <small>${m.model ? esc(viaRef(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
 }
-const TOOL_ICON = {web_search: 'search', read_url: 'ext', browser: 'globe', remember: 'ai', use_skill: 'file', run_code: 'play'};
+const TOOL_ICON = {web_search: 'search', read_url: 'ext', browser: 'globe', remember: 'ai', use_skill: 'file', run_code: 'play',
+  computer: 'monitor'};
 function toolLabel(t) {
   const a = t.args || {};
   if (t.name === 'browser') {
@@ -1050,6 +1078,10 @@ function toolLabel(t) {
   }
   if (t.name === 'web_search') return `Searching “${short(a.query || '', 60)}”…`;
   if (t.name === 'read_url') { try { return `Reading ${new URL(a.url).hostname}…`; } catch (e) { return 'Reading a page…'; } }
+  if (t.name === 'computer') return ({status: 'Checking the computer', screenshot: 'Taking a screenshot', lock: 'Locking the screen',
+    volume: `Setting the volume to ${a.value}%`, brightness: `Setting the brightness to ${a.value}%`, mute: 'Muting',
+    play_pause: 'Play / pause', next: 'Next track', previous: 'Previous track', sleep: 'Putting it to sleep',
+    reboot: 'Restarting', poweroff: 'Shutting down'}[a.action] || 'Using the computer') + '…';
   if (t.name === 'remember') return 'Remembering…';
   if (t.name === 'use_skill') return `Loading the ${a.name || ''} skill…`;
   return t.name + '…';
@@ -1084,7 +1116,8 @@ function msgHTML(m, i) {
   if (m.role === 'user') {
     const edit = m.kind === 'text' && i === lastOf('user') && !WS.busy
       ? `<div class="wacts you-acts"><button data-do="editMsg" data-i="${i}">${ic('pen')}Edit</button></div>` : '';
-    return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : m.skill ? `<span class="ytag">${ic('file')}${esc(m.skill)} skill</span>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
+    return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : m.skill ? `<span class="ytag">${ic('file')}${esc(m.skill)} skill</span>` : ''}${m.files ? `<div class="ufiles">${m.files.map(f =>
+      `<span class="fchip">${ic('doc')}<b>${esc(f.name)}</b><small>${esc(fsize(f.size || 0))}</small></span>`).join('')}</div>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
       ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>${edit ? edit + '</div>' : ''}`;
   }
   const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
@@ -1106,7 +1139,12 @@ function msgHTML(m, i) {
 }
 function renderWsLog() {
   const el = $('#wslog'), seen = WS.rendered || 0;
-  $('#chat').classList.toggle('is-empty', WS.log.length === 0);
+  const home = WS.log.length === 0;
+  $('#chat').classList.toggle('is-empty', home);
+  if ($('#view-chat').classList.contains('home') !== home) {
+    $('#view-chat').classList.toggle('home', home);
+    if (home && typeof hudFetch === 'function') { deckClock(); hudFetch(); }
+  }
   el.innerHTML = WS.log.map(msgHTML).join('');
   $$('[data-i]', el).forEach(x => { if (+x.dataset.i >= seen && x.parentNode === el) x.classList.add('enter'); });
   $$('.youwrap', el).forEach(x => { const m = x.querySelector('[data-i]'); if (m && +m.dataset.i >= seen) x.classList.add('enter'); });
@@ -1160,7 +1198,7 @@ async function loadChats() {
 function saveChat() {
   const kept = u => typeof u === 'string' && u.startsWith('/media/');
   const log = WS.log.filter(m => !m.streaming && !m.pending).map(m => ({role: m.role, content: m.content, model: m.model,
-    tier: m.tier, kind: m.kind, err: m.err, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill,
+    tier: m.tier, kind: m.kind, err: m.err, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill, files: m.files,
     tools: m.tools && m.tools.map(t => ({name: t.name, label: t.label, err: t.err, sources: t.sources})),
     image: kept(m.image) ? m.image : undefined, imgGone: !!((m.image && !kept(m.image)) || m.imgGone)}));
   if (!log.length) return;
@@ -1171,7 +1209,7 @@ function saveChat() {
   let c = CHATS.find(x => x.id === WS.id);
   if (!c) {
     const first = log.find(m => m.role === 'user');
-    c = {id: WS.id, title: short((first && first.content) || 'Image chat', 60)};
+    c = {id: WS.id, title: short((first && (first.content || (first.files || []).map(f => f.name).join(', '))) || 'Image chat', 60)};
     CHATS.unshift(c);
   }
   c.log = log; c.at = Date.now();
@@ -1214,16 +1252,30 @@ function dayLabel(t) {
   const days = Math.floor((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
   return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? 'This week' : 'Earlier';
 }
+// Pinned chats (this browser only) sit above the rest; the panel's search box
+// narrows both to titles that contain what you type.
+const PINS = new Set(STORE.get('agx.pins', []));
+function chatRow(c) {
+  const pinned = PINS.has(c.id);
+  return `<div class="chatrow${pinned ? ' pinned' : ''}">
+      <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
+        ${c.project ? `<span class="chat-ic" title="In ${esc(projName(c.project))}">${ic('folder')}</span>` : c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : c.source === 'telegram' ? `<span class="chat-ic" title="From Telegram">${ic('send')}</span>` : c.source === 'whatsapp' ? `<span class="chat-ic" title="From WhatsApp">${ic('phone')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : `<span class="chat-ic">${ic('chat')}</span>`}<span class="nm">${esc(c.title)}</span></a>
+      <button class="ibtn pin" data-do="pinChat" data-id="${esc(c.id)}" aria-pressed="${pinned}" aria-label="${pinned ? 'Unpin' : 'Pin'} chat ${esc(c.title)}">${ic('pin')}</button>
+      <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
+}
 function renderSideChats() {
+  const q = ($('#chatq') ? $('#chatq').value : '').trim().toLowerCase();
+  const hit = c => !q || (c.title || '').toLowerCase().includes(q);
+  const pins = CHATS.filter(c => PINS.has(c.id) && hit(c));
+  $('#pinsec').hidden = !pins.length;
+  setHTML($('#sidepins'), pins.map(chatRow).join(''));
+  const rest = CHATS.filter(c => !PINS.has(c.id) && hit(c)).slice(0, q ? 60 : 30);
   let group = '';
-  setHTML($('#sidechats'), CHATS.length ? CHATS.slice(0, 30).map(c => {
+  setHTML($('#sidechats'), rest.length ? rest.map(c => {
     const g = dayLabel(c.at || Date.now()), head = g !== group ? `<p class="side-day">${g}</p>` : '';
     group = g;
-    return head + `<div class="chatrow">
-      <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
-        ${c.project ? `<span class="chat-ic" title="In ${esc(projName(c.project))}">${ic('folder')}</span>` : c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : c.source === 'telegram' ? `<span class="chat-ic" title="From Telegram">${ic('send')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : ''}<span class="nm">${esc(c.title)}</span></a>
-      <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
-  }).join('') : '<p class="side-empty">Your chats show up here.</p>');
+    return head + chatRow(c);
+  }).join('') : `<p class="side-empty">${q ? `No chat titles match “${esc(q)}”.` : 'Your chats show up here.'}</p>`);
 }
 function newChat() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
@@ -1247,28 +1299,30 @@ function stopGen() {
 async function wsSend() {
   if (WS.busy && WS.ctrl) { stopGen(); return; }
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
-  const ta = $('#wsq'), text = ta.value.trim(), image = WS.image && WS.image.url;
-  if (!text && !image) { ta.focus(); return; }
+  const ta = $('#wsq'), text = ta.value.trim(), image = WS.image && WS.image.url, files = WS.files.slice();
+  if (!text && !image && !files.length) { ta.focus(); return; }
+  micStop();
   const cmd = text.match(/^\/(img|image|imagine|draw)\b\s*([\s\S]*)$/i);
   if (WS.mode === 'image' || cmd) { imgSend(cmd ? cmd[2].trim() : text); return; }
   let ask = text, skill = '';
   const sm = text.match(/^\/([\w-]+)\s+([\s\S]+)$/);
   if (sm && (ASSIST.skills || []).some(x => x.name === sm[1])) { skill = sm[1]; ask = sm[2].trim(); }
   closeMenu(); closeSlash();
-  const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && m.content)
-    .slice(-14).map(m => ({role: m.role, content: m.content}));
+  const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && (m.content || m.files))
+    .slice(-14).map(m => ({role: m.role, content: withFiles(m.content, m.files)}));
   const pending = {role: 'assistant', content: '', kind: 'text', streaming: true, t0: Date.now()};
-  WS.log.push({role: 'user', content: ask, image, kind: 'text', skill: skill || undefined}, pending);
+  WS.log.push({role: 'user', content: ask, image, kind: 'text', skill: skill || undefined, files: files.length ? files : undefined}, pending);
   const at = WS.log.length - 1;
   ta.value = '';
   grow(ta);
   unattach();
+  WS.files = []; renderFiles();
   WS.stick = true;
   renderWsLog();
   WS.busy = true; WS.stopped = false;
   WS.ctrl = new AbortController();
   syncSend();
-  const msgs = history.concat([{role: 'user', content: ask}]);
+  const msgs = history.concat([{role: 'user', content: withFiles(ask, files)}]);
   // Stream one attempt; return true if any text arrived. A model that answers
   // nothing or a dropped connection is not a dead end — we fall back to Auto.
   const once = async body => {
@@ -1600,7 +1654,7 @@ function unattach() {
 }
 function syncSend() {
   const b = $('#composer .c-send'), stop = !!(WS.busy && WS.ctrl);
-  b.disabled = !stop && (WS.busy || !($('#wsq').value.trim() || WS.image));
+  b.disabled = !stop && (WS.busy || !($('#wsq').value.trim() || WS.image || (WS.files || []).length));
   if (b.classList.contains('stop') !== stop) {
     b.classList.toggle('stop', stop);
     b.innerHTML = `<svg class="i"><use href="#i-${stop ? 'stop' : 'up'}"/></svg>`;
@@ -1739,15 +1793,17 @@ function renderChatProject() {
   tag.hidden = !p;
   if (p) { tag.href = '#/project/' + encodeURIComponent(p); setHTML(tag, ic('folder') + esc(projName(p))); }
   const info = p && (PJ.list || []).find(x => x.slug === p), h = new Date().getHours();
-  setText($('#greeth'), p ? projName(p) : h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
+  const hi = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  setText($('#greeth'), p ? projName(p) : WHO ? `${hi}, ${WHO}` : hi);
   if (WS.mode === 'image') {
     $('#wsq').placeholder = WS.image ? 'What should change in this picture?' : 'Describe an image…';
     setText($('#greetp'), 'Describe a picture and AGX draws it with the best free engine. Attach one to remix it.');
     return;
   }
   $('#wsq').placeholder = p ? `Ask inside ${projName(p)}…` : 'Message AGX…';
-  setText($('#greetp'), !p ? 'Your own free models, picked for the job. Choose what you\'re working on below.'
-    : info && info.goal ? info.goal : 'Ask anything. AGX reads this project\'s goal, notes and files, and keeps notes as it goes.');
+  $('#decklive').hidden = !!p;
+  if (!p) { if (typeof hudRender === 'function') hudRender(); return; }
+  setText($('#greetp'), info && info.goal ? info.goal : 'Ask anything. AGX reads this project\'s goal, notes and files, and keeps notes as it goes.');
 }
 
 // ---------------------------------------------------------------- routines
@@ -1864,23 +1920,59 @@ async function rtReports(slug, file) {
 
 // ---------------------------------------------------------------- go to (ctrl+k)
 const K = {items: [], at: 0};
+// Everything AGX can do, one search away: actions on this computer and the
+// page, every page (with its Alt key), then projects, routines, crew repos
+// and chats. Live values (volume, free space, what's playing) ride along.
 function kItems() {
+  const d = HUD.d || {}, vol = d.volume || {}, m = d.media;
+  const nav = $$('.rail-grp .nav');
+  const alt = h => { const i = nav.findIndex(a => a.getAttribute('href') === h); return i < 0 ? '' : 'Alt ' + ((i + 1) % 10); };
+  const act = (k, sub, icon, run, key = '') => ({g: 'Actions', k, sub, icon, go: run, key});
+  const page = (k, sub, icon, hash) => ({g: 'Pages', k, sub, icon, hash, key: alt(hash)});
+  const fake = data => ({dataset: data});
+  const inChat = run => () => { if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/'); run(); };
   const out = [
-    {k: 'New chat', sub: 'start fresh', icon: 'pen', go: () => newChat()},
-    {k: 'Chat', sub: 'page', icon: 'chat', hash: '#/'},
-    {k: 'Projects', sub: 'page', icon: 'folder', hash: '#/projects'},
-    {k: 'Routines', sub: 'page', icon: 'repeat', hash: '#/routines'},
-    {k: 'Images', sub: 'page', icon: 'image', hash: '#/images'},
-    {k: 'Crew', sub: 'page', icon: 'pulse', hash: '#/crew'},
-    {k: 'API & terminal', sub: 'page', icon: 'code', hash: '#/api'},
-    {k: 'New project', sub: 'action', icon: 'plus', go: () => DO.newProject()},
-    {k: 'New routine', sub: 'action', icon: 'plus', go: () => { go('#/routines'); rtOpen(null); }},
-    {k: 'Models & keys', sub: 'panel', icon: 'key', go: () => toggleKeys()},
+    act('New chat', 'start fresh', 'pen', () => newChat(), 'Ctrl Shift O'),
+    act('Draw a picture', 'the chat box in image mode', 'wand', () => DO.newImage()),
+    act('Attach a file', 'pictures, code, text or PDFs', 'plus', inChat(() => DO.pickImage())),
+    act('Talk instead of typing', SPEECH ? 'the mic in the chat box' : 'needs Chrome or Edge', 'mic', inChat(() => DO.mic())),
+    act('Take a screenshot', 'of the desktop, into the chat', 'camera', inChat(() => DO.qaShot({}))),
+    act('Lock the screen', 'this computer', 'lock', () => DO.qaLock()),
+    act('Run the crew', 'one auto cycle now, asks first', 'pulse', () => DO.qaCrew()),
+    act('Free up space', d.disk ? gb(d.disk.free) + ' free now' : 'caches and the trash', 'broom', () => DO.qaSpace()),
+    act(m && m.status === 'Playing' ? 'Pause' : 'Play', m && m.title ? m.title + (m.artist ? ' · ' + m.artist : '') : 'music', m && m.status === 'Playing' ? 'pause' : 'play', () => DO.hudOp(fake({op: 'play'}))),
+    act('Next track', m && m.title ? 'after ' + m.title : 'music', 'next', () => DO.hudOp(fake({op: 'next'}))),
+    act('Volume up', vol.pct != null ? 'now ' + vol.pct + '%' : '', 'vol', () => DO.hudVol(fake({op: 'volume', step: '10'}))),
+    act('Volume down', vol.pct != null ? 'now ' + vol.pct + '%' : '', 'minus', () => DO.hudVol(fake({op: 'volume', step: '-10'}))),
+    act(vol.muted ? 'Unmute' : 'Mute', 'sound', 'mute', () => DO.hudOp(fake({op: 'mute'}))),
+    act('Brighter', d.brightness != null ? 'screen now ' + d.brightness + '%' : 'screen', 'sun', () => DO.hudVol(fake({op: 'brightness', step: '10'}))),
+    act('Dimmer', d.brightness != null ? 'screen now ' + d.brightness + '%' : 'screen', 'moon', () => DO.hudVol(fake({op: 'brightness', step: '-10'}))),
+    act('Glass on the wallpaper', 'look', 'palette', () => DO.setLook(fake({bg: 'glass'}))),
+    act('Plain black', 'look', 'palette', () => DO.setLook(fake({bg: 'black'}))),
+    act('Accent from the wallpaper', 'look', 'palette', () => DO.setAccent(fake({acc: 'wall'}))),
+    act('Accent: terminal blue', 'look, as agx draws it', 'palette', () => DO.setAccent(fake({acc: 'term'}))),
+    act('Accent: mono', 'look, like the desktop bar', 'palette', () => DO.setAccent(fake({acc: 'mono'}))),
+    act('Settings', 'look, models and keys', 'key', () => toggleKeys()),
+    act('Show or hide the sidebar', 'chats and projects', 'panel', () => setSide(!sideIsOpen()), 'Ctrl B'),
+    act('Keyboard shortcuts', 'every key AGX knows', 'grid', () => openModal('m-keys'), '?'),
+    act('Play the opening again', 'reloads the page', 'ai', () => { location.href = location.pathname + '?intro' + location.hash; }),
+    act('New project', 'a goal, notes and files', 'folder', () => DO.newProject()),
+    act('New routine', 'work on a schedule', 'repeat', () => { go('#/routines'); rtOpen(null); }),
+    page('Chat', 'the home deck', 'chat', '#/'),
+    page('Projects', 'goals, notes and files', 'folder', '#/projects'),
+    page('Images', 'everything AGX drew', 'image', '#/images'),
+    page('Compare models', 'one prompt, side by side', 'columns', '#/compare'),
+    page('Crew', 'Claude and agy at work', 'pulse', '#/crew'),
+    page('Routines', 'work on a schedule', 'repeat', '#/routines'),
+    page('Computer', 'health and controls', 'monitor', '#/computer'),
+    page('Phone', 'WhatsApp and Telegram', 'phone', '#/phone'),
+    page('Remote', 'steer an agx terminal', 'term', '#/remote'),
+    page('API & terminal', 'one endpoint for every model', 'code', '#/api'),
   ];
-  (PJ.list || []).forEach(p => out.push({k: p.name, sub: 'project', icon: 'folder', hash: '#/project/' + encodeURIComponent(p.slug)}));
-  (RT.list || []).forEach(r => out.push({k: r.name, sub: 'routine · ' + r.schedule, icon: 'repeat', hash: '#/routines'}));
-  DATA.forEach(p => out.push({k: p.name, sub: 'crew repo', icon: 'branch', hash: '#/p/' + encodeURIComponent(p.name)}));
-  CHATS.slice(0, 60).forEach(c => out.push({k: c.title || 'Untitled chat', sub: 'chat' + (c.project ? ' · ' + projName(c.project) : ''),
+  (PJ.list || []).forEach(p => out.push({g: 'Projects', k: p.name, sub: 'project', icon: 'folder', hash: '#/project/' + encodeURIComponent(p.slug)}));
+  (RT.list || []).forEach(r => out.push({g: 'Routines', k: r.name, sub: 'routine · ' + r.schedule, icon: 'repeat', hash: '#/routines'}));
+  DATA.forEach(p => out.push({g: 'Crew repos', k: p.name, sub: 'crew repo', icon: 'branch', hash: '#/p/' + encodeURIComponent(p.name)}));
+  CHATS.slice(0, 60).forEach(c => out.push({g: 'Chats', k: c.title || 'Untitled chat', sub: 'chat' + (c.project ? ' · ' + projName(c.project) : ''),
     icon: c.project ? 'folder' : 'chat2', hash: '#/c/' + encodeURIComponent(c.id)}));
   return out;
 }
@@ -1896,12 +1988,16 @@ function kRender() {
     return [x, !q ? 0 : name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2];
   }).filter(Boolean);
   all.sort((a, b) => a[1] - b[1]);
-  K.items = all.slice(0, 40).map(x => x[0]);
+  K.items = all.slice(0, 90).map(x => x[0]);
   K.at = Math.min(K.at, Math.max(0, K.items.length - 1));
   if (q !== K.q) { K.at = 0; K.q = q; }
-  setHTML($('#klist'), K.items.length ? K.items.map((x, i) => `<button class="k-item${i === K.at ? ' on' : ''}" role="option"
-      aria-selected="${i === K.at}" data-do="kPick" data-i="${i}">${ic(x.icon)}<b>${esc(x.k)}</b><small>${esc(x.sub)}</small></button>`).join('')
-    : '<p class="k-none">Nothing matches.</p>');
+  let g = null;                               // with nothing typed, the groups get headings
+  setHTML($('#klist'), K.items.length ? K.items.map((x, i) => {
+    const head = !q && x.g !== g ? `<p class="k-g">${esc(g = x.g)}</p>` : '';
+    return `${head}<button class="k-item${i === K.at ? ' on' : ''}" role="option"
+      aria-selected="${i === K.at}" data-do="kPick" data-i="${i}">${ic(x.icon)}<b>${esc(x.k)}</b><small>${esc(x.sub)}</small>${x.key
+        ? `<span class="k-key">${x.key.split(' ').map(k => `<kbd>${esc(k)}</kbd>`).join('')}</span>` : ''}</button>`;
+  }).join('') : '<p class="k-none">Nothing matches. Try a page, a chat or something to do, like “lock” or “volume”.</p>');
   const on = $('#klist .k-item.on'); if (on) on.scrollIntoView({block: 'nearest'});
 }
 function kPick(i) {
@@ -2089,7 +2185,295 @@ async function rcSend() {
   if (j.error) { toast(j.error === 'gone' ? 'That session has ended' : j.error, true); rcLoad(); }
 }
 
+// ---------------------------------------------------------------- computer (#/computer)
+// Live readings of this machine (polled while the page is open) and a few
+// fixed controls. A slider being dragged is never overwritten by a poll.
+const PC = {d: null, gen: 0, drag: null, shotAt: 0};
+const SEGS = 28;
+const gb = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' TB' : n >= 1e9 ? (n / 1e9).toFixed(n >= 1e11 ? 0 : 1) + ' GB' : Math.round(n / 1e6) + ' MB';
+const dur = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`; };
+function meter(key, label, icon, pct, value, note, level) {
+  const lit = pct == null ? 0 : Math.max(pct > 0 ? 1 : 0, Math.round(pct * SEGS / 100));
+  let segs = '';
+  for (let i = 0; i < SEGS; i++) segs += `<i${i < lit ? ' class="on"' : ''}></i>`;
+  return `<div class="pm${level ? ' ' + level : ''}" data-k="${key}"><span class="pm-k">${ic(icon)}${label}</span>
+    <span class="pm-bar" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct == null ? 0 : pct}">${segs}</span>
+    <span class="pm-v"><b>${esc(value)}</b>${note ? `<small>${esc(note)}</small>` : ''}</span></div>`;
+}
+function pcRender() {
+  const d = PC.d;
+  if (!d) return;
+  setText($('#pchost'), d.host);
+  setText($('#pcsub'), [d.os, d.desktop, 'up ' + dur(d.uptime), d.wifi ? `Wi-Fi ${d.wifi.ssid}` : ''].filter(Boolean).join(' · '));
+  const rows = [];
+  const b = d.battery;
+  if (b) {
+    const t = b.minutes ? `${dur(b.minutes * 60)} ${b.status === 'Charging' ? 'to full' : 'left'}` : b.status;
+    rows.push(meter('bat', 'Battery', 'battery', b.pct, b.pct + '%', t + (b.watts ? ` · ${b.watts} W` : ''),
+      b.status === 'Discharging' && b.pct <= 15 ? 'bad' : b.status === 'Discharging' && b.pct <= 30 ? 'warn' : ''));
+  }
+  if (d.cpu != null) rows.push(meter('cpu', 'CPU', 'chip', d.cpu, d.cpu + '%', `${d.cores} cores · load ${d.load[0]}`,
+    d.cpu >= 90 ? 'bad' : d.cpu >= 70 ? 'warn' : ''));
+  const mp = d.mem.total ? Math.round(100 * d.mem.used / d.mem.total) : 0;
+  rows.push(meter('mem', 'Memory', 'grid', mp, gb(d.mem.used), 'of ' + gb(d.mem.total), mp >= 90 ? 'bad' : mp >= 75 ? 'warn' : ''));
+  const dp = d.disk.total ? Math.round(100 * d.disk.used / d.disk.total) : 0;
+  rows.push(meter('disk', 'Disk', 'disk', dp, dp + '% used', gb(d.disk.free) + ' free', dp >= 95 ? 'bad' : dp >= 85 ? 'warn' : ''));
+  if (d.temp != null) rows.push(meter('temp', 'Heat', 'temp', Math.min(100, d.temp), d.temp + '°C', 'CPU package',
+    d.temp >= 90 ? 'bad' : d.temp >= 80 ? 'warn' : ''));
+  if (d.wifi && d.wifi.signal != null) rows.push(meter('wifi', 'Wi-Fi', 'wifi', d.wifi.signal, d.wifi.signal + '%', d.wifi.ssid, d.wifi.signal < 30 ? 'warn' : ''));
+  setHTML($('#pcmeters'), rows.join(''));
+  setHTML($('#pcprocs'), d.procs.length ? 'Busy now' + d.procs.map(p => `<span class="proc">${esc(p.name)} <b>${p.cpu.toFixed(0)}%</b></span>`).join('')
+    : 'Nothing is working hard right now.');
+  const v = $('#pcvol'), br = $('#pcbri');
+  if (PC.drag !== 'volume' && d.volume.pct != null) { v.value = d.volume.pct; slideFill(v); setText($('#pcvolv'), d.volume.pct + '%'); }
+  v.disabled = d.volume.pct == null;
+  $('#pcmute').setAttribute('aria-pressed', String(!!d.volume.muted));
+  if (PC.drag !== 'brightness' && d.brightness != null) { br.value = d.brightness; slideFill(br); setText($('#pcbriv'), d.brightness + '%'); }
+  br.disabled = d.brightness == null;
+  const m = d.media;
+  setHTML($('#pcnow'), m && m.title ? `<b>${esc(m.title)}</b>${m.artist ? ' · ' + esc(m.artist) : ''}` : 'Nothing playing');
+  setHTML($('#pcplay'), ic(m && m.status === 'Playing' ? 'pause' : 'play'));
+  const shot = $('#pcshot');
+  shot.hidden = !d.shot;
+  if (d.shot && d.shot !== PC.shotAt) {
+    PC.shotAt = d.shot;
+    $('img', shot).src = '/shot.png?t=' + d.shot;
+    setText($('#pcshotat'), 'Screenshot · ' + new Date(d.shot * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
+  }
+}
+function slideFill(el) { el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%'); }
+async function pcFetch() {
+  const j = await post({action: 'ws_computer'}).catch(() => null);
+  if (j && j.ok) { PC.d = j; pcRender(); }
+}
+async function pcLoad() {
+  const gen = ++PC.gen;
+  spLoad();
+  while (gen === PC.gen && VIEW === 'computer') {
+    await pcFetch();
+    await new Promise(r => setTimeout(r, 3000));
+  }
+}
+
+// Free up space: caches AGX can empty, root-owned ones with the command to
+// run, and the biggest folders in home (shown, never deleted from here). The
+// scan runs on the server; poll until it is done.
+const SP = {d: null, gen: 0};
+async function spLoad(rescan) {
+  const gen = ++SP.gen;
+  let body = {action: 'ws_space', rescan: !!rescan};
+  while (gen === SP.gen && VIEW === 'computer') {
+    const j = await post(body).catch(() => null);
+    body = {action: 'ws_space'};
+    if (j && j.ok) { SP.d = j; spRender(); if (!j.busy) return; }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+function spRender() {
+  const d = SP.d, items = d.items || [];
+  $('#spscan').disabled = d.busy;
+  if (!d.at) {
+    setText($('#spsum'), '');
+    return setHTML($('#spbody'), `<p class="hint sp-wait"><span class="xspin" aria-hidden="true"></span>Looking for space you can get back…</p>`);
+  }
+  const gets = i => i.saves != null ? i.saves : i.key === 'journal' ? Math.max(0, i.bytes - 200e6) : i.bytes;
+  const total = items.reduce((n, i) => n + gets(i), 0);
+  setText($('#spsum'), total >= 1e8 ? `about ${gb(total)} can go` : '');
+  const rows = items.map(i => {
+    const tag = i.tool ? `<code>${esc(i.tool)}</code>` : '';
+    const act = i.cmd
+      ? `<div class="sp-cmd"><code>${esc(i.cmd)}</code><button class="ibtn" data-do="copyText" data-copy="${esc(i.cmd)}" aria-label="Copy the command" data-tip="Copy">${ic('copy')}</button></div>`
+      : `<button class="btn sm" data-do="spClean" data-key="${esc(i.key)}" data-label="${esc(i.label)}" data-size="${esc(gb(i.bytes))}">${ic('trash')}Empty</button>`;
+    return `<li class="sp-row${i.cmd ? ' root' : ''}"><span class="sp-what"><b>${esc(i.label)}</b>${tag}<small>${esc(i.path)}${i.cmd ? ' · needs your password' : ''}</small></span>
+      <span class="sp-size"><b>${esc(gb(gets(i)))}</b>${gets(i) !== i.bytes ? `<small>of ${esc(gb(i.bytes))}</small>` : ''}</span>${act}</li>`;
+  }).join('');
+  const big = d.big || [], top = big.length ? big[0].bytes : 1;
+  const bigs = big.map(b => `<li><span>${esc(b.name)}</span><i style="--w:${Math.max(2, Math.round(100 * b.bytes / top))}%"></i><b>${esc(gb(b.bytes))}</b></li>`).join('');
+  setHTML($('#spbody'), (rows ? `<ul class="sp-list">${rows}</ul>`
+    : '<p class="hint">No caches worth emptying right now.</p>') +
+    (bigs ? `<h3 class="sp-sub">Biggest folders in your home</h3><ol class="sp-big">${bigs}</ol>
+      <p class="hint">AGX never deletes these. They're here so you can see where the space went.</p>` : ''));
+}
+
+// What the phone ran on this computer (newest first), from the activity log.
+const AL_HOW = {'auto-run': 'auto-run', 'always': 'you said always', 'you said yes': 'you said yes'};
+function alRender(rows) {
+  const el = $('#phlog');
+  if (!el) return;
+  if (!rows || !rows.length) return setHTML(el, '<li class="al-none">Nothing has run from your phone yet.</li>');
+  setHTML(el, rows.map(r => `<li class="al-row ${r.ok ? 'ok' : 'no'}">
+    <span class="al-ic">${ic(r.kind === 'power' ? 'power' : 'term')}</span>
+    <span class="al-what"><code>${esc(short(r.what, 90))}</code><small>${r.ok ? 'Ran' : 'Not run'} · ${esc(AL_HOW[r.how] || r.how || '')}</small></span>
+    <time>${esc(PH_WHEN(r.at))}</time></li>`).join(''));
+}
+// sliders: send while dragging (throttled), and once more on release
+let pcSlideT = 0;
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!t.matches || !t.matches('#pcvol, #pcbri')) return;
+  PC.drag = t.dataset.op;
+  slideFill(t);
+  setText($(t.id === 'pcvol' ? '#pcvolv' : '#pcbriv'), t.value + '%');
+  const now = Date.now();
+  if (now - pcSlideT > 150) { pcSlideT = now; post({action: 'ws_computer_do', op: t.dataset.op, value: +t.value}); }
+});
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (!t.matches || !t.matches('#pcvol, #pcbri')) return;
+  await post({action: 'ws_computer_do', op: t.dataset.op, value: +t.value});
+  PC.drag = null;
+});
+
+// ---------------------------------------------------------------- phone (#/phone)
+// Link WhatsApp by scanning a QR drawn here (the gateway hands over the code's
+// module grid), see the Telegram bot, and the kinds of message you can send.
+const PH = {d: null, gen: 0};
+const PH_DEMO = [
+  ['me', 'lock', '21:04'],
+  ['agx', '🔒 Locked.', '21:04'],
+  ['me', '```py\nn = int(input())\nprint(n * n)\n```\ninput:\n12', '21:05'],
+  ['agx', '▶ *Python* · 0.1 s ✓\n```\n144\n```', '21:05'],
+  ['me', '!uptime -p', '21:07'],
+  ['agx', '```\nup 3 hours, 12 minutes\n```', '21:07'],
+  ['me', 'battery', '21:08'],
+  ['agx', '🔋 64% (Discharging)\n💾 27G free, 95% used\n🌡 51.0°C', '21:08'],
+];
+// WhatsApp's own marks: *bold*, ```blocks```
+function waLite(t) {
+  return esc(t).replace(/```[a-z+]*\n?([\s\S]*?)\n?```\n?/g, (_, c) => `<pre>${c}</pre>`).replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+}
+function phDemo() {
+  setHTML($('#phchat'), PH_DEMO.map(([who, t, at]) =>
+    `<div class="pb ${who}">${waLite(t)}<small>${at}</small></div>`).join(''));
+}
+function qrSvg(rows) {
+  const n = rows.length;
+  let path = '';
+  rows.forEach((r, y) => { for (let x = 0; x < n; x++) if (r[x] === '1') path += `M${x} ${y}h1v1h-1z`; });
+  return `<svg viewBox="0 0 ${n} ${n}" role="img" aria-label="WhatsApp link code"><path d="${path}" fill="#000"/></svg>`;
+}
+const PH_WHEN = s => new Date(s * 1000).toLocaleString([], {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+async function phFetch() {
+  const j = await post({action: 'ws_phone'}).catch(() => null);
+  if (!j || !j.ok) return null;
+  PH.d = j;
+  if (deckOn()) hudSide();
+  const wa = j.whatsapp || {};
+  const needs = wa.deps && !wa.linked && wa.state !== 'pairing';
+  $('#phonedot').hidden = !needs;
+  const g = $('#greetphone');
+  if (g) g.hidden = !(needs && wa.unlinked_at);
+  bootLine('phone', wa.state === 'online' ? 'whatsapp online' : wa.unlinked_at ? 'whatsapp unlinked' : wa.deps ? 'whatsapp ' + (wa.state || 'off') : 'not set up',
+    wa.state === 'online' ? 'ok' : 'warn');
+  if (j.disk) bootLine('disk', `${gb(j.disk.free)} free · ${j.disk.pct}% used`, j.disk.free < 20e9 ? 'bad' : j.disk.pct >= 95 ? 'warn' : 'ok');
+  const gd = $('#greetdisk'), dk = j.disk;
+  if (gd && dk) {
+    gd.hidden = !(dk.free < 20e9 || dk.pct >= 98);       // a big disk at 97% with 30 GB left is fine
+    setHTML($('span', gd), `<b>Disk ${dk.pct}% full</b>, ${esc(gb(dk.free))} left. Free up space`);
+  }
+  return j;
+}
+async function phLoad() {
+  phDemo();
+  const gen = ++PH.gen;
+  while (gen === PH.gen && VIEW === 'phone') {
+    if (await phFetch()) phRender();
+    const st = PH.d && PH.d.whatsapp && PH.d.whatsapp.state;
+    await new Promise(r => setTimeout(r, st === 'pairing' || st === 'connecting' ? 1200 : 4000));
+  }
+}
+function phRender() {
+  const wa = PH.d.whatsapp || {}, tg = PH.d.telegram || {};
+  let h;
+  if (!wa.deps) {
+    h = `<div class="ph-state warn"><span class="lamp"></span>Not set up</div>
+      <p>Install the WhatsApp helper once, in a terminal: <code>agx whatsapp setup</code>. Then come back here to link it.</p>`;
+  } else if (wa.state === 'online') {
+    h = `<div class="ph-state ok"><span class="lamp"></span>Connected${wa.me ? ' as ' + esc(wa.me) : ''}</div>
+      <p>Text your own chat, the one WhatsApp calls <b>You</b>. AGX answers there and nowhere else.</p>
+      <div class="ph-acts"><button class="btn sm danger" data-do="phUnlink">${ic('x')}Unlink</button></div>`;
+  } else if (wa.state === 'pairing') {
+    h = `<div class="ph-link">
+      ${wa.qr ? `<div class="ph-qr">${qrSvg(wa.qr)}</div>` : `<div class="ph-qr wait"><span class="xspin" aria-hidden="true"></span></div>`}
+      <ol class="ph-steps">
+        <li><span>On your phone open <b>WhatsApp → Settings → Linked devices</b>.</span></li>
+        <li><span>Tap <b>Link a device</b> and point the camera at this code.</span></li>
+        <li><span>Wait a few seconds. This page turns green when it's linked.</span></li>
+      </ol></div>
+      <div class="ph-acts"><button class="btn sm" data-do="phCancel">Cancel</button>
+      <span class="hint">${wa.qr ? 'The code refreshes by itself.' : 'Getting a code from WhatsApp…'}</span></div>`;
+  } else if (wa.state === 'connecting') {
+    h = `<div class="ph-state busy"><span class="lamp"></span>Connecting…</div>
+      <p>${esc(wa.note || 'Signing in with the saved link.')}</p>`;
+  } else {
+    const why = wa.unlinked_at
+      ? `<p>WhatsApp unlinked this computer, so messages stopped reaching AGX. Link it again with a new code.</p>
+        <p class="hint">Noticed ${esc(PH_WHEN(wa.unlinked_at))}</p>`
+      : `<p>Link your WhatsApp to text AGX from your phone: run commands, send code to run, ask anything.</p>`;
+    h = `<div class="ph-state warn"><span class="lamp"></span>${wa.state === 'off' ? 'Not running' : 'Not linked'}</div>${why}
+      ${wa.note && !wa.unlinked_at ? `<p class="hint">${esc(wa.note)}</p>` : ''}
+      <div class="ph-acts"><button class="btn primary" data-do="phPair">${ic('phone')}Link WhatsApp</button></div>`;
+  }
+  setHTML($('#phwabody'), h);
+  $('#phset').hidden = !wa.deps;
+  $('#phcmd').setAttribute('aria-checked', String(!!wa.commands));
+  $('#phalert').setAttribute('aria-checked', String(!!wa.alerts));
+  const auto = $('#phauto');
+  auto.classList.toggle('on', !!(wa.autorun && wa.commands));
+  setText(auto, !wa.commands ? 'Commands are off, so nothing runs on this computer from the phone. Code still runs in the sandbox.'
+    : wa.autorun ? 'Auto-run is on: commands run without asking you first. Shut down, restart and sleep still wait for your yes. Send /autorun off to WhatsApp to get the yes/no back for everything.'
+      : 'Each command waits for your yes, always or no. Send /autorun on to WhatsApp to skip that.');
+  alRender(PH.d.activity);
+  setHTML($('#phtgbody'), !tg.token
+    ? `<div class="ph-state"><span class="lamp"></span>No bot yet</div>
+      <p>Make one with @BotFather, then run <code>agx telegram setup</code> and <code>agx telegram pair</code>.</p>`
+    : `<div class="ph-state ${tg.online ? 'ok' : 'warn'}"><span class="lamp"></span>${tg.online ? 'Online' : 'Not running'}${tg.bot ? ' · ' + esc(tg.bot) : ''}</div>
+      <div class="ph-meta"><span>${plural(tg.paired || 0, 'chat')} paired</span><span>Commands ${tg.commands ? 'on' : 'off'}</span></div>`);
+}
+
 const DO = {
+  pcOp: async t => {
+    const op = t.dataset.op;
+    const ask = {reboot: 'Restart the computer now?', poweroff: 'Shut the computer down now?', sleep: 'Put the computer to sleep?'};
+    if (ask[op] && !confirm(ask[op])) return;
+    t.disabled = true;
+    const j = await post({action: 'ws_computer_do', op});
+    t.disabled = false;
+    if (!j.ok) toast(j.msg || 'That did not work', true);
+    else if (j.msg) toast(j.msg);
+    pcFetch();
+  },
+  spScan: () => spLoad(true),
+  spClean: async t => {
+    if (!confirm(`Empty ${t.dataset.label} (${t.dataset.size})? It's a cache: it fills again when needed.`)) return;
+    t.disabled = true;
+    const j = await post({action: 'ws_space_clean', key: t.dataset.key});
+    if (!j.ok) { t.disabled = false; return toast(j.msg || 'Could not empty it', true); }
+    toast(j.freed ? `Freed ${gb(j.freed)}` : 'Emptied');
+    if (SP.d) { SP.d.items = SP.d.items.filter(i => i.key !== t.dataset.key); spRender(); }
+    pcFetch();
+  },
+  phPair: async t => {
+    t.disabled = true;
+    const j = await post({action: 'ws_phone_do', op: 'wa_pair'});
+    if (!j.ok) toast(j.msg || 'Could not start linking', true);
+    if (PH.d) { PH.d.whatsapp.state = 'pairing'; PH.d.whatsapp.qr = null; phRender(); }
+  },
+  phCancel: async () => { await post({action: 'ws_phone_do', op: 'wa_cancel'}); },
+  phUnlink: async t => {
+    if (!confirm('Unlink WhatsApp from AGX? You can link it again with a new code.')) return;
+    t.disabled = true;
+    const j = await post({action: 'ws_phone_do', op: 'wa_unlink'});
+    toast(j.ok ? 'Unlinked' : (j.msg || 'Could not unlink'), !j.ok);
+  },
+  phToggle: async t => {
+    const on = t.getAttribute('aria-checked') !== 'true';
+    t.setAttribute('aria-checked', String(on));
+    const j = await post({action: 'ws_phone_do', op: t.dataset.op, on});
+    if (!j.ok) { t.setAttribute('aria-checked', String(!on)); toast(j.msg || 'Could not change that', true); }
+    if (await phFetch()) phRender();
+  },
   wsAnswer: async t => {
     $$(`.askcard[data-aid="${t.dataset.aid}"] button`).forEach(b => { b.disabled = true; });
     const j = await post({action: 'ws_answer', aid: t.dataset.aid, answer: t.dataset.ans});
@@ -2114,6 +2498,18 @@ const DO = {
   cmpUnpick(btn) { CMP.picks.splice(+btn.dataset.i, 1); renderComparePicked(); renderComparePicker(); },
   cmpRun: runCompare,
   toggleSide() { setSide(!sideIsOpen()); },
+  pinChat(btn) {
+    const id = btn.dataset.id;
+    if (PINS.has(id)) PINS.delete(id); else PINS.add(id);
+    STORE.set('agx.pins', [...PINS]);
+    renderSideChats();
+  },
+  fold(btn) {
+    const sec = btn.closest('.side-sec'), open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', String(open));
+    sec.classList.toggle('folded', !open);
+    STORE.set('agx.fold.' + sec.dataset.sec, !open);
+  },
   goAgent(btn) {
     const n = agentNow(btn.dataset.agent);
     go(n.on.length === 1 ? '#/p/' + encodeURIComponent(n.on[0].name) : '#/crew');
@@ -2278,6 +2674,7 @@ const DO = {
     if (WS.busy || !u || u.role !== 'user') return;
     WS.log = WS.log.slice(0, i - 1);
     WS.rendered = WS.log.length;
+    WS.files = (u.files || []).slice(); renderFiles();
     const t = $('#wsq'); t.value = u.content || '';
     if (typeof u.image === 'string' && u.image.startsWith('/media/')) attachURL(u.image, 'The picture');
     if (WS.mode === 'image') setMode('chat');
@@ -2289,6 +2686,7 @@ const DO = {
     WS.log = WS.log.slice(0, i);
     WS.rendered = WS.log.length;
     renderWsLog(); saveChat();
+    WS.files = (u.files || []).slice(); renderFiles();
     const t = $('#wsq'); t.value = u.content || ''; grow(t); syncSend(); t.focus();
     if (typeof u.image === 'string' && u.image.startsWith('/media/')) attachURL(u.image, 'The picture');
   },
@@ -2471,7 +2869,14 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && WS.ctrl) { e.preventDefault(); stopGen(); return; }
   const typing = e.target.closest && e.target.closest('input,textarea,select,[contenteditable]');
   if (e.key === '/' && !typing && VIEW === 'chat' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('#wsq').focus(); return; }
+  if (e.key === '?' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openModal('m-keys'); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'O' || e.key === 'o')) { e.preventDefault(); newChat(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'B')) { e.preventDefault(); setSide(!sideIsOpen()); return; }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[0-9]$/.test(e.code)) {
+    const rail = $$('.rail-grp .nav'), i = (+e.code.slice(5) + 9) % 10;
+    if (rail[i]) { e.preventDefault(); go(rail[i].getAttribute('href')); }
+    return;
+  }
   if (e.key === 'Escape') {
     if (!$('#modemenu').hidden || !$('#imgmenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
     if ($$('.modal').some(m => !m.hidden)) { closeModal(); return; }
@@ -2522,7 +2927,7 @@ $('#chatscroll').addEventListener('scroll', e => {
   WS.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   syncToBottom();
 });
-$('#wsfile').addEventListener('change', e => { attachFile(e.target.files[0]); e.target.value = ''; });
+$('#wsfile').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
 $('#wsq').addEventListener('paste', e => {
   const f = [...((e.clipboardData || {}).files || [])].find(x => x.type.startsWith('image/'));
   if (f) { e.preventDefault(); attachFile(f); }
@@ -2544,36 +2949,865 @@ async function tick() {
     const r = await fetch('/api');
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const raw = await r.json();
-    DATA = raw.projects || []; MODELS = raw.models || {}; SET = raw.settings || {};
+    DATA = raw.projects || []; MODELS = raw.models || {}; SET = raw.settings || {}; CYCLE = raw.cycle || null;
+    if (raw.who && raw.who !== WHO) { WHO = raw.who; STORE.set('agx.who', WHO); renderChatProject(); }
     LOADED = true;
+    const busy = DATA.reduce((n, p) => n + working(p).length, 0);
+    bootLine('crew', busy ? `${plural(busy, 'agent')} working` : `claude · agy idle · ${plural(DATA.length, 'repo')}`, 'ok');
     renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
+    if (deckOn()) hudSide();
+    if (tick.n % 15 === 14) loadWall();                      // a new desktop wallpaper shows up within a minute
     if (VIEW === 'proj') renderDetail();
+    syncSweeps();
     tick.n = (tick.n || 0) + 1;
     if (VIEW === 'routines' || tick.n % 8 === 0) loadRoutines();
     if (VIEW === 'project' && PJ.cur && tick.n % 2 === 0) loadProject(PJ.cur, true);
     if (VIEW !== 'remote' && tick.n % 3 === 0) rcList();
+    if (VIEW !== 'phone' && tick.n % 8 === 1) phFetch();      // the sidebar dot + home line, every ~30 s
     if (VIEW === 'remote' && tick.n % 2 === 0) { const had = RCS.list.length; rcList().then(l => { if (l.length !== had) rcLoad(); }); }
     $('#live').className = 'live on';
     bootDone();
     setText($('#sub'), 'Live · ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
+    $('#railhud').dataset.tip = 'Live · updated ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
   } catch (e) {
     $('#live').className = 'live off';
     setText($('#sub'), 'Lost the dashboard. Retrying…');
+    $('#railhud').dataset.tip = 'Lost the dashboard. Retrying…';
   } finally { TICKING = false; }
 }
-const BOOT_T0 = Date.now();
-function bootDone() {
-  const b = $('#boot');
-  if (!b || b.classList.contains('out')) return;
-  setTimeout(() => { b.classList.add('out'); setTimeout(() => b.remove(), 600); },
-    Math.max(0, 1100 - (Date.now() - BOOT_T0)));
+// ---------------------------------------------------------------- the look
+// Glass on the desktop's wallpaper (or plain black), with a mono, wallpaper
+// or custom accent. The wallpaper and its colours come from HyDE (wall.set,
+// wallbash), so the page changes when the desktop does. agx.look also keeps
+// the CSS variables it resolved to, so index.html paints them before app.js.
+const LOOK = Object.assign({bg: 'glass', accent: 'wall', hex: '#4f8cff'}, STORE.get('agx.look', {}));
+if (LOOK.v !== 3) Object.assign(LOOK, {accent: 'wall', v: 3});      // once: back to the wallpaper's own colour
+const TERMV = {'--acc': '#4f8cff', '--acc-2': '#3d74e6', '--acc-3': '#8ab6ff', '--acc-ink': '#000'};   // agxui's BLUE, BLUE_LO, BLUE_HI
+const WALL = {d: null};
+const ACCENTS = {'#ff8fa3': 'Rose', '#ffb86c': 'Amber', '#f6e27f': 'Lemon', '#7ee0b8': 'Mint', '#7cc4ff': 'Sky', '#b4a2ff': 'Lilac'};
+const MONO = {'--acc': '#f2f2f3', '--acc-2': '#6a6a74', '--acc-3': '#c4c4cc', '--acc-ink': '#000'};
+function inkFor(hex) {
+  const n = parseInt(hex.slice(1), 16), [r, g, b] = [n >> 16, n >> 8 & 255, n & 255].map(c => {
+    c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.22 ? '#000' : '#fff';
 }
-setTimeout(bootDone, 4500);               // never hold the page hostage
+const toneVars = hex => ({'--acc': hex, '--acc-2': `color-mix(in oklab,${hex} 42%,#000)`,
+  '--acc-3': `color-mix(in oklab,${hex} 55%,#fff)`, '--acc-ink': inkFor(hex)});
+function applyLook() {
+  const d = document.documentElement, w = WALL.d;
+  if (w) Object.assign(LOOK, {wallV: w.has ? w.v : null, wallAcc: w.palette && w.palette.accent, wallTint: w.palette && w.palette.tint});
+  const hasWall = LOOK.wallV != null;
+  const bg = LOOK.bg === 'glass' && (hasWall || !w) ? 'glass' : 'black';
+  const accent = LOOK.accent === 'wall' && !LOOK.wallAcc ? 'mono' : LOOK.accent;
+  const vars = Object.assign({}, accent === 'mono' ? MONO : accent === 'term' ? TERMV : toneVars(accent === 'wall' ? '#' + LOOK.wallAcc : LOOK.hex));
+  if (hasWall) vars['--wallimg'] = `url("/wall.jpg?v=${LOOK.wallV}")`;
+  if (LOOK.wallTint) vars['--tint'] = '#' + LOOK.wallTint;
+  ['--wallimg', '--tint', ...Object.keys(MONO)].forEach(k => { if (!(k in vars)) d.style.removeProperty(k); });
+  Object.entries(vars).forEach(([k, v]) => d.style.setProperty(k, v));
+  d.dataset.look = bg;
+  d.dataset.accent = accent;
+  STORE.set('agx.look', Object.assign({}, LOOK, {vars}));
+  renderLook();
+}
+function renderLook() {
+  const w = WALL.d, hasWall = LOOK.wallV != null;
+  $$('.look-card').forEach(b => {
+    const on = b.dataset.bg === LOOK.bg;
+    b.setAttribute('aria-checked', String(on));
+    if (b.dataset.bg === 'glass') b.disabled = !!w && !hasWall;
+  });
+  setText($('#lookwall'), w && !w.has ? 'no wallpaper found (HyDE, awww or swww)' : w && w.name ? `now: ${w.name}` : 'your desktop\'s wallpaper');
+  const sw = (key, color, label) => {
+    const on = LOOK.accent === key && (key !== 'hex' || LOOK.hex.toLowerCase() === color.toLowerCase());
+    return `<button class="sw${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-do="setAccent" data-acc="${key}"
+      data-hex="${esc(color)}" style="--c:${esc(color)}" aria-label="${esc(label)}" data-tip="${esc(label)}"><i></i></button>`;
+  };
+  const custom = LOOK.accent === 'hex' && !(LOOK.hex.toLowerCase() in ACCENTS);
+  setHTML($('#swatches'), sw('term', '#4f8cff', 'Terminal blue, as agx draws it') + sw('mono', '#f2f2f3', 'Mono, like the desktop bar')
+    + (LOOK.wallAcc ? sw('wall', '#' + LOOK.wallAcc, 'From the wallpaper') : '')
+    + Object.entries(ACCENTS).map(([c, name]) => sw('hex', c, name)).join('')
+    + `<label class="sw pick${custom ? ' on' : ''}" style="--c:${esc(LOOK.hex)}" data-tip="Your own colour">
+        <input type="color" id="acccustom" value="${esc(LOOK.hex)}" aria-label="Your own accent colour"><i>${ic('plus')}</i></label>`);
+}
+async function loadWall() {
+  const j = await post({action: 'ws_wall'}).catch(() => null);
+  if (!j || !j.ok) return;
+  const changed = !WALL.d || WALL.d.v !== j.v;
+  WALL.d = j;
+  if (changed) applyLook(); else renderLook();
+}
+document.addEventListener('input', e => {
+  if (e.target.id !== 'acccustom') return;
+  LOOK.accent = 'hex'; LOOK.hex = e.target.value;
+  applyLook();
+});
+Object.assign(DO, {
+  setLook(b) { if (!b.disabled) { LOOK.bg = b.dataset.bg; applyLook(); } },
+  setAccent(b) { LOOK.accent = b.dataset.acc; if (b.dataset.acc === 'hex') LOOK.hex = b.dataset.hex; applyLook(); },
+  openLook() {
+    if ($('#keyspanel').hidden) toggleKeys();
+    $('#keyspanel').scrollTop = 0;
+  },
+});
+
+// ---------------------------------------------------------------- home: the live deck
+// The empty chat is a command deck: a big clock, gauges for this machine,
+// what's playing, the crew and the phone, and one-tap actions. It polls only
+// while you're looking at it (the light reading, about 0.1 s on the server).
+const HUD = {d: null, busy: false};
+const deckOn = () => VIEW === 'chat' && !WS.log.length && !document.hidden;
+async function hudFetch() {
+  if (HUD.busy) return;
+  HUD.busy = true;
+  try {
+    const j = await post({action: 'ws_computer', lite: true});
+    if (j && j.ok) { HUD.d = j; hudRender(); }
+    wxFetch();
+  } catch (e) { /* the live dot says so */ } finally { HUD.busy = false; }
+}
+function powerLine(b) {
+  if (!b) return ['on mains power', 'ok'];
+  const t = b.status === 'Charging' ? `charging${b.minutes ? ' · full in ' + dur(b.minutes * 60) : ''}`
+    : b.status === 'Discharging' ? (b.minutes ? dur(b.minutes * 60) + ' left' : 'on battery')
+    : b.status === 'Full' || b.status === 'Not charging' ? 'plugged in' : (b.status || '').toLowerCase();
+  return [`${b.pct}% · ${t}`, b.status === 'Discharging' && b.pct <= 15 ? 'bad' : b.status === 'Discharging' && b.pct <= 30 ? 'warn' : 'ok'];
+}
+function gaugeList(d) {
+  const b = d.battery, mem = d.mem || {}, disk = d.disk || {}, pct = (u, t) => t ? Math.round(100 * u / t) : 0;
+  const dpct = pct(disk.used, disk.total), t = d.temp;
+  return [
+    b ? {k: 'bat', icon: 'battery', label: 'Battery', v: b.pct, val: b.pct, unit: '%', sub: powerLine(b)[0].split(' · ').pop(),
+      st: powerLine(b)[1], live: b.status === 'Charging'}
+      : {k: 'bat', icon: 'power', label: 'Power', v: 100, val: 'AC', unit: '', sub: 'mains', st: 'ok'},
+    {k: 'cpu', icon: 'chip', label: 'CPU', v: d.cpu || 0, val: d.cpu == null ? '–' : d.cpu, unit: '%',
+      sub: `load ${(d.load || [])[0] || '–'}`, st: d.cpu > 90 ? 'warn' : 'ok'},
+    {k: 'mem', icon: 'grid', label: 'Memory', v: pct(mem.used, mem.total), val: pct(mem.used, mem.total), unit: '%',
+      sub: `${gb(mem.used || 0)} / ${gb(mem.total || 0)}`, st: pct(mem.used, mem.total) > 90 ? 'warn' : 'ok'},
+    {k: 'disk', icon: 'disk', label: 'Disk', v: dpct, val: dpct, unit: '%', sub: `${gb(disk.free || 0)} free`,
+      st: disk.free < 20e9 ? 'bad' : dpct >= 95 ? 'warn' : 'ok'},
+    {k: 'wifi', icon: 'wifi', label: 'Wi-Fi', v: d.wifi ? d.wifi.signal || 0 : 0, val: d.wifi ? d.wifi.signal : '–',
+      unit: d.wifi ? '%' : '', sub: d.wifi ? d.wifi.ssid : 'offline', st: d.wifi ? (d.wifi.signal < 35 ? 'warn' : 'ok') : 'warn'},
+    {k: 'temp', icon: 'temp', label: 'Heat', v: t == null ? 0 : Math.max(0, Math.min(100, (t - 25) * 100 / 75)), val: t == null ? '–' : t,
+      unit: t == null ? '' : '°', sub: t == null ? 'no sensor' : t < 60 ? 'cool' : t < 80 ? 'warm' : 'hot', st: t >= 90 ? 'bad' : t >= 80 ? 'warn' : 'ok'},
+  ];
+}
+function hudRender() {
+  const d = HUD.d;
+  if (!d) return;
+  bootLine('power', ...powerLine(d.battery));
+  bootHost(d.host);
+  const box = $('#gauges');
+  gaugeList(d).forEach(g => {
+    let el = $(`.gauge[data-k="${g.k}"]`, box);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'gauge'; el.dataset.k = g.k; el.setAttribute('role', 'listitem');
+      el.innerHTML = `<div class="g-ring"><i class="g-arc"></i><b></b></div><p class="g-l">${ic(g.icon)}<span></span></p><p class="g-s"></p>`;
+      box.appendChild(el);
+    }
+    el.style.setProperty('--v', Math.round(g.v));
+    el.dataset.st = g.st;
+    el.classList.toggle('charging', !!g.live);
+    gaugeNum(el, g);
+    setText($('.g-l span', el), g.label);
+    setText($('.g-s', el), g.sub);
+    el.setAttribute('aria-label', `${g.label} ${g.val}${g.unit}, ${g.sub}`);
+  });
+  const m = d.media, vol = d.volume || {}, playing = m && m.status === 'Playing', art = m && m.title && m.art;
+  $('#hsound').classList.toggle('playing', !!playing);
+  setHTML($('#hsound'), `${art ? `<span class="np-bg" aria-hidden="true"><i style="background-image:url('${esc(art.replace(/['"()\\\s]/g, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')))}')"></i></span>` : ''}
+    <header>${ic(vol.muted ? 'mute' : 'vol')}<b>Sound</b><small>${playing ? '<i class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></i>' : ''}${m ? esc((m.status || '').toLowerCase()) : 'nothing playing'}</small></header>
+    ${m && m.title ? `<div class="np-row">${art ? `<img class="np-art" src="${esc(art)}" alt="">` : ''}<p class="np"><b>${esc(m.title)}</b><span>${esc(m.artist || '')}</span></p></div>` : ''}
+    <div class="sctl">
+      ${m ? `<button class="ibtn xs" data-do="hudOp" data-op="prev" aria-label="Previous">${ic('prev')}</button>
+      <button class="ibtn xs pp" data-do="hudOp" data-op="play" aria-label="${playing ? 'Pause' : 'Play'}">${ic(playing ? 'pause' : 'play')}</button>
+      <button class="ibtn xs" data-do="hudOp" data-op="next" aria-label="Next">${ic('next')}</button>` : `<span class="sctl-l">${ic('vol')}Volume</span>`}
+      <span class="grow"></span>
+      <button class="ibtn xs" data-do="hudOp" data-op="mute" aria-label="${vol.muted ? 'Unmute' : 'Mute'}" aria-pressed="${!!vol.muted}">${ic(vol.muted ? 'mute' : 'vol')}</button>
+      <button class="ibtn xs" data-do="hudVol" data-step="-5" aria-label="Volume down">${ic('minus')}</button>
+      <span class="vbar-m${vol.muted ? ' muted' : ''}" role="meter" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${vol.pct || 0}"><i style="width:${vol.pct || 0}%"></i></span>
+      <b class="vnum">${vol.pct == null ? '–' : vol.pct}</b>
+      <button class="ibtn xs" data-do="hudVol" data-step="5" aria-label="Volume up">${ic('plus')}</button>
+    </div>
+    ${d.brightness == null ? '' : `<div class="sctl">
+      <span class="sctl-l">${ic('sun')}Screen</span><span class="grow"></span><span class="sctl-sp"></span>
+      <button class="ibtn xs" data-do="hudVol" data-op="brightness" data-step="-10" aria-label="Dimmer">${ic('minus')}</button>
+      <span class="vbar-m" role="meter" aria-label="Brightness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${d.brightness}"><i style="width:${d.brightness}%"></i></span>
+      <b class="vnum">${d.brightness}</b>
+      <button class="ibtn xs" data-do="hudVol" data-op="brightness" data-step="10" aria-label="Brighter">${ic('plus')}</button>
+    </div>`}`);
+  if (!WS.project && WS.mode !== 'image') setText($('#greetp'), '');
+  hudSide();
+}
+// The weather under the greeting: the server asks wttr.in at most every 20
+// minutes; this asks the server every 10 while the deck is up.
+const WX = {d: null, at: 0};
+const WX_SNOW = [179, 182, 185, 227, 230, 281, 284, 311, 314, 317, 320, 323, 326, 329, 332, 335, 338, 350, 362, 365, 368, 371, 374, 377];
+function wxIcon(code, night) {
+  if (code === 113) return night ? 'moon' : 'sun';
+  if (code === 116) return night ? 'cloud' : 'cloudsun';
+  if (code === 119 || code === 122) return 'cloud';
+  if ([143, 248, 260].includes(code)) return 'fog';
+  if ([200, 386, 389, 392, 395].includes(code)) return 'storm';
+  return WX_SNOW.includes(code) ? 'snow' : 'rain';
+}
+function wxNight(d) {
+  const mins = t => { const m = /(\d+):(\d+)\s*([AP]M)/i.exec(t || ''); return m ? (+m[1] % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + +m[2] : null; };
+  const now = new Date(), n = now.getHours() * 60 + now.getMinutes(), up = mins(d.sunrise), down = mins(d.sunset);
+  return up == null || down == null ? now.getHours() < 6 || now.getHours() >= 19 : n < up || n >= down;
+}
+async function wxFetch() {
+  if (Date.now() - WX.at < 10 * 60e3) return wxRender();
+  WX.at = Date.now();
+  const j = await post({action: 'ws_weather'}).catch(() => null);
+  if (j && j.ok) WX.d = j;
+  wxRender();
+}
+function wxRender() {
+  const el = $('#hwx'), d = WX.d;
+  if (!el) return;
+  el.hidden = !d || !!WS.project || WS.mode === 'image';
+  if (!d) return;
+  setHTML(el, `${ic(wxIcon(d.code, wxNight(d)))}<b>${d.temp}°</b><span>${esc((d.desc || '').toLowerCase())}</span><span>${esc(d.place)}</span>`);
+  el.title = `${d.low}° to ${d.high}° today · feels ${d.feels}° · humidity ${d.humidity}% · wind ${d.wind} km/h${d.stale ? ' · last known' : ''}`;
+}
+// The crew and phone cards: from data the page already polls.
+function hudSide() {
+  const ag = AGENTS.map(a => {
+    const n = agentNow(a), on = n.on.length > 0;
+    return `<span class="hc-ag t-${a}${on ? ' working' : ''}">${av(a, on)}<span><b>${NAME[a]}</b><small>${esc(n.line)}</small></span></span>`;
+  }).join('');
+  const busy = DATA.reduce((n, p) => n + working(p).length, 0);
+  setHTML($('#hcrew'), `<header>${ic('pulse')}<b>Crew</b><small>${busy ? plural(busy, 'agent') + ' working' : 'idle'}</small></header>
+    <div class="hc-ags">${ag}</div>`);
+  const p = PH.d, wa = (p && p.whatsapp) || {}, tg = (p && p.telegram) || {};
+  const waOk = wa.state === 'online';
+  setHTML($('#hphone'), `<header>${ic('phone')}<b>Phone</b><small>${p ? (waOk ? 'online' : esc(wa.unlinked_at ? 'unlinked' : wa.state || 'off')) : '…'}</small></header>
+    <div class="hp-rows">
+      <p><i class="lamp ${waOk ? 'ok' : 'warn'}"></i>WhatsApp<span>${p ? esc(waOk ? (wa.me || 'linked') : wa.unlinked_at ? 'link it again' : wa.state || 'off') : '…'}</span></p>
+      <p><i class="lamp ${tg.online ? 'ok' : tg.token ? 'warn' : ''}"></i>Telegram<span>${p ? esc(tg.online ? tg.bot || 'online' : tg.token ? 'not running' : 'no bot') : '…'}</span></p>
+    </div>`);
+}
+function deckClock() {
+  const now = new Date();
+  rollText($('#hclock'), now.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}));
+  rollText($('#hsec'), String(now.getSeconds()).padStart(2, '0'));
+  setText($('#hdate'), now.toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}));
+}
+deckClock();
+setInterval(() => { if (deckOn()) deckClock(); }, 1000);
+setInterval(() => { if (deckOn()) hudFetch(); }, 5000);
+document.addEventListener('visibilitychange', () => { if (deckOn()) { deckClock(); hudFetch(); } });
+
+async function hudDo(body, done) {
+  const j = await post(Object.assign({action: 'ws_computer_do'}, body)).catch(e => ({ok: false, msg: String(e)}));
+  if (!j.ok) toast(j.msg || 'That did not work', true);
+  else if (done || j.msg) toast(done || j.msg);
+  hudFetch();
+  return j;
+}
+Object.assign(DO, {
+  hudOp(b) { hudDo({op: b.dataset.op}); },
+  hudVol(b) { hudDo({op: b.dataset.op || 'volume', step: +b.dataset.step}); },
+  qaLock() { hudDo({op: 'lock'}); },
+  async qaShot(b) {               // a picture of the desktop, attached so you can ask about it
+    b.disabled = true;
+    const j = await post({action: 'ws_computer_do', op: 'shot'}).catch(e => ({ok: false, msg: String(e)}));
+    b.disabled = false;
+    if (!j.ok) return toast(j.msg || 'No screenshot', true);
+    try {
+      const r = await fetch('/shot.png?t=' + Date.now());
+      await attachFile(new File([await r.blob()], 'Screenshot.png', {type: 'image/png'}));
+      toast('Screenshot attached. Ask about it, or remove it.');
+      $('#wsq').focus();
+    } catch (e) { toast('Took it, but could not attach it: ' + e, true); }
+  },
+  async qaCrew() {
+    if (!confirm('Run a crew cycle now? Where work has run out the agents hold a meeting, then Claude and agy both work. It uses their quota.')) return;
+    const j = await post({action: 'cycle'}).catch(e => ({ok: false, msg: String(e)}));
+    toast(j.msg || (j.ok ? 'Crew cycle started' : 'Could not start it'), !j.ok);
+  },
+  qaSpace() {
+    go('#/computer');
+    setTimeout(() => { const h = $('#h-pcspace'); if (h) h.scrollIntoView({behavior: 'smooth', block: 'start'}); }, 250);
+  },
+});
+
+// ---------------------------------------------------------------- files in the chat
+// Drop files anywhere (or pick them with +). Pictures attach as the image;
+// text, code and PDFs are read and go to the model with your message, and
+// show as chips on it. A PDF's text is pulled out on the server (pdftotext).
+const FILE_CHARS = 60000;
+const TEXT_EXT = /\.(txt|md|markdown|rst|py|ipynb|java|kt|kts|scala|c|h|cc|cpp|hpp|cs|go|rs|rb|php|pl|lua|swift|dart|r|m|js|mjs|cjs|ts|tsx|jsx|vue|svelte|json|jsonl|ya?ml|toml|ini|cfg|conf|env|properties|sh|bash|zsh|fish|ps1|bat|sql|html?|css|scss|less|xml|svg|csv|tsv|log|diff|patch|tex|gradle|dockerfile|makefile|cmake|srt|vtt)$/i;
+const fsize = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n >= 1e3 ? Math.round(n / 1e3) + ' KB' : n + ' B';
+WS.files = [];
+async function pdfText(f) {
+  const data = await new Promise((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1] || '');
+    r.onerror = () => no(r.error);
+    r.readAsDataURL(f);
+  });
+  const j = await post({action: 'ws_pdf_text', data});
+  if (!j.ok) throw new Error(j.msg || 'no text');
+  return j.text;
+}
+async function addFiles(list) {
+  for (const f of [...(list || [])]) {
+    if (/^image\/(png|jpeg|webp|gif)$/.test(f.type)) { await attachFile(f); continue; }
+    if (f.size > 8e6) { toast(`${f.name} is ${fsize(f.size)}. Files up to 8 MB.`, true); continue; }
+    let text;
+    try {
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) text = await pdfText(f);
+      else {
+        const buf = new Uint8Array(await f.arrayBuffer());
+        if (!TEXT_EXT.test(f.name) && !/^text\//.test(f.type) && buf.subarray(0, 8192).includes(0)) {
+          toast(`AGX reads pictures, text, code and PDFs. ${f.name} is none of those.`, true); continue;
+        }
+        text = new TextDecoder().decode(buf);
+      }
+    } catch (e) { toast(`Could not read ${f.name}: ${e.message || e}`, true); continue; }
+    const cut = text.length > FILE_CHARS;
+    WS.files = WS.files.filter(x => x.name !== f.name).concat({name: f.name, size: f.size, text: cut ? text.slice(0, FILE_CHARS) : text, cut});
+  }
+  renderFiles();
+  syncSend();
+}
+function renderFiles() {
+  const el = $('#files');
+  el.hidden = !WS.files.length;
+  setHTML(el, WS.files.map((f, i) => `<span class="fchip">${ic('doc')}<b>${esc(f.name)}</b><small>${esc(fsize(f.size))}${f.cut ? ' · first part' : ''}</small>
+    <button class="ibtn xs" data-do="unfile" data-i="${i}" aria-label="Remove ${esc(f.name)}">${ic('x')}</button></span>`).join(''));
+}
+// What the model reads: the message, then each file in a tagged block.
+const withFiles = (text, files) => (files || []).length
+  ? (text || `Have a look at ${files.map(f => f.name).join(', ')}.`) + files.map(f =>
+    `\n\n<file name="${f.name}"${f.cut ? ' note="first part only"' : ''}>\n${f.text}\n</file>`).join('')
+  : text;
+DO.unfile = b => { WS.files.splice(+b.dataset.i, 1); renderFiles(); syncSend(); };
+let DRAG = 0;
+const hasFiles = e => [...((e.dataTransfer && e.dataTransfer.types) || [])].includes('Files');
+addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); if (++DRAG === 1) $('#dropzone').hidden = false; });
+addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+addEventListener('dragleave', e => { if (hasFiles(e) && --DRAG <= 0) { DRAG = 0; $('#dropzone').hidden = true; } });
+addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  DRAG = 0; $('#dropzone').hidden = true;
+  if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/');
+  addFiles(e.dataTransfer.files);
+});
+
+// ---------------------------------------------------------------- voice
+// The mic in the chat box uses the browser's own speech-to-text. Words land
+// in the box as you talk; Enter still sends, so a wrong word can be fixed.
+const SPEECH = window.SpeechRecognition || window.webkitSpeechRecognition;
+const VOICE = {rec: null};
+const SPEECH_ERR = {
+  'not-allowed': 'Allow the microphone for this page, then try again.',
+  'service-not-allowed': 'This browser blocks speech input here.',
+  'audio-capture': 'No microphone found.',
+  'network': 'This browser cannot reach its speech service. Talking works in Google Chrome or Edge.',
+  'no-speech': 'Did not hear anything.',
+  'language-not-supported': 'Speech input does not support this language here.',
+};
+function setMic(on) {
+  const b = $('#cmic');
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+  b.dataset.tip = on ? 'Listening · click to stop' : 'Talk';
+}
+function micStop() { if (VOICE.rec) VOICE.rec.stop(); }
+function micStart() {
+  const ta = $('#wsq'), r = new SPEECH();
+  const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
+  let said = '';
+  r.lang = navigator.language || 'en-IN';
+  r.continuous = true;
+  r.interimResults = true;
+  r.onresult = e => {
+    let now = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) said += e.results[i][0].transcript; else now += e.results[i][0].transcript;
+    }
+    ta.value = base + said + now;
+    grow(ta); syncSend();
+  };
+  r.onerror = e => { if (SPEECH_ERR[e.error]) toast(SPEECH_ERR[e.error], e.error !== 'no-speech'); };
+  r.onend = () => { VOICE.rec = null; setMic(false); };
+  try { r.start(); } catch (e) { toast('Could not start the mic: ' + (e.message || e), true); return; }
+  VOICE.rec = r;
+  setMic(true);
+  ta.focus();
+}
+if (SPEECH) $('#cmic').hidden = false;
+DO.mic = () => { if (VOICE.rec) micStop(); else micStart(); };
+
+// ---------------------------------------------------------------- the opening
+// Plays once per browser session in full (about 2.5 s), as a short cut on a
+// reload, and only fades with reduced motion. Its readout is a real check: each
+// line fills in as that piece of data arrives. A click or a key skips it.
+const BOOT = {t0: Date.now(), min: 2500, quick: false, done: false};
+const STILL = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FX = {on: false, dust: [], bits: []};      // the opening's particles (fxStart, below)
+(function bootStart() {
+  const b = $('#boot');
+  if (!b) return;
+  let seen = false;
+  try { seen = sessionStorage.getItem('agx.opened') === '1'; sessionStorage.setItem('agx.opened', '1'); } catch (e) { /* private window */ }
+  if (/[?&]intro\b/.test(location.search)) seen = false;          // ?intro plays it in full again
+  if (seen) { BOOT.quick = true; BOOT.min = 650; b.classList.add('quick'); }
+  else {
+    const h = new Date().getHours(), who = STORE.get('agx.who', '');
+    const hi = (h < 5 ? 'up late' : h < 12 ? 'good morning' : h < 17 ? 'good afternoon' : 'good evening') + (who ? ', ' + who.toLowerCase() : '');
+    BOOT.hi = hi;
+  }
+  if (STILL) BOOT.min = 300;
+  // the ring: 60 ticks, a longer one every five, like the gauges on the home deck
+  $('#bootticks').innerHTML = Array.from({length: 60}, (_, i) =>
+    `<line${i % 5 ? '' : ' class="mj"'} x1="0" y1="${i % 5 ? -88 : -84}" x2="0" y2="-96" transform="rotate(${i * 6})" style="--i:${i}"/>`).join('');
+  (function hud() {                           // the clock and how long this boot has taken, in the corners
+    if (BOOT.done) return;
+    setText($('#boott'), `${(performance.now() / 1000).toFixed(2)} s`);
+    setText($('#bootclock'), new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false}));
+    requestAnimationFrame(hud);
+  })();
+  fxStart(!seen);
+  floorStart();
+  if (!BOOT.fx && BOOT.hi) setTimeout(() => decode($('#boothi'), BOOT.hi), 950);
+  b.addEventListener('click', bootLeave);
+  document.addEventListener('keydown', bootLeave, {once: true});
+})();
+const GLYPHS = '▚▞▘▝▖▗▙▟01';
+function decode(el, text) {
+  clearInterval(el._t);
+  let step = 0;
+  el._t = setInterval(() => {
+    const k = Math.floor(++step / 2);
+    el.textContent = text.slice(0, k) + Array.from({length: Math.min(6, Math.max(0, text.length - k))},
+      () => GLYPHS[Math.random() * GLYPHS.length | 0]).join('');
+    if (k >= text.length) { clearInterval(el._t); el.textContent = text; }
+  }, 22);
+}
+function bootLine(k, text, state) {
+  const li = BOOT.done ? null : $(`.boot-log li[data-k="${k}"]`);
+  if (!li || li.dataset.v === text) return;
+  li.dataset.v = text;
+  li.dataset.state = state || 'ok';
+  decode($('b', li), text);
+  const all = $$('.boot-log li'), n = all.filter(l => l.dataset.v).length;
+  const warn = all.filter(l => l.dataset.state === 'warn' || l.dataset.state === 'bad').length;
+  setText($('#bootn'), n < all.length ? `${n} of ${all.length} checked` : warn ? plural(warn, 'warning') : 'All clear');
+}
+function bootHost(host) {
+  if (!BOOT.done && host) setText($('#boothost'), host);
+}
+function bootDone() {                        // the first data is in: leave once the opening has played
+  if (BOOT.waiting || BOOT.done) return;      // and its readout is complete (3.8 s at the most)
+  BOOT.waiting = true;
+  (function wait() {
+    const t = Date.now() - BOOT.t0, full = $$('.boot-log li').every(li => li.dataset.v);
+    if (t >= BOOT.min && (full || BOOT.quick || t >= 3800)) bootLeave(); else setTimeout(wait, 120);
+  })();
+}
+function bootLeave() {
+  const b = $('#boot');
+  if (BOOT.done || !b) return;
+  BOOT.done = true;
+  setText($('#boott'), `ready in ${(performance.now() / 1000).toFixed(2)} s`);
+  const ms = BOOT.quick ? 560 : 950;
+  if (!STILL && bootPixels(b, ms)) {
+    fxShatter();
+    b.classList.add('leave');
+    setTimeout(() => { document.body.classList.add('arrive'); gaugesArrive(); }, 60);
+    setTimeout(() => { FX.on = false; b.remove(); }, ms + 40);
+    setTimeout(() => document.body.classList.remove('arrive'), ms + 1700);
+    return;
+  }
+  b.classList.add('out');
+  document.body.classList.add('arrive');
+  setTimeout(() => { b.remove(); document.body.classList.remove('arrive'); }, 900);
+}
+// The way out: the black (with the wallpaper's tint in the middle, as the CSS
+// paints it) becomes blocks on a canvas, and they break away from the ring
+// outwards, each flashing the accent and shrinking as it goes.
+function bootPixels(b, ms) {
+  const cv = $('#bootpx'), ctx = cv && cv.getContext && cv.getContext('2d');
+  const core = $('.boot-core');
+  if (!ctx || !core) return false;
+  const W = innerWidth, H = innerHeight, B = W <= 700 ? 18 : 26, dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  ctx.scale(dpr, dpr);
+  const color = (k, d) => {               // the canvas turns any CSS colour into #rrggbb
+    ctx.fillStyle = d;
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(k).trim() || d;
+    return /^#[0-9a-f]{6}$/i.test(ctx.fillStyle) ? ctx.fillStyle : d;
+  };
+  const acc = color('--acc', '#f2f2f3'), n = parseInt(color('--tint', '#101014').slice(1), 16);
+  const LV = 16, shade = Array.from({length: LV}, (_, i) => {
+    const f = 0.7 * (1 - i / (LV - 1));
+    return `rgb(${(n >> 16) * f | 0},${(n >> 8 & 255) * f | 0},${(n & 255) * f | 0})`;
+  });
+  const r = core.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const far = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy));
+  const cells = [], byShade = shade.map(() => []);
+  for (let y = 0; y < H; y += B) for (let x = 0; x < W; x += B) {
+    const mx = x + B / 2, my = y + B / 2;
+    const e = Math.hypot((mx - W / 2) / (0.6 * W), (my - H / 2) / (0.55 * H)) / 0.75;
+    const c = {x, y, d: Math.hypot(mx - cx, my - cy) / far * 0.8 + Math.random() * 0.2, a: 0.35 + Math.random() * 0.65};
+    cells.push(c);
+    byShade[Math.min(LV - 1, e * (LV - 1) | 0)].push(c);
+  }
+  const EDGE = 0.14, t0 = performance.now();
+  (function frame(now) {
+    const p = Math.min(1, Math.max(0, (now - t0) / ms)), th = (1 - (1 - p) ** 1.8) * (1 + EDGE);   // keeps pace with the ring
+    ctx.clearRect(0, 0, W, H);
+    byShade.forEach((list, i) => {
+      ctx.beginPath();
+      for (const c of list) if (c.d >= th) ctx.rect(c.x, c.y, B, B);
+      ctx.fillStyle = shade[i];
+      ctx.fill();
+    });
+    ctx.fillStyle = acc;
+    for (const c of cells) {
+      const k = (th - c.d) / EDGE;
+      if (k <= 0 || k >= 1) continue;
+      const z = B * (1 - k * 0.75), o = (B - z) / 2;
+      ctx.globalAlpha = (1 - k) * c.a;
+      ctx.fillRect(c.x + o + 1, c.y + o + 1, z - 2, z - 2);
+    }
+    ctx.globalAlpha = 1;
+    if (p < 1) requestAnimationFrame(frame);
+  })(t0);
+  b.classList.add('px');                      // the canvas has the black now
+  return true;
+}
+// The opening's particles, on #bootfx above everything. Pixel dust drifts out
+// of the middle like a slow starfield. AGX is built from flying pixels: the
+// real glyphs are drawn once on a hidden canvas and every filled cell of a
+// grid becomes a pixel's landing spot, so they land exactly where the crisp
+// letters then lock in (.lock). On the way out the letters shatter into those
+// pixels again and the dust jumps to warp.
+// The floor of the opening, on #bootpx under everything: a grid that runs
+// from the bottom of the screen to a horizon just under the ring, its cross
+// lines streaming towards you, with a glow where it meets the dark. The
+// pixels take this canvas over on the way out.
+function floorStart() {
+  const cv = $('#bootpx'), ctx = cv && cv.getContext && cv.getContext('2d'), core = $('.boot-core');
+  if (!ctx || !core || STILL || BOOT.quick || innerHeight < 620) return;
+  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const r = core.getBoundingClientRect(), cx = r.left + r.width / 2, hy = r.top + r.height * 0.86;
+  const n = parseInt(fxTones(ctx)[0].slice(1), 16), rgb = `${n >> 16},${n >> 8 & 255},${n & 255}`;
+  const sb = Math.max(70, W / 18), t0 = performance.now(), DEPTH = 26;
+  (function frame(now) {
+    if (BOOT.done) return;
+    const t = (now - t0) / 1000, k = Math.min(1, Math.max(0, (t - 0.15) / 1.3));
+    ctx.clearRect(0, 0, W, H);
+    const glow = ctx.createRadialGradient(cx, hy, 0, cx, hy, W * 0.45);
+    glow.addColorStop(0, `rgba(${rgb},${0.16 * k})`);
+    glow.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, hy, W, H - hy);
+    const fade = ctx.createLinearGradient(0, H, 0, hy);
+    fade.addColorStop(0, `rgba(${rgb},${0.34 * k})`);
+    fade.addColorStop(0.55, `rgba(${rgb},${0.16 * k})`);
+    fade.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.strokeStyle = fade;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = -Math.ceil(W / sb) * 3; i <= Math.ceil(W / sb) * 3; i++) { ctx.moveTo(cx + i * sb, H); ctx.lineTo(cx, hy); }
+    const phase = (t * 0.9) % 1;                // the cross lines come towards you
+    for (let z = DEPTH; z >= 1; z--) {
+      const y = hy + (H - hy) / (z - phase + 1);
+      ctx.moveTo(0, y); ctx.lineTo(W, y);
+    }
+    ctx.stroke();
+    ctx.fillStyle = `rgba(${rgb},${0.55 * k})`;  // the horizon itself, a hairline
+    ctx.fillRect(cx - W * 0.32, hy - 0.5, W * 0.64, 1);
+    requestAnimationFrame(frame);
+  })(t0);
+}
+function fxStart(assemble) {
+  const b = $('#boot'), cv = $('#bootfx'), ctx = cv && cv.getContext && cv.getContext('2d');
+  if (!ctx || STILL || !b) return;
+  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  ctx.scale(dpr, dpr);
+  const r = $('.boot-core').getBoundingClientRect();
+  Object.assign(FX, {on: true, ctx, W, H, cx: r.left + r.width / 2, cy: r.top + r.height / 2, hole: r.width * 0.42,
+    far: Math.hypot(W, H) / 2, t0: performance.now(), last: 0, warp: 0, leave: 0, tones: fxTones(ctx)});
+  FX.dust = Array.from({length: W < 700 ? 80 : 160}, () => fxDust(true));
+  requestAnimationFrame(fxFrame);
+  if (!assemble) return;
+  BOOT.fx = true;
+  b.classList.add('fx');
+  const font = fxFont();
+  Promise.race([document.fonts && font ? document.fonts.load(font).catch(() => null) : null,
+    new Promise(res => setTimeout(res, 650))]).then(() => {
+    if (BOOT.done) return;
+    const at = Math.max(0, (performance.now() - FX.t0) / 1000), g = fxSample();
+    if (g) fxBits(g, Math.max(at, 0.2));
+    const lock = g ? Math.max(at, 0.2) * 1000 + 850 - (performance.now() - FX.t0) : 0;
+    setTimeout(() => {
+      if (BOOT.done) return;
+      b.classList.add('lock');
+      FX.lockAt = performance.now();
+      setTimeout(() => decode($('#boothi'), BOOT.hi || ''), 260);
+    }, Math.max(0, lock));
+  });
+}
+function fxTones(ctx) {                       // the accent, its light tone and white, as the canvas wants them
+  const v = k => { ctx.fillStyle = '#ffffff'; ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(k).trim() || '#fff'; return ctx.fillStyle; };
+  return [v('--acc'), v('--acc-3'), '#ffffff'];
+}
+function fxFont() {
+  const sp = $('.boot-mark span');
+  if (!sp) return '';
+  const cs = getComputedStyle(sp);
+  return `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+}
+function fxDust(anywhere) {                   // a mote somewhere on its way out from the ring
+  const a = Math.random() * Math.PI * 2;
+  return {a, d: FX.hole + (anywhere ? Math.random() * FX.far : Math.random() * 40), v: 14 + Math.random() * 34,
+    s: Math.random() < 0.85 ? 1.2 : 2, o: 0.12 + Math.random() * 0.4, c: Math.random() < 0.7 ? 0 : 2};
+}
+function fxSample() {                         // the landing spots: one per filled grid cell of the real glyphs
+  const mark = $('.boot-mark'), spans = $$('.boot-mark span');
+  if (!mark || !spans.length) return null;
+  const font = fxFont(), fs = parseFloat(getComputedStyle(spans[0]).fontSize), g = Math.max(2, Math.round(fs / 19)), pad = 10;
+  const mr = mark.getBoundingClientRect(), c = document.createElement('canvas');
+  c.width = Math.ceil(mark.offsetWidth) + pad * 2; c.height = Math.ceil(mark.offsetHeight) + pad * 2;
+  const x = c.getContext('2d', {willReadFrequently: true});
+  x.font = font;
+  x.fillStyle = '#fff';
+  const m = x.measureText('AGX'), asc = m.fontBoundingBoxAscent || fs * 0.8, desc = m.fontBoundingBoxDescent || fs * 0.2;
+  spans.forEach(sp => x.fillText(sp.textContent, pad + sp.offsetLeft, pad + sp.offsetTop + (sp.offsetHeight - asc - desc) / 2 + asc));
+  const px = x.getImageData(0, 0, c.width, c.height).data, pts = [];
+  for (let y = 0; y < c.height; y += g) for (let xx = 0; xx < c.width; xx += g)
+    if (px[(y * c.width + xx) * 4 + 3] > 140) pts.push([mr.left - pad + xx + g / 2, mr.top - pad + y + g / 2]);
+  return pts.length ? {pts, g} : null;
+}
+function fxBits({pts, g}, at) {               // pixels that fly in from everywhere, left to right
+  const xs = pts.map(p => p[0]), x0 = Math.min(...xs), span = Math.max(1, Math.max(...xs) - x0);
+  FX.g = g;
+  FX.bits = pts.map(([tx, ty]) => {
+    const a = Math.random() * Math.PI * 2, d = FX.far * (0.35 + Math.random() * 0.75);
+    return {tx, ty, sx: FX.cx + Math.cos(a) * d, sy: FX.cy + Math.sin(a) * d * 0.7,
+      t: at + (tx - x0) / span * 0.22 + Math.random() * 0.12, dur: 0.45 + Math.random() * 0.2,
+      c: Math.random() < 0.7 ? 0 : Math.random() < 0.67 ? 1 : 2, o: 0.55 + Math.random() * 0.45};
+  });
+}
+function fxShatter() {                        // the letters break into pixels and the dust jumps to warp
+  if (!FX.on) return;
+  if (!FX.bits.length) { const g = fxSample(); if (g) fxBits(g, 0); }
+  if (!FX.bits.length) return;
+  const now = (performance.now() - FX.t0) / 1000;
+  FX.bits.forEach(p => {
+    const dx = p.tx - FX.cx, dy = p.ty - FX.cy, a = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.9;
+    const v = 320 + Math.random() * 1300;
+    Object.assign(p, {vx: Math.cos(a) * v, vy: Math.sin(a) * v, x: p.tx, y: p.ty, bt: now});
+  });
+  FX.lockAt = null;
+  $('#boot').classList.add('shatter');
+}
+function fxFrame(now) {
+  if (!FX.on) return;
+  const ctx = FX.ctx, dt = FX.last ? Math.min(0.05, (now - FX.last) / 1000) : 0, t = (now - FX.t0) / 1000;
+  FX.last = now;
+  const leaving = BOOT.done;
+  if (leaving) { FX.leave += dt; FX.warp = Math.min(1, FX.warp + dt / 0.35); }
+  const fade = leaving ? Math.max(0, 1 - FX.leave / 0.6) : 1;
+  ctx.clearRect(0, 0, FX.W, FX.H);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'butt';
+  for (const p of FX.dust) {                  // the dust: faster the further out, a streak at warp
+    const speed = p.v * (1 + p.d / 260) * (1 + FX.warp * FX.warp * 40);
+    const d0 = p.d;
+    p.d += speed * dt;
+    if (p.d > FX.far * 1.2) { Object.assign(p, fxDust(false)); continue; }
+    const cos = Math.cos(p.a), sin = Math.sin(p.a), tail = Math.max(p.s, (p.d - d0) * (leaving ? 2.2 : 1));
+    ctx.globalAlpha = p.o * Math.min(1, (p.d - FX.hole) / 120) * fade * (1 + FX.warp);
+    ctx.strokeStyle = FX.tones[p.c];
+    ctx.lineWidth = p.s;
+    ctx.beginPath();
+    ctx.moveTo(FX.cx + cos * (p.d - tail), FX.cy + sin * (p.d - tail));
+    ctx.lineTo(FX.cx + cos * p.d, FX.cy + sin * p.d);
+    ctx.stroke();
+  }
+  const g = FX.g || 3, settle = FX.lockAt ? Math.max(0, 1 - (now - FX.lockAt) / 350) : 1;
+  const ease = k => 1 - (1 - k) ** 3;
+  for (const p of FX.bits) {
+    let x, y, x0, y0, o = p.o;
+    if (p.vx != null) {                       // shattering
+      const k = t - p.bt;
+      x = p.tx + p.vx * k; y = p.ty + p.vy * k; x0 = x - p.vx * 0.022; y0 = y - p.vy * 0.022;
+      o *= Math.max(0, 1 - k / 0.7);
+    } else {                                  // flying in, then holding until the type takes over
+      const k = Math.min(1, Math.max(0, (t - p.t) / p.dur)), k0 = Math.min(1, Math.max(0, (t - 0.018 - p.t) / p.dur));
+      const e = ease(k), e0 = ease(k0);
+      x = p.sx + (p.tx - p.sx) * e; y = p.sy + (p.ty - p.sy) * e;
+      x0 = p.sx + (p.tx - p.sx) * e0; y0 = p.sy + (p.ty - p.sy) * e0;
+      const len = Math.hypot(x - x0, y - y0);
+      if (len > 34) { x0 = x - (x - x0) * 34 / len; y0 = y - (y - y0) * 34 / len; }   // a zip, not a line
+      o *= (k > 0 ? 1 : 0.25) * settle;
+    }
+    if (o <= 0.01) continue;
+    ctx.globalAlpha = o;
+    if (Math.abs(x - x0) + Math.abs(y - y0) < 0.6) {
+      ctx.fillStyle = FX.tones[p.c];
+      ctx.fillRect(x - g / 2 + 0.3, y - g / 2 + 0.3, g - 0.6, g - 0.6);
+    } else {
+      ctx.strokeStyle = FX.tones[p.c];
+      ctx.lineWidth = g - 0.6;
+      ctx.beginPath();
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x, y);
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  requestAnimationFrame(fxFrame);
+}
+setTimeout(bootLeave, 4800);               // never hold the page hostage
+function clockTick() {
+  setText($('#clock'), new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}));
+}
+clockTick();
+setInterval(clockTick, 10000);
+$('#chatq').addEventListener('input', renderSideChats);
+$('#chatq').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { const a = $('#sidepins a, #sidechats a'); if (a) { e.preventDefault(); go(a.getAttribute('href')); } }
+  if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ''; renderSideChats(); }
+});
+$$('.side-sec[data-sec]').forEach(sec => {
+  if (!STORE.get('agx.fold.' + sec.dataset.sec, false)) return;
+  sec.classList.add('folded');
+  $('.fold', sec).setAttribute('aria-expanded', 'false');
+});
+// ---------------------------------------------------------------- light and motion
+// The pointer is a soft light on the glass: each tile near it lights up on the
+// edge and face closest to it (--gx/--gy where the light is in its own box,
+// --go how near), and the main tile catches a wide faint glow (--mx/--my).
+// The wallpaper leans a few pixels away from the pointer, easing there. All
+// of it is one frame of work per pointer move and nothing while it is still.
+const GLOW = '.gauges,.dcard,.qacts,.acard,.stats,.card,.pcard,.api-card,.pjcard,.rcard,.ph-card,.rt-idea,.look-card,.cmp-ask';
+const LIGHT = {xy: null, lit: new Set(), wall: [0, 0], aim: [0, 0], t: 0};
+document.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'mouse' || STILL) return;
+  if (!LIGHT.xy) requestAnimationFrame(lightPaint);
+  LIGHT.xy = [e.clientX, e.clientY];
+}, {passive: true});
+document.documentElement.addEventListener('pointerleave', () => {
+  LIGHT.lit.forEach(el => el.style.setProperty('--go', 0));
+  LIGHT.lit.clear();
+});
+function lightPaint() {
+  const [x, y] = LIGHT.xy, near = new Set();
+  LIGHT.xy = null;
+  for (const el of document.querySelectorAll(GLOW)) {
+    const r = el.getBoundingClientRect();
+    if (!r.width) continue;
+    const go = 1 - Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)) / 180;
+    if (go <= 0) continue;
+    el.style.setProperty('--gx', Math.round(x - r.left) + 'px');
+    el.style.setProperty('--gy', Math.round(y - r.top) + 'px');
+    el.style.setProperty('--go', go.toFixed(2));
+    near.add(el);
+  }
+  LIGHT.lit.forEach(el => { if (!near.has(el)) el.style.setProperty('--go', 0); });
+  LIGHT.lit = near;
+  const m = $('.main'), mr = m.getBoundingClientRect();
+  m.style.setProperty('--mx', Math.round(x - mr.left) + 'px');
+  m.style.setProperty('--my', Math.round(y - mr.top) + 'px');
+  if (document.documentElement.dataset.look !== 'glass') return;
+  LIGHT.aim = [(0.5 - x / innerWidth) * 16, (0.5 - y / innerHeight) * 10];
+  if (!LIGHT.t) { LIGHT.t = performance.now(); requestAnimationFrame(wallLean); }
+}
+function wallLean(now) {
+  const w = LIGHT.wall, a = LIGHT.aim, k = 1 - Math.exp(-(now - LIGHT.t) / 320);
+  LIGHT.t = now;
+  w[0] += (a[0] - w[0]) * k; w[1] += (a[1] - w[1]) * k;
+  $('#wall').style.translate = `${w[0].toFixed(2)}px ${w[1].toFixed(2)}px`;
+  if (Math.abs(a[0] - w[0]) + Math.abs(a[1] - w[1]) > 0.04) requestAnimationFrame(wallLean); else LIGHT.t = 0;
+}
+
+// The rail's selection is one pill that slides to the page you pick.
+function railInd() {
+  const ind = $('#railind'), a = $('.rail .nav.on');
+  if (!ind) return;
+  ind.classList.toggle('on', !!(a && a.offsetParent));
+  if (!a || !a.offsetParent) return;
+  if (!ind.dataset.y) { ind.style.transition = 'none'; requestAnimationFrame(() => requestAnimationFrame(() => { ind.style.transition = ''; })); }
+  ind.dataset.y = a.offsetTop;
+  ind.style.transform = `translateY(${a.offsetTop}px)`;
+}
+if (window.ResizeObserver) new ResizeObserver(railInd).observe($('.rail'));
+
+// A page arrives out of a soft focus when you move to it.
+let VIEW_WAS = null;
+function viewIn() {
+  const v = $('#view-' + VIEW);
+  if (VIEW_WAS && VIEW_WAS !== VIEW && v && !STILL) {
+    v.classList.remove('vin');
+    void v.offsetWidth;
+    v.classList.add('vin');
+  }
+  VIEW_WAS = VIEW;
+}
+$$('.view').forEach(v => v.addEventListener('animationend', e => { if (e.target === v) v.classList.remove('vin'); }));
+
+// Digits that roll: each one that changes rises out as the new one comes up.
+function rollText(el, text) {
+  if (!el || el.dataset.t === text) return;
+  const old = el.dataset.t;
+  el.dataset.t = text;
+  if (!old || old.length !== text.length || STILL || document.hidden) {
+    el.innerHTML = [...text].map(c => `<span class="roll"><i>${esc(c)}</i></span>`).join('');
+    return;
+  }
+  [...text].forEach((c, i) => {
+    const s = el.children[i];
+    if (c === old[i] || !s) return;
+    s.innerHTML = `<i class="out">${esc(old[i])}</i><i class="in">${esc(c)}</i>`;
+    clearTimeout(s._t);
+    s._t = setTimeout(() => { s.innerHTML = `<i>${esc(c)}</i>`; }, 600);
+  });
+}
+// A number that counts to its new value instead of jumping (from 0 as the page arrives).
+function countTo(s, from, to, ms = 1000, wait = 0) {
+  cancelAnimationFrame(s._raf);
+  if (STILL || from === to || document.hidden) { s.textContent = to; return; }
+  const t0 = performance.now() + wait;
+  (function step(now) {
+    const p = Math.min(1, Math.max(0, (now - t0) / ms));
+    s.textContent = Math.round(from + (to - from) * (1 - (1 - p) ** 3));
+    if (p < 1) s._raf = requestAnimationFrame(step);
+  })(performance.now());
+}
+function gaugeNum(el, g) {
+  const b = $('.g-ring b', el);
+  if (typeof g.val !== 'number') { setHTML(b, `${esc(g.val)}<small>${esc(g.unit)}</small>`); el._n = null; return; }
+  if (!$('span', b) || b.dataset.u !== g.unit) { b.innerHTML = `<span>${g.val}</span><small>${esc(g.unit)}</small>`; b.dataset.u = g.unit; el._n = g.val; return; }
+  countTo($('span', b), el._n == null ? g.val : el._n, g.val);
+  el._n = g.val;
+}
+$('#hsound').addEventListener('error', e => { if (e.target.matches('.np-art')) e.target.remove(); }, true);   // a cover that will not load
+function gaugesArrive() {                     // with the CSS sweep of the arcs as the app arrives
+  $$('#gauges .gauge').forEach((el, i) => { const s = $('.g-ring b span', el); if (s && el._n != null) countTo(s, 0, el._n, 1400, 400 + i * 50); });
+}
+
 (function start() {
+  WHO = STORE.get('agx.who', '');
   renderChatProject();
   if (STORE.get('agx.sideClosed', false)) document.body.classList.add('side-closed');
   if (location.hash === '#/workspace') history.replaceState(null, '', '#/');   // the old Workspace address
   renderSideChats();
+  renderLook();
+  loadWall();
+  hudFetch();
   setMode(WS.mode);
   route();
   tick();

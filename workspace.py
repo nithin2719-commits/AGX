@@ -188,7 +188,7 @@ def _resolve(body):
 # code need the user in the loop (agx asks; the web runs code only on a click);
 # a project's own folder, under state/projects, is the one place it may read.
 WEB_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
-             "todo", "mcp")
+             "todo", "mcp", "computer")
 ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing waiting for the page's answer
 ASK_SECONDS = 600
 WEB_STEPS = 24               # tool steps per message: a browser task takes a dozen
@@ -212,15 +212,21 @@ def _run_with_asks(convo, tools, project, sites):
     q, stop, mine, sites = queue.Queue(), threading.Event(), [], set(map(str, sites))
 
     def approve(kind, args):
-        if kind not in ("browser", "mcp") or stop.is_set():
+        if kind not in ("browser", "mcp", "computer") or stop.is_set():
             return False
-        site = args.get("site", "") if kind == "browser" else f"mcp:{args.get('server')}:{args.get('tool')}"
-        if site in sites:
+        site = (args.get("site", "") if kind == "browser" else f"computer:{args.get('action')}" if kind == "computer"
+                else f"mcp:{args.get('server')}:{args.get('tool')}")
+        if site in sites and kind != "computer":       # power actions are asked every time
             return True
         aid = secrets.token_hex(6)
         box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
         mine.append(box)
-        if kind == "mcp":                          # an outside tool server's tool
+        if kind == "computer":
+            q.put({"ask": {"aid": aid, "site": "this computer", "label": args.get("action"),
+                           "question": {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
+                                        "poweroff": "Shut the computer down?"}.get(args.get("action"), "Go ahead?"),
+                           "said": "", "submit": False}})
+        elif kind == "mcp":                          # an outside tool server's tool
             q.put({"ask": {"aid": aid, "site": site, "label": f"{args.get('tool')}",
                            "question": f"May AGX use {args.get('server')}'s {args.get('tool')}?",
                            "said": (args.get("arguments") or "")[:400], "submit": False}})
@@ -634,6 +640,28 @@ def chat_delete(body):
     return {"ok": _agent().delete_chat(str(body.get("id") or ""))}
 
 
+def pdf_text(body):
+    """The text of a PDF dropped onto the web chat, so the model can read it."""
+    import subprocess
+    try:
+        data = base64.b64decode(str(body.get("data") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        return {"ok": False, "msg": "that is not a file"}
+    if not data.startswith(b"%PDF"):
+        return {"ok": False, "msg": "that is not a PDF"}
+    try:
+        r = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"], input=data,
+                           capture_output=True, timeout=40)
+    except FileNotFoundError:
+        return {"ok": False, "msg": "reading PDFs needs pdftotext (the poppler package)"}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "msg": "the PDF took too long to read"}
+    text = r.stdout.decode("utf-8", "replace").strip()
+    if not text:
+        return {"ok": False, "msg": "no text in this PDF (a scan?)"}
+    return {"ok": True, "text": text[:200_000], "pages": text.count("\f") + 1}
+
+
 def run_code(body):
     """Run a code block the user clicked Run on, in the sandbox."""
     code = str(body.get("code") or "")
@@ -831,6 +859,541 @@ def routine_reports(body):
     return {"ok": True, "reports": out}
 
 
+# ------------------------------------------------------------------ computer (health + controls)
+# The Computer page: live readings of this machine and a few well-known
+# controls. Every control is one fixed command (no shell text from the page).
+_CPU = {"prev": None}
+SHOT = os.path.join(providers.STATE, "shots", "latest.png")
+
+
+def _run(args, timeout=4):
+    import subprocess
+    try:
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _read(path, default=""):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def _cpu_pct():
+    """CPU busy % since the last reading (the page polls every few seconds)."""
+    def sample():
+        f = [int(x) for x in _read("/proc/stat").split("\n")[0].split()[1:]]
+        return sum(f), f[3] + (f[4] if len(f) > 4 else 0)
+    try:
+        now = sample()
+    except (ValueError, IndexError):
+        return None
+    prev = _CPU["prev"]
+    if prev is None:
+        time.sleep(0.25)
+        prev, now = now, sample()
+    _CPU["prev"] = now
+    total, idle = now[0] - prev[0], now[1] - prev[1]
+    return round(100 * (total - idle) / total) if total > 0 else 0
+
+
+def _battery():
+    import glob
+    bats = sorted(glob.glob("/sys/class/power_supply/BAT*"))
+    if not bats:
+        return None
+    b = bats[0]
+    out = {"pct": int(_read(b + "/capacity", "0") or 0), "status": _read(b + "/status")}
+    try:
+        power, energy = int(_read(b + "/power_now", "0")), int(_read(b + "/energy_now", "0"))
+        full = int(_read(b + "/energy_full", "0"))
+        out["watts"] = round(power / 1e6, 1) if power else 0
+        if power and out["status"] == "Discharging":
+            out["minutes"] = int(60 * energy / power)
+        elif power and out["status"] == "Charging" and full > energy:
+            out["minutes"] = int(60 * (full - energy) / power)
+    except ValueError:
+        pass
+    return out
+
+
+def computer_state(body=None):
+    import shutil as sh
+    mem = {}
+    for line in _read("/proc/meminfo").split("\n"):
+        k, _, v = line.partition(":")
+        if k in ("MemTotal", "MemAvailable"):
+            mem[k] = int(v.split()[0]) * 1024
+    du = sh.disk_usage("/")
+    vol = _run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+    m = re.search(r"([\d.]+)", vol)
+    bright = _run(["brightnessctl", "-m"]).split(",")
+    temp = None
+    for zone in ("/sys/class/thermal/thermal_zone0/temp",):
+        t = _read(zone)
+        if t.isdigit():
+            temp = round(int(t) / 1000)
+    sensors = _run(["sensors"])
+    pk = re.search(r"(?:Package id 0|Tctl|edge):\s*\+([\d.]+)", sensors)
+    if pk:
+        temp = round(float(pk.group(1)))
+    media = _run(["playerctl", "metadata", "--format", "{{status}}\t{{artist}}\t{{title}}\t{{mpris:artUrl}}"])
+    wifi = next((l.split(":", 2) for l in _run(["nmcli", "-t", "-f", "active,ssid,signal", "dev", "wifi", "list", "--rescan", "no"]).split("\n")
+                 if l.startswith("yes:")), None)
+    # top's second pass: CPU over the last 0.3 s, not lifetime. The home
+    # screen's gauges ask with "lite" and skip it (0.6 s -> about 0.1 s).
+    lite = bool((body or {}).get("lite"))
+    out = [] if lite else _run(["top", "-b", "-n", "2", "-d", "0.3", "-o", "%CPU", "-w", "200"], timeout=5).split("\n")
+    heads = [i for i, l in enumerate(out) if l.lstrip().startswith("PID ")]
+    by_name = {}                                    # one chip per program: chrome's many processes add up
+    for line in (out[heads[-1] + 1:] if heads else []):
+        f = line.split(None, 11)
+        if len(f) == 12 and f[11] not in ("top",) and f[8] not in ("0.0", "0,0"):
+            try:
+                cpu, rss = float(f[8].replace(",", ".")), float(f[9].replace(",", "."))
+            except ValueError:
+                continue
+            p = by_name.setdefault(f[11][:28], {"name": f[11][:28], "cpu": 0.0, "mem": 0.0})
+            p["cpu"], p["mem"] = round(p["cpu"] + cpu, 1), round(p["mem"] + rss, 1)
+    procs = sorted(by_name.values(), key=lambda p: -p["cpu"])[:6]
+    up = float((_read("/proc/uptime", "0").split() or ["0"])[0])
+    name = re.search(r'^PRETTY_NAME="?([^"\n]+)', _read("/etc/os-release"), re.M)
+    return {"ok": True, "host": os.uname().nodename, "os": name.group(1) if name else "Linux",
+            "desktop": os.environ.get("XDG_CURRENT_DESKTOP") or ("Hyprland" if sh.which("hyprctl") else ""),
+            "uptime": int(up), "load": _read("/proc/loadavg").split()[:3], "cpu": _cpu_pct(), "cores": os.cpu_count(),
+            "mem": {"used": mem.get("MemTotal", 0) - mem.get("MemAvailable", 0), "total": mem.get("MemTotal", 0)},
+            "disk": {"used": du.used, "total": du.total, "free": du.free}, "battery": _battery(), "temp": temp,
+            "volume": {"pct": round(float(m.group(1)) * 100) if m else None, "muted": "MUTED" in vol},
+            "brightness": int(bright[3].rstrip("%")) if len(bright) > 3 and bright[3].rstrip("%").isdigit() else None,
+            "media": _media(media),
+            "wifi": {"ssid": wifi[1], "signal": int(wifi[2]) if wifi[2].isdigit() else None} if wifi else None,
+            "procs": procs, "shot": os.path.getmtime(SHOT) if os.path.exists(SHOT) else None}
+
+
+COMPUTER_OPS = {
+    "lock": ["loginctl", "lock-session"],
+    "sleep": ["systemctl", "suspend"],
+    "reboot": ["systemctl", "reboot"],
+    "poweroff": ["systemctl", "poweroff"],
+    "mute": ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+    "play": ["playerctl", "play-pause"],
+    "next": ["playerctl", "next"],
+    "prev": ["playerctl", "previous"],
+}
+
+
+def computer_do(body):
+    """One control from the Computer page. Values are clamped numbers; the
+    commands are fixed, so nothing the page sends becomes shell text."""
+    import subprocess
+    op = str(body.get("op") or "")
+    if op == "volume" and body.get("step"):        # the home screen's - / + buttons
+        step = max(-25, min(25, int(body.get("step") or 0)))
+        args = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{abs(step)}%{'+' if step > 0 else '-'}"]
+    elif op == "volume":
+        pct = max(0, min(100, int(body.get("value") or 0)))
+        args = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{pct}%"]
+    elif op == "brightness" and body.get("step"):
+        step = max(-25, min(25, int(body.get("step") or 0)))
+        args = ["brightnessctl", "-q", "-n1", "set", f"{abs(step)}%{'+' if step > 0 else '-'}"]
+    elif op == "brightness":
+        pct = max(1, min(100, int(body.get("value") or 1)))
+        args = ["brightnessctl", "-q", "set", f"{pct}%"]
+    elif op == "shot":
+        import wabot
+        path, err = wabot.desktop_screenshot()
+        if err:
+            return {"ok": False, "msg": err}
+        os.makedirs(os.path.dirname(SHOT), exist_ok=True)
+        import shutil
+        shutil.move(path, SHOT)                    # /tmp is often another filesystem: os.replace can't cross
+        return {"ok": True, "msg": "Screenshot taken", "shot": os.path.getmtime(SHOT)}
+    elif op in COMPUTER_OPS:
+        args = COMPUTER_OPS[op]
+    else:
+        return {"ok": False, "msg": f"unknown control {op!r}"}
+    try:
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "msg": str(e)[:200]}
+    if r.returncode:
+        return {"ok": False, "msg": (r.stderr or r.stdout or f"exit {r.returncode}").strip()[:200]}
+    return {"ok": True, "msg": {"lock": "Locked", "sleep": "Going to sleep", "reboot": "Restarting",
+                                "poweroff": "Shutting down"}.get(op, "")}
+
+
+# ------------------------------------------------------------------ the desktop's wallpaper (the glass look)
+# The web app can sit on the same wallpaper as the desktop, its panels frosted
+# glass over it like Hyprland's windows. HyDE records the wallpaper you picked
+# as ~/.cache/hyde/wall.set and its wallbash colours in wall.dcol; without
+# HyDE, awww/swww say what they are showing and the colours come from the image.
+HYDE_CACHE = os.path.expanduser("~/.cache/hyde")
+WALL_DIR = os.path.join(providers.STATE, "wall")
+WALL_MAX = 2560                                  # wide enough for the gaps; the glass blurs the rest
+
+
+def wallpaper_path():
+    p = os.path.realpath(os.path.join(HYDE_CACHE, "wall.set"))
+    if os.path.isfile(p):
+        return p
+    for tool in ("awww", "swww"):
+        m = re.search(r"image: (.+)$", _run([tool, "query"], timeout=2), re.M)
+        if m and os.path.isfile(m.group(1).strip()):
+            return m.group(1).strip()
+    return None
+
+
+def _hex(rgb):
+    return "%02X%02X%02X" % tuple(max(0, min(255, round(c))) for c in rgb)
+
+
+def _palette_from_image(path):
+    """A fallback for wallbash: the most colourful common colour, lifted to an accent."""
+    import colorsys
+    from PIL import Image
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        im.thumbnail((96, 96))
+        cols = im.quantize(colors=10).convert("RGB").getcolors(96 * 96) or []
+    def score(c):
+        n, rgb = c
+        h, l, sat = colorsys.rgb_to_hls(*(x / 255 for x in rgb))
+        return n * (0.25 + sat) * (0.3 + min(l, 1 - l))
+    _, base = max(cols, key=score) if cols else (0, (120, 120, 130))
+    h, l, sat = colorsys.rgb_to_hls(*(x / 255 for x in base))
+    tone = lambda li, sa: _hex(255 * x for x in colorsys.hls_to_rgb(h, li, min(1, sa)))
+    return {"accent": tone(0.78, sat * 1.1), "accent2": tone(0.58, sat), "accent3": tone(0.9, sat * 0.8),
+            "tint": tone(0.14, sat * 0.8), "mode": "dark"}
+
+
+def wall_palette(path=None):
+    txt = _read(os.path.join(HYDE_CACHE, "wall.dcol"))
+    d = dict(re.findall(r'^dcol_(\w+)="([0-9A-Fa-f]{6})"', txt, re.M))
+    mode = re.search(r'^dcol_mode="(\w+)"', txt, re.M)
+    if d.get("1xa7"):
+        return {"accent": d["1xa7"].upper(), "accent2": d.get("1xa5", d["1xa7"]).upper(),
+                "accent3": d.get("1xa9", d["1xa7"]).upper(), "tint": d.get("pry1", "101014").upper(),
+                "alts": [d[k].upper() for k in ("2xa7", "3xa7", "4xa7") if d.get(k)],
+                "mode": mode.group(1) if mode else "dark"}
+    try:
+        return _palette_from_image(path) if path else None
+    except Exception:                            # an odd file is no reason to lose the page
+        return None
+
+
+def _jpeg_once(src, folder, fit, quality):
+    """src as a JPEG in folder, resized by fit(image), made once per version of
+    the file; only the newest is kept. PIL has to read it as a picture."""
+    import hashlib
+    st = os.stat(src)
+    key = hashlib.sha1(f"{src}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:16]
+    out = os.path.join(folder, key + ".jpg")
+    if os.path.exists(out):
+        return out
+    from PIL import Image
+    os.makedirs(folder, exist_ok=True)
+    with Image.open(src) as im:
+        im = fit(im.convert("RGB"))
+        tmp = out + ".part"
+        im.save(tmp, "JPEG", quality=quality, progressive=True, optimize=True)
+    os.replace(tmp, out)
+    for f in os.listdir(folder):
+        if f != key + ".jpg":
+            try:
+                os.remove(os.path.join(folder, f))
+            except OSError:
+                pass
+    return out
+
+
+def wall_image():
+    """The current wallpaper as a JPEG at most WALL_MAX wide, made once per wallpaper."""
+    src = wallpaper_path()
+    if not src:
+        return None
+    from PIL import Image
+
+    def fit(im):
+        return im.resize((WALL_MAX, round(im.height * WALL_MAX / im.width)), Image.LANCZOS) if im.width > WALL_MAX else im
+    return _jpeg_once(src, WALL_DIR, fit, 86)
+
+
+# ---------------------------------------------------------------- the weather
+# For the home deck: wttr.in's JSON (no key; it places this machine from its
+# address), fetched at most every 20 minutes and kept between restarts. When
+# it cannot be reached, the last reading is better than none.
+WEATHER_FILE = os.path.join(providers.STATE, "weather.json")
+WEATHER_TTL = 20 * 60
+
+
+def _weather_parse(j):
+    cur = (j.get("current_condition") or [{}])[0]
+    day = (j.get("weather") or [{}])[0]
+    area = (j.get("nearest_area") or [{}])[0]
+    sky = (day.get("astronomy") or [{}])[0]
+    first = lambda xs: ((xs or [{}])[0].get("value") or "").strip()
+    return {"temp": int(cur["temp_C"]), "feels": int(cur.get("FeelsLikeC") or cur["temp_C"]),
+            "desc": first(cur.get("weatherDesc")), "code": int(cur.get("weatherCode") or 113),
+            "humidity": int(cur.get("humidity") or 0), "wind": int(cur.get("windspeedKmph") or 0),
+            "place": first(area.get("areaName")), "high": int(day.get("maxtempC") or cur["temp_C"]),
+            "low": int(day.get("mintempC") or cur["temp_C"]),
+            "sunrise": sky.get("sunrise", ""), "sunset": sky.get("sunset", "")}
+
+
+def weather(body=None):
+    try:
+        with open(WEATHER_FILE, encoding="utf-8") as f:
+            cached = json.load(f)
+    except (OSError, ValueError):
+        cached = None
+    if cached and time.time() - cached.get("at", 0) < WEATHER_TTL:
+        return dict(cached, ok=True)
+    import urllib.request
+    try:
+        req = urllib.request.Request("https://wttr.in/?format=j1", headers={"User-Agent": "curl/8.0"})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            out = dict(_weather_parse(json.loads(r.read(500_000))), at=time.time())
+    except Exception as e:                      # offline, or wttr.in is having a day
+        if cached:
+            return dict(cached, ok=True, stale=True)
+        return {"ok": False, "msg": f"no weather right now ({type(e).__name__})"}
+    os.makedirs(os.path.dirname(WEATHER_FILE), exist_ok=True)
+    tmp = WEATHER_FILE + ".part"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+    os.replace(tmp, WEATHER_FILE)
+    return dict(out, ok=True)
+
+
+# ---------------------------------------------------------------- the playing track's cover
+# playerctl gives mpris:artUrl: a web address (Spotify) the page loads itself,
+# or a file (browsers, mpv) that /art.jpg serves as a small JPEG.
+ART_DIR = os.path.join(providers.STATE, "art")
+ART_MAX = 512
+ART_BYTES = 20 * 1024 * 1024
+
+
+def _media(line):
+    if not line:
+        return None
+    f = (line.split("\t") + [""] * 4)[:4]
+    m = dict(zip(("status", "artist", "title"), f[:3]))
+    art = f[3].strip()
+    if art.startswith(("https://", "http://")):
+        m["art"] = art
+    elif art.startswith("file://"):
+        import hashlib
+        src = _art_file(art)
+        if src:
+            st = os.stat(src)
+            m["art"] = "/art.jpg?v=" + hashlib.sha1(f"{src}|{st.st_mtime_ns}".encode()).hexdigest()[:12]
+    return m
+
+
+def _art_file(url):
+    from urllib.parse import unquote, urlparse
+    src = unquote(urlparse(url).path)
+    try:
+        st = os.stat(src)
+    except OSError:
+        return None
+    import stat
+    return src if stat.S_ISREG(st.st_mode) and 0 < st.st_size <= ART_BYTES else None
+
+
+def art_image():
+    """The playing track's cover from disk as a JPEG at most ART_MAX square, or None."""
+    url = _run(["playerctl", "metadata", "mpris:artUrl"])
+    src = _art_file(url) if url.startswith("file://") else None
+    if not src:
+        return None
+
+    def fit(im):
+        im.thumbnail((ART_MAX, ART_MAX))
+        return im
+    return _jpeg_once(src, ART_DIR, fit, 88)
+
+
+def wall_state(body=None):
+    src = wallpaper_path()
+    if not src:
+        return {"ok": True, "has": False}
+    st = os.stat(src)
+    return {"ok": True, "has": True, "name": os.path.splitext(os.path.basename(src))[0],
+            "v": f"{int(st.st_mtime)}{st.st_size % 100000}", "palette": wall_palette(src)}
+
+
+# ------------------------------------------------------------------ free up space (Computer page)
+# Folders that only hold caches: emptying them is safe, they refill when needed.
+# Running browsers' caches are left out (in use). Root-owned ones get the
+# command to run instead, since sudo cannot prompt from here.
+SPACE_CLEAN = {
+    "yay": ("AUR build cache", "yay", "~/.cache/yay"),
+    "paru": ("AUR build cache", "paru", "~/.cache/paru"),
+    "pip": ("pip downloads", "pip", "~/.cache/pip"),
+    "uv": ("uv downloads", "uv", "~/.cache/uv"),
+    "pnpm": ("pnpm cache", "pnpm", "~/.cache/pnpm"),
+    "npm": ("npm cache", "npm", "~/.npm/_cacache"),
+    "yarn": ("Yarn cache", "yarn", "~/.cache/yarn"),
+    "go": ("Go build cache", "go", "~/.cache/go-build"),
+    "thumbs": ("Thumbnails", "", "~/.cache/thumbnails"),
+    "trash": ("Trash", "", "~/.local/share/Trash"),
+}
+SPACE_ROOT = {
+    "pacman": ("Old package downloads", "pacman", "/var/cache/pacman/pkg", "sudo paccache -rk1"),
+    "journal": ("System logs", "journald", "/var/log/journal", "sudo journalctl --vacuum-size=200M"),
+}
+_SPACE = {"at": 0, "busy": False, "items": [], "big": []}
+_SPACE_LOCK = threading.Lock()
+
+
+def _du(path, timeout=90):
+    """Bytes under path (one filesystem, no symlinks), or None. du still
+    prints the total when a few entries are unreadable (root's partial
+    downloads), it only exits 1, so the output counts either way."""
+    import subprocess
+    try:
+        r = subprocess.run(["du", "-sxb", path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=timeout)
+        return int(r.stdout.split()[0])
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+
+
+def _space_scan():
+    import shutil as sh
+    try:
+        items = []
+        for key, (label, tool, path) in SPACE_CLEAN.items():
+            p = os.path.expanduser(path)
+            if os.path.isdir(p) and not os.path.islink(p):
+                n = _du(p)
+                if n and n >= 20e6:
+                    items.append({"key": key, "label": label, "tool": tool, "path": path, "bytes": n})
+        for key, (label, tool, path, cmd) in SPACE_ROOT.items():
+            n = _du(path)
+            if n and n >= 200e6:
+                it = {"key": key, "label": label, "tool": tool, "path": path, "bytes": n, "cmd": cmd}
+                if key == "pacman" and not sh.which("paccache"):
+                    it["cmd"] = "sudo pacman -Sc"
+                elif key == "pacman":                       # its dry run needs no root: what the command would free
+                    m = re.search(r"disk space saved:\s*([\d.]+)\s*([KMGT])iB", _run(["paccache", "-dk1"], timeout=30))
+                    if m:
+                        it["saves"] = int(float(m[1]) * 1024 ** " KMGT".index(m[2]))
+                items.append(it)
+        home, big = os.path.expanduser("~"), []
+        for e in os.scandir(home):                  # what else is large: shown, never deleted from here
+            if e.is_dir(follow_symlinks=False):
+                n = _du(e.path, timeout=120)
+                if n and n >= 1e9:
+                    big.append({"name": "~/" + e.name, "bytes": n})
+        big.sort(key=lambda b: -b["bytes"])
+        items.sort(key=lambda i: -i["bytes"])
+        _SPACE.update(items=items, big=big[:8], at=time.time())
+    finally:
+        _SPACE["busy"] = False
+
+
+def space_state(body=None):
+    """The Free up space card: cache folders worth emptying, root-owned ones
+    with their command, and the biggest folders in home. du is slow on a big
+    disk, so the scan runs in the background and the page polls."""
+    import shutil as sh
+    fresh = body and body.get("rescan")
+    with _SPACE_LOCK:
+        if not _SPACE["busy"] and (fresh or time.time() - _SPACE["at"] > 600):
+            _SPACE["busy"] = True
+            threading.Thread(target=_space_scan, daemon=True).start()
+    du = sh.disk_usage("/")
+    return {"ok": True, "busy": _SPACE["busy"], "at": _SPACE["at"], "items": _SPACE["items"], "big": _SPACE["big"],
+            "disk": {"used": du.used, "total": du.total, "free": du.free}}
+
+
+def space_clean(body):
+    """Empty one cache folder from SPACE_CLEAN (its contents, not the folder)."""
+    import shutil as sh
+    key = str(body.get("key") or "")
+    if key not in SPACE_CLEAN:
+        return {"ok": False, "msg": "that folder can't be cleaned from here"}
+    p = os.path.expanduser(SPACE_CLEAN[key][2])
+    if not os.path.isdir(p) or os.path.islink(p):
+        return {"ok": True, "freed": 0}
+    before = sh.disk_usage("/").free
+    for e in os.scandir(p):
+        try:
+            if e.is_dir(follow_symlinks=False):
+                sh.rmtree(e.path, ignore_errors=True)
+            else:
+                os.unlink(e.path)
+        except OSError:
+            continue
+    if key == "trash":                              # Trash keeps its folders: files/ info/ expunged/
+        for sub in ("files", "info"):
+            os.makedirs(os.path.join(p, sub), exist_ok=True)
+    freed = max(0, sh.disk_usage("/").free - before)
+    _SPACE["items"] = [i for i in _SPACE["items"] if i["key"] != key]
+    return {"ok": True, "freed": freed}
+
+
+# ------------------------------------------------------------------ phone (WhatsApp + Telegram)
+_TG_BOT = {"name": None, "at": 0}
+
+
+def phone_state(body=None):
+    """The Phone page: WhatsApp link state (with the QR while pairing) and the
+    Telegram bot. Polled every second or two while the page is open."""
+    import wabot
+    import tgbot
+    wa = wabot.status()
+    wa["paired"] = len(wa.get("paired") or [])
+    me = (wa.get("me") or "").split("@")[0].split(":")[0]
+    wa["me"] = f"+{me[:2]} ••••• {me[-3:]}" if len(me) > 6 else ""             # never the full number on screen
+    tg = {"token": bool(tgbot.token()), "online": tgbot.GATEWAY.is_set(),
+          "paired": len(tgbot.load().get("allowed", {})), "commands": tgbot.commands_on()}
+    if tg["token"] and time.time() - _TG_BOT["at"] > 600:
+        try:
+            _TG_BOT["name"] = "@" + tgbot.call("getMe", timeout=8).get("username", "")
+        except Exception:
+            pass
+        _TG_BOT["at"] = time.time()
+    tg["bot"] = _TG_BOT["name"]
+    import shutil as sh
+    du = sh.disk_usage("/")
+    return {"ok": True, "whatsapp": wa, "telegram": tg, "activity": wabot.activity(25),
+            "disk": {"pct": round(100 * du.used / du.total) if du.total else 0, "free": du.free}}
+
+
+def phone_do(body):
+    """Phone page buttons: link (show a QR), cancel, unlink, and the commands /
+    alerts switches. Auto-run stays a phone/CLI choice on purpose."""
+    import wabot
+    op = str(body.get("op") or "")
+    if op == "wa_pair":
+        if not wabot.deps_ready():
+            return {"ok": False, "msg": "the WhatsApp helper is not installed: agx whatsapp setup"}
+        if wabot.STATE_INFO["state"] == "off":
+            wabot.start_gateway()
+        if not wabot.request_pair():
+            return {"ok": False, "msg": "already linked"}
+        return {"ok": True, "msg": "getting a QR…"}
+    if op == "wa_cancel":
+        wabot.cancel_pair()
+        return {"ok": True}
+    if op == "wa_unlink":
+        return {"ok": wabot.unlink() == "ok"}
+    if op == "wa_commands":
+        wabot.set_commands(bool(body.get("on")))
+        return {"ok": True, "on": wabot.commands_on()}
+    if op == "wa_alerts":
+        wabot.set_alerts(bool(body.get("on")))
+        return {"ok": True, "on": wabot.alerts_on()}
+    return {"ok": False, "msg": f"unknown op {op!r}"}
+
+
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
            "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
@@ -840,4 +1403,8 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_project_note": project_note, "ws_project_delete": project_delete, "ws_project_file": project_file,
            "ws_routines": routines_list, "ws_routine_parse": routine_parse, "ws_routine_save": routine_save,
            "ws_routine_toggle": routine_toggle, "ws_routine_delete": routine_delete, "ws_routine_run": routine_run,
-           "ws_routine_reports": routine_reports, "ws_answer": answer}
+           "ws_routine_reports": routine_reports, "ws_answer": answer,
+           "ws_phone": phone_state, "ws_phone_do": phone_do,
+           "ws_computer": computer_state, "ws_computer_do": computer_do,
+           "ws_space": space_state, "ws_space_clean": space_clean, "ws_wall": wall_state,
+           "ws_pdf_text": pdf_text, "ws_weather": weather}

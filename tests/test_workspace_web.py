@@ -1,4 +1,5 @@
 """Offline tests for workspace.py: projects, routines, and chat_stream with projects."""
+import json
 import os
 import shutil
 import sys
@@ -247,6 +248,24 @@ class TestWorkspaceWeb(unittest.TestCase):
                     "ws_routine_delete", "ws_routine_run", "ws_routine_reports"):
             self.assertIn(act, workspace.ACTIONS)
         self.assertTrue(workspace.ACTIONS["ws_projects"]({})["ok"])
+
+
+class TestPhonePage(unittest.TestCase):
+    def test_state_hides_the_number_and_sends_the_qr(self):
+        import tgbot
+        import wabot
+        st = {"deps": True, "linked": False, "me": "918122958575@s.whatsapp.net", "state": "pairing",
+              "qr": ["101", "010", "101"], "paired": [{"jid": "x"}], "commands": False, "autorun": False}
+        with mock.patch.object(wabot, "status", return_value=st), mock.patch.object(tgbot, "token", return_value=""):
+            j = workspace.ACTIONS["ws_phone"]({})
+        self.assertEqual(j["whatsapp"]["me"], "+91 ••••• 575")
+        self.assertNotIn("8122958", json.dumps(j))
+        self.assertEqual(j["whatsapp"]["qr"], ["101", "010", "101"])
+        self.assertEqual(j["whatsapp"]["paired"], 1)
+        self.assertFalse(j["telegram"]["token"])
+
+    def test_unknown_op_and_no_autorun_switch(self):
+        self.assertFalse(workspace.ACTIONS["ws_phone_do"]({"op": "wa_autorun", "on": True})["ok"])
 
 
 if __name__ == "__main__":

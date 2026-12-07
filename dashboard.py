@@ -4,7 +4,7 @@
 Shows every project: what each agent is doing, the plan you gave them, the tasks,
 and the full text of their planning meetings and work logs.
 """
-import http.server, socketserver, json, os, sys, subprocess, re, html, hmac, secrets, hashlib, time
+import http.server, socketserver, json, os, sys, subprocess, re, html, hmac, secrets, hashlib, threading, time
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
@@ -75,10 +75,18 @@ def discover_models():
     id, e.g. -low/-medium/-high). Claude Code takes aliases plus a separate
     reasoning-effort setting, so we build the combinations it accepts.
     """
-    import time
-    if _MODEL_CACHE["v"] and time.time() - _MODEL_CACHE["t"] < 600:
+    # `agy models` takes ~4.5 s, and /api is polled every few seconds: once a
+    # list is known it is served as is and refreshed on a thread when stale, so
+    # the page never waits on it (it used to stall every 10 minutes).
+    if _MODEL_CACHE["v"]:
+        if time.time() - _MODEL_CACHE["t"] >= 600 and not _MODEL_CACHE.get("busy"):
+            _MODEL_CACHE["busy"] = True
+            threading.Thread(target=_find_models, daemon=True).start()
         return _MODEL_CACHE["v"]
+    return _find_models()
 
+
+def _find_models():
     claude = []
     for mid, note in (("haiku", "fastest, cheapest"),
                       ("sonnet", "balanced"),
@@ -108,7 +116,7 @@ def discover_models():
                 "note": "fallback - `agy models` unavailable"}]
 
     v = {"claude": claude, "agy": agy}
-    _MODEL_CACHE.update({"t": time.time(), "v": v})
+    _MODEL_CACHE.update({"t": time.time(), "v": v, "busy": False})
     return v
 
 
@@ -117,6 +125,53 @@ def settings():
         return json.load(open(SETTINGS))
     except Exception:
         return {"model_claude": "", "model_agy": "", "session_note": ""}
+
+
+def who():
+    """The first name to greet: the account's full name if set, else its login."""
+    import pwd
+    try:
+        rec = pwd.getpwuid(os.getuid())
+    except KeyError:
+        return ""
+    name = (rec.pw_gecos or "").split(",")[0].split()
+    return (name[0] if name else rec.pw_name).capitalize()
+
+
+# What cycle.sh's lines mean, for the Crew page's "last auto cycle" line. A
+# cycle that only ever said "nothing to do" while its check was broken went
+# unseen for weeks, so problems are pulled out and shown.
+_CYCLE_HEAD = re.compile(r"^=== (.+): (\d+) task\(s\) waiting ===$")
+_CYCLE_BAD = re.compile(r"integer expected|produced nothing|quota|No such file|not found|!!|Traceback", re.I)
+
+
+def last_cycle():
+    """{"at", "done", "projects": [{"name", "waiting", "did", "problem"}]} from
+    logs/cycle-last.log, or None before the first logged cycle."""
+    path = os.path.join(LOGDIR, "cycle-last.log")
+    try:
+        at = os.path.getmtime(path)
+        lines = read(path, 400_000).splitlines()
+    except OSError:
+        return None
+    projects, cur = [], None
+    for line in lines:
+        m = _CYCLE_HEAD.match(line)
+        if m:
+            cur = {"name": m[1], "waiting": int(m[2]), "did": "work", "problem": ""}
+            projects.append(cur)
+            continue
+        if cur is None:
+            continue
+        s = line.strip()
+        m = re.match(r"meeting produced (\d+) task", s)
+        if m:
+            cur["did"], cur["made"] = "meeting", int(m[1])
+        elif s.startswith("nothing to do"):
+            cur["did"] = "nothing"
+        if not cur["problem"] and _CYCLE_BAD.search(s):
+            cur["problem"] = s[:160]
+    return {"at": at, "done": any(l.startswith("=== cycle complete") for l in lines), "projects": projects}
 
 
 def save_settings(d):
@@ -159,7 +214,8 @@ def git(proj, *a):
 
 def read(p, limit=200000):
     try:
-        return open(p, encoding="utf-8", errors="replace").read()[:limit]
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return f.read(limit)
     except OSError:
         return ""
 
@@ -379,12 +435,13 @@ MEDIA = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 API_POST = ("/v1/chat/completions", "/v1/images/generations", "/v1/images/edits")
 STATIC = {"/app.css": "text/css; charset=utf-8",
           "/app.js": "application/javascript; charset=utf-8"}
+WEB_MAX = 5_000_000                        # the page's own files are never cut short (read's default is 200k)
 
 
 def index_page():
     """web/index.html with the token filled in for the page's own requests.
     Read on every request so a UI edit shows up on reload."""
-    return read(os.path.join(WEB, "index.html")).replace("__AGX_TOKEN__", TOKEN)
+    return read(os.path.join(WEB, "index.html"), WEB_MAX).replace("__AGX_TOKEN__", TOKEN)
 
 
 def proj_by_name(name):
@@ -841,7 +898,7 @@ class H(http.server.BaseHTTPRequestHandler):
                            "text/html; charset=utf-8")
         elif u.path == "/api":
             self._send(json.dumps({"projects": collect(), "models": discover_models(),
-                                   "settings": settings()}).encode(),
+                                   "settings": settings(), "who": who(), "cycle": last_cycle()}).encode(),
                        "application/json")
         elif u.path == "/graph":
             # Serve a project's graphify visualisation so the GRAPH button has
@@ -890,7 +947,7 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", url)
             self.end_headers()
         elif u.path in STATIC:
-            self._send(read(os.path.join(WEB, u.path[1:])).encode(), STATIC[u.path])
+            self._send(read(os.path.join(WEB, u.path[1:]), WEB_MAX).encode(), STATIC[u.path])
         elif u.path.startswith("/media/"):
             import images
             f = images.path_for(u.path[len("/media/"):])
@@ -902,6 +959,44 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", MEDIA.get(f.rsplit(".", 1)[-1], "application/octet-stream"))
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+            self.end_headers()
+            self.wfile.write(body)
+        elif u.path == "/shot.png":                # the Computer page's latest desktop screenshot
+            import workspace
+            if os.path.exists(workspace.SHOT):
+                self._send(open(workspace.SHOT, "rb").read(), "image/png")
+            else:
+                self._send(b"no screenshot yet", "text/plain", 404)
+        elif u.path == "/art.jpg":                 # the playing track's cover, when the player keeps it on disk
+            import workspace
+            try:
+                f = workspace.art_image()
+            except Exception:                      # not a picture: the card shows no cover
+                f = None
+            if not f:
+                self._send(b"no cover", "text/plain", 404)
+                return
+            body = open(f, "rb").read()
+            self.send_response(200)                # ?v=<track> in the address, so it may be kept
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=86400")
+            self.end_headers()
+            self.wfile.write(body)
+        elif u.path == "/wall.jpg":                # the desktop's wallpaper, behind the glass look
+            import workspace
+            try:
+                f = workspace.wall_image()
+            except Exception:                      # an odd file: the page falls back to black
+                f = None
+            if not f:
+                self._send(b"no wallpaper", "text/plain", 404)
+                return
+            body = open(f, "rb").read()
+            self.send_response(200)                # the address carries ?v=<wallpaper>, so it may be kept
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=604800")
             self.end_headers()
             self.wfile.write(body)
         elif u.path.startswith("/v1/"):
@@ -1080,14 +1175,23 @@ if __name__ == "__main__":
     # refresh must keep working meanwhile.
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
+
+    class Server(socketserver.ThreadingTCPServer):
+        def handle_error(self, request, client_address):
+            # a tab closed or reloaded mid-reply: nothing to report
+            if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+                return
+            super().handle_error(request, client_address)
+
     try:
-        srv = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), H)
+        srv = Server(("127.0.0.1", PORT), H)
     except OSError as e:
         if getattr(e, "errno", None) == 98:
             print(f"Dashboard already running -> http://localhost:{PORT}")
-            print(f"Restart with:  pkill -f dashboard.py && python3 {__file__}")
+            print("Restart with:  agx restart")
             raise SystemExit(0)
         raise
+    threading.Thread(target=discover_models, daemon=True).start()   # warm: the first page load should not wait 4 s
     try:                                         # routines run here: this service is always on
         import routines
         routines.start_scheduler()

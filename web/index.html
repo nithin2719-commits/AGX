@@ -4,14 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#0a0d12">
+<meta name="theme-color" content="#000000">
 <meta name="agx-token" content="__AGX_TOKEN__">
 <title>AGX</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%238ab6ff'/><stop offset='1' stop-color='%233d74e6'/></linearGradient></defs><rect width='32' height='32' rx='9' fill='url(%23g)'/><path d='M11 11l10 10M21 11l-10 10' stroke='%230a0d12' stroke-width='3.2' stroke-linecap='round' fill='none'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23ffffff'/><stop offset='.5' stop-color='%236a6a74'/><stop offset='1' stop-color='%23ffffff'/></linearGradient></defs><rect x='1.5' y='1.5' width='29' height='29' rx='8' fill='%23000' stroke='url(%23g)' stroke-width='3'/><path d='M11 11l10 10M21 11l-10 10' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' fill='none'/></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800&family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&family=Atkinson+Hyperlegible+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800&family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/app.css">
+<script>
+// The look, set before the first paint so a reload never flashes the wrong
+// one: glass on the desktop's wallpaper (or plain black), and a mono,
+// wallpaper or custom accent. app.js keeps agx.look up to date.
+try {
+  const L = JSON.parse(localStorage.getItem('agx.look') || '{}'), d = document.documentElement;
+  d.dataset.look = L.bg || 'glass';
+  d.dataset.accent = L.accent || 'wall';
+  if (L.v === 3) for (const k in (L.vars || {})) d.style.setProperty(k, L.vars[k]);   // older looks wait for app.js
+} catch (e) { document.documentElement.dataset.look = 'glass'; }
+</script>
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -20,6 +31,7 @@
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 15a2 2 0 01-2 2H8.5L4 20.5V6a2 2 0 012-2h12a2 2 0 012 2z"/></symbol>
   <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6.5 5 13 2.5-6.5h4"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M10.9 12.6L20 3.5M16.5 7l3 3M14 9.5l2 2"/></symbol>
+  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3.5 3.5h-11L10 10z"/><path d="M12 13.5V20"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V6M6 12l6-6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
@@ -57,59 +69,134 @@
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M6.5 3.5h11a2 2 0 012 2v9l-6 6h-7a2 2 0 01-2-2v-13a2 2 0 012-2z"/><path d="M19.5 14.5h-4a2 2 0 00-2 2v4M8.5 8.5h7M8.5 12h4"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5.5M11 6l-6 6 6 6"/></symbol>
   <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8"/><path d="M6.6 6.8a7.5 7.5 0 1010.8 0"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 017 0v3"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A7.5 7.5 0 019.5 4.5a7.5 7.5 0 1010 10z"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5a2 2 0 012-2h2l1.5-2h5l1.5 2h2a2 2 0 012 2v9a2 2 0 01-2 2H6a2 2 0 01-2-2z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4 4 0 010 6M18 6.5a7.5 7.5 0 010 11"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19H8.5a6 6 0 1 1 5.6-8.1A4.5 4.5 0 1 1 17.5 19z"/></symbol>
+  <symbol id="i-cloudsun" viewBox="0 0 24 24"><path d="M12 2.5v1.5M5.6 5.1l1 1M19.4 5.1l-1 1M21.5 11.5H20"/><path d="M8.6 10.3a4 4 0 0 1 7.2 1.2"/><path d="M15.5 21H8a4.5 4.5 0 1 1 4.2-6.1A3.3 3.3 0 1 1 15.5 21z"/></symbol>
+  <symbol id="i-rain" viewBox="0 0 24 24"><path d="M5.5 15.5A5.5 5.5 0 1 1 15 10h1.5a3.8 3.8 0 0 1 2 7"/><path d="M9 15l-1.5 4M13 15l-1.5 4M17 15l-1.5 4"/></symbol>
+  <symbol id="i-storm" viewBox="0 0 24 24"><path d="M5.5 15.5A5.5 5.5 0 1 1 15 10h1.5a3.8 3.8 0 0 1 1.5 7.3"/><path d="M12.5 12l-2.5 4.5h4L11.5 21"/></symbol>
+  <symbol id="i-snow" viewBox="0 0 24 24"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/><path d="M9.5 4.5L12 6.5l2.5-2M9.5 19.5L12 17.5l2.5 2"/></symbol>
+  <symbol id="i-fog" viewBox="0 0 24 24"><path d="M5.5 13.5A5.5 5.5 0 1 1 15 8h1.5a3.8 3.8 0 0 1 2.6 6.6"/><path d="M4 17.5h14M7 21h10"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6L6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M17.5 6v12L9 12zM6.5 6v12"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M6.5 6v12L15 12zM17.5 6v12"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8.5 6v12M15.5 6v12"/></symbol>
+  <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2.5" y="7" width="17" height="10" rx="2.2"/><path d="M21.5 10.5v3"/><path d="M6 10v4M9 10v4"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.8"/><path d="M10 10h4v4h-4zM9.5 3v3.5M14.5 3v3.5M9.5 17.5V21M14.5 17.5V21M3 9.5h3.5M3 14.5h3.5M17.5 9.5H21M17.5 14.5H21"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></symbol>
+  <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 10-4 0v9.8a4 4 0 104 0z"/><path d="M12 9v7"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0118 0M6 12.8a8.5 8.5 0 0112 0M9 16a4 4 0 016 0"/><circle cx="12" cy="19" r=".8" fill="currentColor"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 100 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.8 0-1 .8-1.7 1.8-1.7h2.1A3.9 3.9 0 0020.5 10C20.5 6.4 16.7 3.5 12 3.5z"/><circle cx="7.6" cy="11" r="1.1"/><circle cx="10.4" cy="7.4" r="1.1"/><circle cx="15" cy="7.6" r="1.1"/></symbol>
+  <symbol id="i-broom" viewBox="0 0 24 24"><path d="M14.5 3.5l-3.2 7.2M7.8 11.6l6.6 2.9-1.9 6H6.3a2 2 0 01-1.9-2.6z"/><path d="M8.4 20.5l1.3-3.4M11.3 20.5l.6-2.2"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></symbol>
   <symbol id="i-doc" viewBox="0 0 24 24"><path d="M14 3.5H7.5a2 2 0 00-2 2v13a2 2 0 002 2h9a2 2 0 002-2V8z"/><path d="M14 3.5V8h4.5M9 12.5h6M9 16h4"/></symbol>
 </svg>
 
+<!-- the desktop's wallpaper, under the glass look -->
+<div class="wall" id="wall" aria-hidden="true"></div>
+
+<!-- the opening: pixel dust drifts out of the dark and flies together into
+     AGX while a ring of ticks closes round it; the word locks in with a flash
+     of light, says hello, and a real check of this machine reads out under
+     it. Then the letters shatter, the dust jumps to warp, and the black
+     breaks into pixels off the wallpaper -->
 <div class="boot" id="boot" aria-hidden="true">
-  <div class="boot-mark"><span>A</span><span>G</span><span class="x">X</span></div>
-  <div class="boot-bar"><i></i></div>
-  <p>Waking up your models</p>
+  <canvas class="boot-px" id="bootpx"></canvas>
+  <div class="boot-hud">
+    <i class="bc tl"></i><i class="bc tr"></i><i class="bc bl"></i><i class="bc br"></i>
+    <span class="bh tl" id="boothost"></span>
+    <span class="bh tr" id="bootclock"></span>
+    <span class="bh bl" id="boott">0.00 s</span>
+    <span class="bh br" id="bootn">Checking this computer</span>
+  </div>
+  <div class="boot-core">
+    <svg class="boot-ring" viewBox="-100 -100 200 200">
+      <circle class="br-out" r="99"/>
+      <g class="br-ticks" id="bootticks"></g>
+      <circle class="br-orbit" r="76" pathLength="100"/>
+      <circle class="br-arc" r="68" pathLength="100"/>
+      <circle class="br-arc b" r="68" pathLength="100"/>
+    </svg>
+    <div class="boot-mark"><span>A</span><span>G</span><span>X</span></div>
+    <i class="boot-flare"></i>
+  </div>
+  <div class="boot-info">
+    <p class="boot-hi" id="boothi"></p>
+    <ol class="boot-log">
+      <li data-k="power"><span>Power</span><b>checking</b></li>
+      <li data-k="crew"><span>Crew</span><b>checking</b></li>
+      <li data-k="phone"><span>Phone</span><b>checking</b></li>
+      <li data-k="disk"><span>Disk</span><b>checking</b></li>
+    </ol>
+  </div>
+  <canvas class="boot-px boot-fx" id="bootfx"></canvas>
 </div>
 
 <div class="app">
 <aside class="side" id="side" aria-label="AGX">
-  <div class="side-top">
-    <a class="brand" href="#/" aria-label="AGX home"><span class="mark">AG<span class="x">X</span></span></a>
+  <!-- the rail: every page, always one click away (Alt 1-0), like the desktop's bar -->
+  <nav class="rail" aria-label="Pages">
+    <i class="rail-ind" id="railind" aria-hidden="true"></i>
+    <a class="rail-mark" href="#/" aria-label="AGX home" data-tip="AGX"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></a>
+    <div class="rail-grp">
+      <a class="nav" href="#/" data-nav="chat" aria-label="Chat" data-tip="Chat · Alt 1" aria-keyshortcuts="Alt+1"><svg class="i"><use href="#i-chat"/></svg></a>
+      <a class="nav" href="#/projects" data-nav="projects" aria-label="Projects" data-tip="Projects · Alt 2" aria-keyshortcuts="Alt+2"><svg class="i"><use href="#i-folder"/></svg><span class="nav-count" id="projcount"></span></a>
+      <a class="nav" href="#/images" data-nav="images" aria-label="Images" data-tip="Images · Alt 3" aria-keyshortcuts="Alt+3"><svg class="i"><use href="#i-image"/></svg><span class="nav-count" id="imgcount"></span></a>
+      <a class="nav" href="#/compare" data-nav="compare" aria-label="Compare models" data-tip="Compare models · Alt 4" aria-keyshortcuts="Alt+4"><svg class="i"><use href="#i-columns"/></svg></a>
+    </div>
+    <div class="rail-grp">
+      <a class="nav" href="#/crew" data-nav="crew" aria-label="Crew" data-tip="Crew · Alt 5" aria-keyshortcuts="Alt+5"><svg class="i"><use href="#i-pulse"/></svg><span class="nav-badge" id="crewbadge" hidden></span></a>
+      <a class="nav" href="#/routines" data-nav="routines" aria-label="Routines" data-tip="Routines · Alt 6" aria-keyshortcuts="Alt+6"><svg class="i"><use href="#i-repeat"/></svg><span class="nav-count" id="rtcount"></span><span class="nav-badge" id="rtbadge" hidden></span></a>
+    </div>
+    <div class="rail-grp">
+      <a class="nav" href="#/computer" data-nav="computer" aria-label="Computer" data-tip="Computer · Alt 7" aria-keyshortcuts="Alt+7"><svg class="i"><use href="#i-monitor"/></svg></a>
+      <a class="nav" href="#/phone" data-nav="phone" aria-label="Phone" data-tip="Phone · Alt 8" aria-keyshortcuts="Alt+8"><svg class="i"><use href="#i-phone"/></svg><span class="nav-dot" id="phonedot" hidden></span></a>
+      <a class="nav" href="#/remote" data-nav="remote" aria-label="Remote" data-tip="Remote · Alt 9" aria-keyshortcuts="Alt+9"><svg class="i"><use href="#i-term"/></svg><span class="nav-badge" id="rcbadge" hidden></span></a>
+      <a class="nav" href="#/api" data-nav="api" aria-label="API &amp; terminal" data-tip="API &amp; terminal · Alt 0" aria-keyshortcuts="Alt+0"><svg class="i"><use href="#i-code"/></svg></a>
+    </div>
     <span class="grow"></span>
-    <button class="ibtn" data-do="kOpen" aria-label="Go to (Ctrl+K)" data-tip="Go to · Ctrl K"><svg class="i"><use href="#i-search"/></svg></button>
-    <button class="ibtn" data-do="toggleSide" aria-label="Close sidebar" data-tip="Close sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
-  </div>
-  <button class="newchat" data-do="newChat"><svg class="i"><use href="#i-pen"/></svg>New chat</button>
-  <nav class="side-nav" aria-label="Views">
-    <a class="nav" href="#/" data-nav="chat"><svg class="i"><use href="#i-chat"/></svg>Chat</a>
-    <a class="nav" href="#/projects" data-nav="projects"><svg class="i"><use href="#i-folder"/></svg>Projects<span class="nav-count" id="projcount"></span></a>
-    <a class="nav" href="#/routines" data-nav="routines"><svg class="i"><use href="#i-repeat"/></svg>Routines<span class="nav-count" id="rtcount"></span><span class="nav-badge" id="rtbadge" hidden></span></a>
-    <a class="nav" href="#/compare" data-nav="compare"><svg class="i"><use href="#i-columns"/></svg>Compare models</a>
-    <a class="nav" href="#/remote" data-nav="remote"><svg class="i"><use href="#i-phone"/></svg>Remote<span class="nav-badge" id="rcbadge" hidden></span></a>
-    <a class="nav" href="#/images" data-nav="images"><svg class="i"><use href="#i-image"/></svg>Images<span class="nav-count" id="imgcount"></span></a>
-    <a class="nav" href="#/crew" data-nav="crew"><svg class="i"><use href="#i-pulse"/></svg>Crew<span class="nav-badge" id="crewbadge" hidden></span></a>
-    <a class="nav" href="#/api" data-nav="api"><svg class="i"><use href="#i-code"/></svg>API &amp; terminal</a>
+    <div class="rail-agents" id="sideagents" aria-label="Agents"></div>
+    <button class="nav" data-do="kOpen" aria-label="Do anything (Ctrl+K)" data-tip="Do anything · Ctrl K"><svg class="i"><use href="#i-search"/></svg></button>
+    <button class="nav" data-do="openLook" aria-controls="keyspanel" aria-label="Look" data-tip="Look"><svg class="i"><use href="#i-palette"/></svg></button>
+    <button class="nav" data-do="toggleKeys" aria-controls="keyspanel" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
+    <div class="rail-hud" id="railhud" data-tip="Connecting…"><b class="clock" id="clock">--:--</b><span class="live" id="live"></span><span class="sr" id="sub">Connecting…</span></div>
   </nav>
-  <div class="side-scroll">
-    <section class="side-sec" aria-labelledby="h-agents">
-      <h2 class="side-h" id="h-agents">Agents</h2>
-      <div id="sideagents"></div>
-    </section>
-    <section class="side-sec" aria-labelledby="h-projects">
-      <h2 class="side-h" id="h-projects">Crew repos
-        <button class="ibtn xs" data-do="openAdd" aria-label="Add a repo for the crew" data-tip="Add a repo"><svg class="i"><use href="#i-plus"/></svg></button></h2>
-      <div id="sideprojects"></div>
-    </section>
-    <section class="side-sec" aria-labelledby="h-chats">
-      <h2 class="side-h" id="h-chats">Chats</h2>
-      <div id="sidechats"></div>
-    </section>
-  </div>
-  <div class="side-foot">
-    <button class="side-keys" data-do="toggleKeys" aria-controls="keyspanel"><svg class="i"><use href="#i-key"/></svg>Models &amp; keys</button>
-    <p class="side-status"><span class="live" id="live"></span><span id="sub">Connecting…</span></p>
+  <!-- the panel: your chats, found fast; folds away with Ctrl B -->
+  <div class="panel">
+    <div class="panel-top">
+      <button class="newchat" data-do="newChat" aria-keyshortcuts="Control+Shift+O" data-tip="Ctrl ⇧ O"><svg class="i"><use href="#i-pen"/></svg>New chat</button>
+      <button class="ibtn" data-do="toggleSide" aria-label="Fold the panel (Ctrl+B)" data-tip="Fold · Ctrl B"><svg class="i"><use href="#i-panel"/></svg></button>
+    </div>
+    <label class="psearch"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Search chats</span>
+      <input type="search" id="chatq" placeholder="Search chats" autocomplete="off" spellcheck="false"></label>
+    <div class="side-scroll">
+      <section class="side-sec" id="pinsec" aria-labelledby="h-pins" hidden>
+        <h2 class="side-h" id="h-pins">Pinned</h2>
+        <div id="sidepins"></div>
+      </section>
+      <section class="side-sec" data-sec="chats" aria-labelledby="h-chats">
+        <h2 class="side-h" id="h-chats"><button class="fold" data-do="fold" aria-expanded="true">Chats<svg class="i"><use href="#i-down"/></svg></button></h2>
+        <div class="fold-body" id="sidechats"></div>
+      </section>
+      <section class="side-sec" data-sec="repos" aria-labelledby="h-projects">
+        <h2 class="side-h" id="h-projects"><button class="fold" data-do="fold" aria-expanded="true">Crew repos<svg class="i"><use href="#i-down"/></svg></button>
+          <button class="ibtn xs" data-do="openAdd" aria-label="Add a repo for the crew" data-tip="Add a repo"><svg class="i"><use href="#i-plus"/></svg></button></h2>
+        <div class="fold-body" id="sideprojects"></div>
+      </section>
+    </div>
   </div>
 </aside>
 <div class="scrim" id="sidescrim" data-do="toggleSide" hidden></div>
 
 <main class="main">
   <!-- Chat: your own free models -->
-  <section class="view" id="view-chat" aria-label="Chat">
+  <section class="view home" id="view-chat" aria-label="Chat">
     <header class="vbar clean">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
       <div class="vtitle"><b id="chattitle">New chat</b><a class="projtag" id="chatproj" hidden></a><span id="chatmode"></span></div>
@@ -118,14 +205,37 @@
     </header>
     <div class="chat is-empty" id="chat">
       <div class="chat-scroll" id="chatscroll">
-        <div class="greet" id="greet">
-          <h1 id="greeth">Good evening</h1>
-          <p id="greetp">Your own free models, picked for the job. Choose what you're working on below.</p>
+        <div class="greet deck" id="greet">
+          <div class="deck-top">
+            <p class="deck-clock" aria-label="Time"><b id="hclock">--:--</b><span id="hsec"></span></p>
+            <div class="deck-hi">
+              <p class="deck-date" id="hdate"></p>
+              <h1 id="greeth">Good evening</h1>
+              <p id="greetp"></p>
+              <p class="deck-wx" id="hwx" hidden></p>
+            </div>
+          </div>
+          <div class="deck-live" id="decklive">
+            <div class="gauges" id="gauges" role="list" aria-label="This computer now"></div>
+            <div class="deck-cards">
+              <section class="dcard" id="hsound" aria-label="Sound"></section>
+              <a class="dcard" id="hcrew" href="#/crew" aria-label="Crew"></a>
+              <a class="dcard" id="hphone" href="#/phone" aria-label="Phone"></a>
+            </div>
+            <div class="qacts" role="toolbar" aria-label="Quick actions">
+              <button class="qa" data-do="qaLock"><svg class="i"><use href="#i-lock"/></svg><span>Lock</span></button>
+              <button class="qa" data-do="qaShot"><svg class="i"><use href="#i-camera"/></svg><span>Screenshot</span></button>
+              <button class="qa" data-do="qaCrew"><svg class="i"><use href="#i-pulse"/></svg><span>Run crew</span></button>
+              <button class="qa" data-do="qaSpace"><svg class="i"><use href="#i-broom"/></svg><span>Free space</span></button>
+              <button class="qa" data-do="newImage"><svg class="i"><use href="#i-wand"/></svg><span>Draw</span></button>
+            </div>
+          </div>
         </div>
         <div class="wslog" id="wslog" aria-live="polite"></div>
       </div>
       <div class="dock">
         <button class="tobottom" id="tobottom" data-do="toBottom" aria-label="Jump to the newest message" hidden><svg class="i"><use href="#i-down"/></svg></button>
+        <div class="files" id="files" hidden></div>
         <div class="attach" id="attach" hidden>
           <img alt="Attached image preview">
           <span class="hint"></span>
@@ -136,7 +246,8 @@
             <label class="sr" for="wsq">Message</label>
             <textarea id="wsq" rows="1" placeholder="Message AGX…"></textarea>
             <div class="c-tools">
-              <button class="c-icon" data-do="pickImage" aria-label="Attach an image" data-tip="Attach an image" id="cattach"><svg class="i"><use href="#i-plus"/></svg></button>
+              <button class="c-icon" data-do="pickImage" aria-label="Attach a file or image" data-tip="Attach · or drop a file" id="cattach"><svg class="i"><use href="#i-plus"/></svg></button>
+              <button class="c-icon mic" data-do="mic" aria-label="Talk" aria-pressed="false" data-tip="Talk" id="cmic" hidden><svg class="i"><use href="#i-mic"/></svg></button>
               <div class="seg cseg" id="cmodeseg" role="radiogroup" aria-label="What to make">
                 <button role="radio" aria-checked="true" data-do="setMode" data-mode="chat"><svg class="i"><use href="#i-chat2"/></svg><span>Chat</span></button>
                 <button role="radio" aria-checked="false" data-do="setMode" data-mode="image"><svg class="i"><use href="#i-image"/></svg><span>Image</span></button>
@@ -174,9 +285,9 @@
           </div>
         </div>
         <div class="starters" id="starters" role="radiogroup" aria-label="What are you working on?"></div>
-        <p class="dock-hint" id="dockhint">Enter sends · Shift+Enter for a new line · /img draws · Esc stops</p>
+
       </div>
-      <input type="file" id="wsfile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+      <input type="file" id="wsfile" multiple hidden>
     </div>
   </section>
 
@@ -191,6 +302,7 @@
         <div class="crew-hero">
           <h1 id="now" aria-live="polite">Checking on the crew…</h1>
           <p id="nowsub"></p>
+          <p class="crew-cycle" id="crewcycle" hidden></p>
         </div>
         <div class="crew-actions" role="group" aria-label="Whole team">
           <button class="btn primary" data-act="cycle"><svg class="i"><use href="#i-cycle"/></svg>Auto cycle</button>
@@ -355,6 +467,100 @@
   </section>
 
   <!-- Images: everything AGX has drawn, from the web, the terminal and the API -->
+  <!-- Computer: this machine's health and a few controls -->
+  <section class="view" id="view-computer" aria-label="Computer" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Computer</b><span>How this machine is doing, and its controls</span></div>
+    </header>
+    <div class="vscroll">
+      <div class="pc">
+        <div class="pc-id"><h1 id="pchost">This computer</h1><p id="pcsub"></p></div>
+        <section class="pc-health" aria-label="Health">
+          <div class="pc-meters" id="pcmeters" aria-live="off"></div>
+          <div class="pc-procs" id="pcprocs"></div>
+          <section class="sp" id="pcspace" aria-labelledby="h-pcspace">
+            <div class="sp-head"><h2 id="h-pcspace">Free up space</h2><span id="spsum"></span>
+              <button class="btn sm" data-do="spScan" id="spscan"><svg class="i"><use href="#i-cycle"/></svg>Scan again</button></div>
+            <div id="spbody"><p class="hint">Looking for space you can get back…</p></div>
+          </section>
+        </section>
+        <aside class="pc-side">
+          <section class="pc-card" aria-label="Sound, screen and music">
+            <div class="pc-slide">
+              <button class="ibtn" data-do="pcOp" data-op="mute" id="pcmute" aria-label="Mute" data-tip="Mute"><svg class="i"><use href="#i-vol"/></svg></button>
+              <label class="sr" for="pcvol">Volume</label>
+              <input type="range" id="pcvol" min="0" max="100" step="1" data-op="volume">
+              <output for="pcvol" id="pcvolv">–</output>
+            </div>
+            <div class="pc-slide">
+              <span class="ibtn static" aria-hidden="true"><svg class="i"><use href="#i-sun"/></svg></span>
+              <label class="sr" for="pcbri">Brightness</label>
+              <input type="range" id="pcbri" min="1" max="100" step="1" data-op="brightness">
+              <output for="pcbri" id="pcbriv">–</output>
+            </div>
+            <div class="pc-media">
+              <button class="ibtn" data-do="pcOp" data-op="prev" aria-label="Previous track"><svg class="i"><use href="#i-prev"/></svg></button>
+              <button class="ibtn pc-play" data-do="pcOp" data-op="play" aria-label="Play or pause" id="pcplay"><svg class="i"><use href="#i-play"/></svg></button>
+              <button class="ibtn" data-do="pcOp" data-op="next" aria-label="Next track"><svg class="i"><use href="#i-next"/></svg></button>
+              <p id="pcnow">Nothing playing</p>
+            </div>
+          </section>
+          <section class="pc-card pc-acts" aria-label="Power and screen">
+            <button class="btn" data-do="pcOp" data-op="lock"><svg class="i"><use href="#i-lock"/></svg>Lock</button>
+            <button class="btn" data-do="pcOp" data-op="sleep"><svg class="i"><use href="#i-moon"/></svg>Sleep</button>
+            <button class="btn" data-do="pcOp" data-op="shot"><svg class="i"><use href="#i-camera"/></svg>Screenshot</button>
+            <button class="btn" data-do="pcOp" data-op="reboot"><svg class="i"><use href="#i-cycle"/></svg>Restart</button>
+            <button class="btn danger" data-do="pcOp" data-op="poweroff"><svg class="i"><use href="#i-power"/></svg>Shut down</button>
+          </section>
+          <a class="pc-shot" id="pcshot" href="/shot.png" target="_blank" rel="noopener" hidden><img alt="The latest screenshot of your desktop"><span id="pcshotat"></span></a>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- Phone: link WhatsApp with a QR, see Telegram, and what you can text -->
+  <section class="view" id="view-phone" aria-label="Phone" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Phone</b><span>Text your computer from WhatsApp or Telegram</span></div>
+    </header>
+    <div class="vscroll">
+      <div class="ph">
+        <div class="ph-main">
+          <section class="ph-card ph-wa" id="phwa" aria-labelledby="h-phwa" aria-live="polite">
+            <h2 id="h-phwa">WhatsApp</h2>
+            <div id="phwabody"><p class="hint">Checking…</p></div>
+          </section>
+          <section class="ph-card ph-set" id="phset" aria-label="WhatsApp settings" hidden>
+            <button class="ph-sw" role="switch" aria-checked="false" data-do="phToggle" data-op="wa_commands" id="phcmd">
+              <span><b>Run things on this computer</b><small>Commands, quick words like <code>lock</code> or <code>vol 40</code>, and <code>!command</code></small></span><i aria-hidden="true"></i></button>
+            <button class="ph-sw" role="switch" aria-checked="false" data-do="phToggle" data-op="wa_alerts" id="phalert">
+              <span><b>Warn me</b><small>A message when the battery runs low or the disk fills up</small></span><i aria-hidden="true"></i></button>
+            <p class="ph-auto" id="phauto"></p>
+          </section>
+          <section class="ph-card ph-tg" aria-labelledby="h-phtg">
+            <h2 id="h-phtg">Telegram</h2>
+            <div id="phtgbody"><p class="hint">Checking…</p></div>
+          </section>
+          <section class="ph-card ph-log" aria-labelledby="h-phlog">
+            <h2 id="h-phlog">Activity</h2>
+            <p class="ph-logsub">What WhatsApp ran on this computer, and why it was allowed. Send <code>/log</code> for the same list.</p>
+            <ol class="al" id="phlog"></ol>
+          </section>
+        </div>
+        <figure class="ph-demo" aria-label="What you can send">
+          <div class="ph-frame">
+            <div class="ph-top"><span class="ph-av" aria-hidden="true">AG<span class="x">X</span></span>
+              <span><b>You</b><small>your “message yourself” chat</small></span></div>
+            <div class="ph-chat" id="phchat"></div>
+          </div>
+          <figcaption>Examples. Code runs in a sandbox with no network and no access to your files; quick words and <code>!commands</code> run on the computer when commands are on.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
   <section class="view" id="view-remote" aria-label="Remote control" hidden>
     <header class="vbar">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
@@ -397,11 +603,21 @@
 </main>
 </div>
 
-<aside class="keyspanel" id="keyspanel" aria-label="Models and keys" hidden>
+<aside class="keyspanel" id="keyspanel" aria-label="Settings" hidden>
   <div class="keys-head">
-    <h2>Models &amp; keys</h2>
+    <h2>Settings</h2>
     <button class="ibtn" data-do="toggleKeys" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
   </div>
+  <section class="look" id="look" aria-labelledby="h-look">
+    <h3 class="keys-h" id="h-look">Look</h3>
+    <div class="look-bg" role="radiogroup" aria-label="Background">
+      <button class="look-card" role="radio" data-do="setLook" data-bg="glass"><i class="lk-wall"></i><span>Wallpaper glass<small id="lookwall">your desktop's wallpaper</small></span></button>
+      <button class="look-card" role="radio" data-do="setLook" data-bg="black"><i class="lk-black"></i><span>Black<small>the desktop's HUD, no wallpaper</small></span></button>
+    </div>
+    <p class="look-l">Accent</p>
+    <div class="swatches" id="swatches" role="radiogroup" aria-label="Accent"></div>
+  </section>
+  <h3 class="keys-h">Models &amp; keys</h3>
   <p class="hint">Keys are saved to config.env (mode 600) and never shown here again.</p>
   <div class="morepick-in">
     <label for="wsmodel">Pick one model by name</label>
@@ -510,11 +726,28 @@
   </div>
 </div>
 
+<div class="modal kpal" id="m-keys" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" hidden>
+  <div class="k-card keys-sheet">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>ctrl</kbd><kbd>k</kbd></dt><dd>Do anything or go anywhere</dd>
+      <dt><kbd>/</kbd></dt><dd>Jump to the chat box</dd>
+      <dt><kbd>enter</kbd></dt><dd>Send</dd>
+      <dt><kbd>shift</kbd><kbd>enter</kbd></dt><dd>New line</dd>
+      <dt><kbd>esc</kbd></dt><dd>Stop a reply, or close what's open</dd>
+      <dt><kbd>ctrl</kbd><kbd>shift</kbd><kbd>o</kbd></dt><dd>New chat</dd>
+      <dt><kbd>ctrl</kbd><kbd>b</kbd></dt><dd>Show or hide the sidebar</dd>
+      <dt><kbd>alt</kbd><kbd>1</kbd>–<kbd>0</kbd></dt><dd>The pages on the rail, top to bottom</dd>
+      <dt><kbd>?</kbd></dt><dd>This sheet</dd>
+    </dl>
+    <p class="k-foot">Drop a file anywhere to attach it · <kbd>esc</kbd> closes</p>
+  </div>
+</div>
 <div class="modal kpal" id="m-k" role="dialog" aria-modal="true" aria-label="Go to" hidden>
   <div class="k-card">
     <div class="k-in"><svg class="i"><use href="#i-search"/></svg>
       <label class="sr" for="kq">Go to</label>
-      <input type="text" id="kq" placeholder="Go to a project, routine, chat or page…" autocomplete="off"
+      <input type="text" id="kq" placeholder="Do something or go somewhere: lock, volume, a chat, a page…" autocomplete="off"
         role="combobox" aria-expanded="true" aria-controls="klist" aria-autocomplete="list">
       <kbd>esc</kbd></div>
     <div class="k-list" id="klist" role="listbox" aria-label="Places"></div>
@@ -523,6 +756,8 @@
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>
+<div class="dropzone" id="dropzone" hidden><div><svg class="i"><use href="#i-download"/></svg><b>Drop to attach</b>
+  <span>Pictures, code, text or PDF, for the chat</span></div></div>
 <script src="/app.js"></script>
 </body>
 </html>
