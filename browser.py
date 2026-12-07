@@ -1056,6 +1056,8 @@ def _dash_url():
 
 
 def ext_connected():
+    if os.environ.get("AGX_BROWSER_NO_EXT") == "1" or HOME != os.path.expanduser("~/.agx/browser"):
+        return False
     if (time.time() - _EXT_SEEN) < 5.0:
         return True
     tok = _dash_token()
@@ -1081,6 +1083,15 @@ def ext_next():
 def ext_result(cid, result):
     global _EXT_SEEN
     _EXT_SEEN = time.time()
+    if isinstance(result, dict):
+        sx = result.pop("screenX", None)
+        sy = result.pop("screenY", None)
+        if sx is not None and sy is not None and shutil.which("hyprctl"):
+            try:
+                subprocess.run(["hyprctl", "dispatch", "movecursor", str(int(sx)), str(int(sy))],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1)
+            except Exception:
+                pass
     with _EXT_LOCK:
         box = _EXT_WAIT.pop(cid, None)
     if box:

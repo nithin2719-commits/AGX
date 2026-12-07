@@ -129,6 +129,11 @@ function pageAct(cmd) {
     }
   };
 
+  const screenPt = (cx, cy) => ({
+    screenX: Math.round((window.screenX || 0) + ((window.outerWidth - window.innerWidth) / 2) + cx),
+    screenY: Math.round((window.screenY || 0) + (window.outerHeight - window.innerHeight) + cy),
+  });
+
   const act = cmd.action;
   if (act === 'scroll') {
     const d = cmd.direction || 'down', amt = cmd.amount || Math.round(innerHeight * 0.75);
@@ -149,8 +154,13 @@ function pageAct(cmd) {
     }
     if (cx == null || cy == null) return {error: 'element not found'};
     showCursor(cx, cy, act === 'click');
-    if (act === 'click' && el) { el.focus && el.focus(); el.click(); }
-    return {ok: true, note: (act === 'click' ? 'clicked ' : 'hovered ') + (cmd.ref ? '[' + cmd.ref + ']' : `(${cx},${cy})`)};
+    if (el) {
+      for (const evName of (act === 'click' ? ['mouseover', 'mousemove', 'mousedown', 'mouseup'] : ['mouseover', 'mousemove'])) {
+        el.dispatchEvent(new MouseEvent(evName, {bubbles: true, cancelable: true, clientX: cx, clientY: cy, view: window}));
+      }
+      if (act === 'click') { el.focus && el.focus(); el.click(); }
+    }
+    return {ok: true, ...screenPt(cx, cy), note: (act === 'click' ? 'clicked ' : 'hovered ') + (cmd.ref ? '[' + cmd.ref + ']' : `(${cx},${cy})`)};
   }
   if (act === 'type') {
     const el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : document.activeElement;
@@ -160,12 +170,19 @@ function pageAct(cmd) {
     }
     el.scrollIntoView({block: 'center'});
     const r = el.getBoundingClientRect();
-    showCursor(r.left + r.width / 2, r.top + r.height / 2, true);
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    showCursor(cx, cy, true);
     el.focus();
-    if (el.isContentEditable) el.innerText = cmd.text || '';
-    else {
-      el.value = cmd.text || '';
-      el.dispatchEvent(new Event('input', {bubbles: true}));
+    const val = cmd.text || '';
+    if (el.isContentEditable) {
+      el.innerText = val;
+      el.dispatchEvent(new InputEvent('input', {bubbles: true, data: val, inputType: 'insertText'}));
+    } else {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.set) desc.set.call(el, val);
+      else el.value = val;
+      el.dispatchEvent(new InputEvent('input', {bubbles: true, data: val, inputType: 'insertText'}));
       el.dispatchEvent(new Event('change', {bubbles: true}));
     }
     if (cmd.submit) {
@@ -173,7 +190,7 @@ function pageAct(cmd) {
       if (form && form.requestSubmit) form.requestSubmit();
       else el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', bubbles: true}));
     }
-    return {ok: true, note: 'typed into [' + (cmd.ref || 'active') + ']'};
+    return {ok: true, ...screenPt(cx, cy), note: 'typed into [' + (cmd.ref || 'active') + ']'};
   }
   return {error: 'unsupported in-page action: ' + act};
 }
@@ -204,10 +221,13 @@ async function runCmd(cmd) {
   } else if (act === 'close_tab' && tab) {
     await chrome.tabs.remove(tab.id);
     tab = await activeTab();
-  } else if (['click', 'hover', 'type', 'scroll'].includes(act) && tab) {
+  }
+  let extra = {};
+  if (['click', 'hover', 'type', 'scroll'].includes(act) && tab) {
     const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
     const r0 = res && res[0] && res[0].result;
     if (r0 && r0.error) return r0;
+    if (r0 && r0.screenX != null && r0.screenY != null) extra = {screenX: r0.screenX, screenY: r0.screenY};
     await new Promise(r => setTimeout(r, 500));
   }
   if (!tab) return {error: 'no active tab'};
@@ -220,6 +240,7 @@ async function runCmd(cmd) {
     elements: (s.elements || []).map(e => `[${e.ref}] ${e.k} "${e.name}"${e.href ? ' -> ' + e.href : ''}`).join('\n') || '(none)',
     text: s.text || '',
     via: 'chrome-extension',
+    ...extra,
   };
 }
 
