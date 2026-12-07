@@ -1151,9 +1151,9 @@ def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=
             url = u
         if action == "show":
             return ext_act("read")
-        res = ext_act(action, ref=ref, url=url, text=text, key=key, option=option, on=on,
-                      seconds=seconds, direction=direction, amount=amount,
-                      submit=submit, new_tab=new_tab, tab=tab, x=x, y=y)
+        res = _ext_cache(ext_act(action, ref=ref, url=url, text=text, key=key, option=option, on=on,
+                                 seconds=seconds, direction=direction, amount=amount,
+                                 submit=submit, new_tab=new_tab, tab=tab, x=x, y=y))
         if isinstance(res, dict) and res.get("image_data_url"):
             import base64
             os.makedirs(SHOTS, exist_ok=True)
@@ -1202,13 +1202,29 @@ KIND_WORDS = {"link": "the link", "button": "the button", "textbox": "the text b
               "menuitemcheckbox": "the option", "treeitem": "the item", "clickable": "the item"}
 
 
+_EXT_URL = ""
+_EXT_REFS = {}
+
+
+def _ext_cache(res):
+    global _EXT_URL, _EXT_REFS
+    if not isinstance(res, dict):
+        return res
+    if res.get("url"):
+        _EXT_URL = res["url"]
+    if isinstance(res.get("refs_meta"), list):
+        _EXT_REFS = {int(e["ref"]): e for e in res.pop("refs_meta") if isinstance(e, dict) and e.get("ref")}
+    return res
+
+
 def element(ref):
     """Element [ref] from the latest page listing, in words: 'the button
     “Sign in”' ('' if unknown)."""
     try:
-        e = W.refs.get(int(str(ref).strip("[] "))) if W else None
+        idx = int(str(ref).strip("[] "))
     except (TypeError, ValueError):
-        e = None
+        return ""
+    e = (W.refs.get(idx) if W else None) or _EXT_REFS.get(idx)
     if not e:
         return ""
     what = KIND_WORDS.get(e["k"], "the " + e["k"])
@@ -1217,8 +1233,10 @@ def element(ref):
 
 def current_url():
     """The page the browser is on, or '' (cheap: no new browser)."""
+    if ext_connected() and _EXT_URL:
+        return _EXT_URL
     if not W or not W.page:
-        return ""
+        return _EXT_URL or ""
     try:
         return W.call(lambda w: w.page.url if w.page and not w.page.is_closed() else "", timeout=10)
     except BrowserError:

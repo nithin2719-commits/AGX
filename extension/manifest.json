@@ -8,7 +8,8 @@
     "tabs",
     "scripting",
     "storage",
-    "debugger"
+    "debugger",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>",

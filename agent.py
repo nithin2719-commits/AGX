@@ -171,16 +171,20 @@ TOOLS = {
                     "offset": {"type": "integer"}, "tab": {"type": "integer"}, "new_tab": {"type": "boolean"},
                     "full": {"type": "boolean"}, "seconds": {"type": "number"}}, ["action"]),
     "computer": _fn("computer", "The user's own computer (this Linux laptop, Hyprland): see how it is doing and "
-                    "use its everyday controls. Actions: status (battery, CPU, memory, disk, heat, Wi-Fi, volume, "
-                    "brightness, what is playing, busiest programs), screenshot (a picture of the desktop, shown to "
-                    "the user - use it whenever they want to see the screen), cursor_pos (current Hyprland cursor x,y), "
-                    "cursor_move (move the real OS cursor to x, y on Hyprland), lock, volume (value 0-100), "
-                    "brightness (value 1-100), mute (toggles), play_pause, next, previous (music), and sleep, "
-                    "reboot, poweroff, which the user confirms first.",
-                    {"action": {"type": "string", "enum": ["status", "screenshot", "cursor_pos", "cursor_move",
-                                                           "lock", "volume", "brightness", "mute", "play_pause",
-                                                           "next", "previous", "sleep", "reboot", "poweroff"]},
+                    "drive the desktop. Actions: status (battery, CPU, memory, disk, heat, Wi-Fi, volume, "
+                    "brightness, what is playing, busiest programs), screenshot (a picture of the desktop), "
+                    "windows (list open windows), focus (focus window by class/title target), launch (open app), "
+                    "cursor_pos (Hyprland cursor x,y), cursor_move (move real OS cursor to x, y), "
+                    "type_text (type text into focused window), press_key (press key like Return/Tab/Escape), "
+                    "clipboard_get, clipboard_set (text), lock, volume (0-100), brightness (1-100), mute, "
+                    "play_pause, next, previous, and sleep, reboot, poweroff (confirmed first).",
+                    {"action": {"type": "string", "enum": ["status", "screenshot", "windows", "focus", "launch",
+                                                           "cursor_pos", "cursor_move", "type_text", "press_key",
+                                                           "clipboard_get", "clipboard_set", "lock", "volume",
+                                                           "brightness", "mute", "play_pause", "next", "previous",
+                                                           "sleep", "reboot", "poweroff"]},
                      "value": {"type": "integer", "description": "percent, for volume and brightness"},
+                     "text": {"type": "string", "description": "text for type_text/clipboard_set, or app/window/key target"},
                      "x": {"type": "integer", "description": "desktop X coordinate for cursor_move"},
                      "y": {"type": "integer", "description": "desktop Y coordinate for cursor_move"}}, ["action"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
@@ -1469,6 +1473,52 @@ def computer(args, approve=None):
         r = subprocess.run(["hyprctl", "dispatch", "movecursor", str(int(x)), str(int(y))],
                            capture_output=True, text=True, timeout=3)
         return {"ok": r.returncode == 0, "x": int(x), "y": int(y)}
+    if action == "windows":
+        r = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=4)
+        try:
+            wins = [{"class": w.get("class"), "title": w.get("title"), "workspace": (w.get("workspace") or {}).get("name"),
+                     "at": w.get("at"), "size": w.get("size"), "focus": w.get("focusHistoryID") == 0}
+                    for w in json.loads(r.stdout or "[]")]
+        except ValueError:
+            wins = []
+        return {"windows": wins[:30]}
+    if action == "focus":
+        target = str(args.get("text") or "").strip()
+        if not target:
+            return {"error": "focus requires text (window class or title)"}
+        r = subprocess.run(["hyprctl", "dispatch", "focuswindow", f"title:{target}"], capture_output=True, text=True, timeout=3)
+        if r.returncode != 0:
+            r = subprocess.run(["hyprctl", "dispatch", "focuswindow", f"class:{target}"], capture_output=True, text=True, timeout=3)
+        return {"ok": r.returncode == 0, "target": target}
+    if action == "launch":
+        app = str(args.get("text") or "").strip()
+        if not app:
+            return {"error": "launch requires text (application command)"}
+        if not approve or not approve("computer", {"action": f"launch {app}"}):
+            return {"error": f"user did not approve launching {app}"}
+        r = subprocess.run(["hyprctl", "dispatch", "exec", app], capture_output=True, text=True, timeout=4)
+        return {"ok": r.returncode == 0, "launched": app}
+    if action == "type_text":
+        txt = str(args.get("text") or "")
+        if not txt:
+            return {"error": "type_text requires text"}
+        if not approve or not approve("computer", {"action": "type_text"}):
+            return {"error": "user did not approve type_text"}
+        r = subprocess.run(["wtype", txt], capture_output=True, text=True, timeout=5)
+        return {"ok": r.returncode == 0, "typed": len(txt)}
+    if action == "press_key":
+        key = str(args.get("text") or "Return").strip()
+        if not approve or not approve("computer", {"action": f"press_key {key}"}):
+            return {"error": f"user did not approve press_key {key}"}
+        r = subprocess.run(["wtype", "-k", key], capture_output=True, text=True, timeout=5)
+        return {"ok": r.returncode == 0, "key": key}
+    if action == "clipboard_get":
+        r = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=3)
+        return {"ok": r.returncode == 0, "text": r.stdout[:10000]}
+    if action == "clipboard_set":
+        txt = str(args.get("text") or "")
+        r = subprocess.run(["wl-copy"], input=txt, text=True, capture_output=True, timeout=3)
+        return {"ok": r.returncode == 0, "copied": len(txt)}
     if action == "screenshot":
         import wabot
         path, err = wabot.desktop_screenshot()

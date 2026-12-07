@@ -369,10 +369,13 @@ function fmtElement(e) {
 async function runCmd(cmd) {
   const act = cmd.action;
   let tab = await activeTab();
-  if (act === 'open') {
+  if (act === 'show' && tab) {
+    await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
+  } else if (act === 'open') {
     const u = cmd.url || 'about:blank';
     if (cmd.new_tab || !tab) tab = await chrome.tabs.create({url: u});
     else await chrome.tabs.update(tab.id, {url: u});
+    await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
     await new Promise(r => setTimeout(r, 1200));
   } else if (act === 'back' && tab) {
     await chrome.tabs.goBack(tab.id); await new Promise(r => setTimeout(r, 600));
@@ -388,6 +391,7 @@ async function runCmd(cmd) {
     const target = all[(cmd.tab || 1) - 1];
     if (!target) return {error: 'no such tab'};
     await chrome.tabs.update(target.id, {active: true});
+    await chrome.windows.update(target.windowId, {focused: true}).catch(() => {});
     tab = target;
   } else if (act === 'close_tab' && tab) {
     await chrome.tabs.remove(tab.id);
@@ -404,6 +408,7 @@ async function runCmd(cmd) {
   }
   let extra = {};
   if (['click', 'hover', 'type'].includes(act) && tab) {
+    await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
     const locRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageLocate, args: [cmd]});
     const loc = locRes && locRes[0] && locRes[0].result;
     if (loc && loc.error) return loc;
@@ -439,6 +444,7 @@ async function runCmd(cmd) {
     title: s.title || tab.title,
     scroll: `${s.scrollY || 0} of ${Math.max((s.height || 0) - (s.vh || 0), 0)} px`,
     elements: (s.elements || []).map(fmtElement).join('\n') || '(none)',
+    refs_meta: (s.elements || []).map(e => ({ref: e.ref, k: e.k, name: e.name})),
     text: s.text || '',
     via: 'chrome-extension',
     ...extra,
@@ -501,5 +507,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'agx_kick') { poll(); sendResponse({ok: true}); }
   return true;
 });
+
+try {
+  chrome.alarms.create('agx_keepalive', {periodInMinutes: 0.4});
+  chrome.alarms.onAlarm.addListener(a => { if (a && a.name === 'agx_keepalive') poll(); });
+} catch {}
 
 poll();
