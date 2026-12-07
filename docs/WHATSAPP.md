@@ -27,12 +27,13 @@ agx whatsapp pair         # prints a QR in the terminal
 ```
 
 Open WhatsApp on your phone → **Settings → Linked devices → Link a device** and
-scan the QR. The terminal says `✓ linked`. Then restart the service so it starts
-answering:
+scan the QR. The terminal says `✓ linked`, and the service starts answering on
+its own (start it with `agx up` if it is not running).
 
-```bash
-agx down && agx up
-```
+**Or link from the web app:** open **Phone** in the sidebar and press **Link
+WhatsApp**. The QR appears on the page (it refreshes by itself); scan it the same
+way and the page turns green. The Phone page also has the commands and alerts
+switches and shows the Telegram bot.
 
 Open your own "message yourself" chat and text it. That chat now talks to your
 AGX.
@@ -109,7 +110,10 @@ agx whatsapp autorun on          # off again with: agx whatsapp autorun off
 ```
 
 or send **`/autorun on`** from the chat. With auto-run on, commands run with **no
-confirmation at all** — including `rm`, `shutdown` and the rest. That means
+confirmation at all** — including `rm` and the rest. Shut down, restart and
+sleep are the exception: they always wait for your *yes*, auto-run or not
+(WhatsApp can deliver a message again after a reboot, and a replayed "shut down"
+must never run on its own). That means
 anyone who can message your command chat can control your computer, so only use
 it if your phone and WhatsApp are well locked down, and turn it off with
 `/autorun off` the moment you want the prompts back. It is off by default, and
@@ -123,6 +127,7 @@ only matters while commands are on.
 | `/shot` | a picture of your whole desktop (uses `grim`/`maim`/`scrot`/`spectacle`) |
 | `/get ~/Downloads/report.pdf` | sends you that file from the computer (90 MB max) |
 | `/img a fox in the snow, watercolour` | draws it and sends the picture |
+| `/log` | what WhatsApp ran on your computer lately, and why each one was allowed (also on the web app's Phone page) |
 | `/routines` | your routines and when they run next |
 | `/run morning-brief` | runs a routine now and sends its report |
 | `/new` | starts a fresh chat |
@@ -137,10 +142,53 @@ WhatsApp chats are saved with the others (state/chats), so they show up in the
 web app's sidebar, and the assistant can recall them from any device with
 `search_chats`.
 
+### Fast paths: no AI, answers in about a second
+
+Natural-language questions go to a model, which takes a few seconds on free
+models (the phone picks whichever has been answering fastest; a Groq or Cerebras
+key makes it much quicker). These skip the model entirely:
+
+- **Code.** Send a program in a ``` block — or `/py`, `/java`, `/c`, `/cpp`,
+  `/js`, `/go`, `/rs`, `/sh` followed by the code — and AGX compiles and runs it
+  and replies with the output, e.g. `▶ Java · 0.3 s ✓`. A pasted Java, C or C++
+  program runs even without the fence. Put a line `input:` after the code and
+  the lines below it are what the program reads. It runs in the same sandbox as
+  the assistant's `run_code` (no network, no access to your files, 20 s), so it
+  needs no permission. Words around the block (*"why does this fail?"*) send it
+  to the assistant instead.
+- **Quick words** for common actions, matched against the whole message: `lock`,
+  `shutdown`, `reboot`, `sleep`, `vol 40`, `vol up`/`down`, `mute`, `pause`,
+  `next`, `previous`, `brightness 60`, `ip`, `wifi`, and `battery`/`status` (the
+  health card). Each is one known command and goes through the same gate as any
+  other command (commands on; yes / always / no unless auto-run is on).
+- **`!command`** runs a shell command directly.
+
+Plain requests about the computer — *"show me my screen"*, *"turn the volume
+down to 30"*, *"how's the battery"* — go to the model, which uses its
+**computer** tool: the screenshot arrives as a picture. Sleep, restart and shut
+down follow the commands switch and always wait for your *yes*, even with
+auto-run on.
+
+When the model has to think, AGX reacts 👀 to your message straight away and
+clears it when the answer arrives, so you always know it got the message. A
+message that reaches AGX more than 10 minutes after you sent it (WhatsApp
+sometimes resends one it could not decrypt at first) is not acted on late: AGX
+replies "this reached me N min late" and you send it again if you still want it.
+
+## If WhatsApp unlinks AGX
+
+WhatsApp sometimes removes a linked device (you removed it on the phone, or it
+decided to). AGX then stops: it moves the dead login aside to
+`state/whatsapp/auth.unlinked`, sends a desktop notification and a Telegram
+message (if the bot is paired), and marks **Phone** in the web app's sidebar.
+It never keeps retrying a dead login. Link again from the Phone page or with
+`agx whatsapp pair`. If the helper itself keeps crashing, it is restarted with a
+growing pause (3 s doubling to 5 min) instead of a tight loop.
+
 ## Running it
 
-The dashboard service runs the gateway whenever a device is linked
-(`AGX_WHATSAPP=0` turns it off). Only one gateway runs at a time (a lock file); a
+The dashboard service runs the gateway whenever the helper is installed
+(`AGX_WHATSAPP=0` turns it off); with no link it waits quietly for a QR request. Only one gateway runs at a time (a lock file); a
 second one (`agx whatsapp run` in a terminal, which answers in the foreground)
 sees the lock and stops. If the connection drops it reconnects on its own. Notes
 and errors from the transport go to `state/whatsapp/bridge.log`.

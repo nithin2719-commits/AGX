@@ -35,6 +35,8 @@ class Base(unittest.TestCase):
         # isolate from the live config.env: default auto-run off (tests that want
         # it on patch it inside their own `with`).
         mock.patch.object(W, "autorun_on", lambda: False).start()
+        self._dir = tempfile.TemporaryDirectory()         # the activity log lands here, never in the live state
+        mock.patch.object(W, "STATE", self._dir.name).start()
         # one owner: the "message yourself" chat
         self._state = {"allowed": {}, "chats": {}, "me": "15550001111@s.whatsapp.net"}
         mock.patch.object(W, "load", lambda: self._state).start()
@@ -43,6 +45,7 @@ class Base(unittest.TestCase):
     def tearDown(self):
         mock.patch.stopall()
         W.CHATS.clear()
+        self._dir.cleanup()
 
 
 class CommandsGate(Base):
@@ -130,8 +133,24 @@ class Approval(Base):
             c = W.Chat("x@s.whatsapp.net")
             # even a dangerous command runs with no question when auto-run is on
             self.assertTrue(c.approve("run_command", {"command": "rm -rf build"}))
-            self.assertTrue(c.approve("run_command", {"command": "systemctl poweroff"}))
             self.assertEqual(self.texts, [])              # nothing was asked
+
+    def test_power_commands_ask_even_with_autorun(self):
+        import agent
+        with mock.patch.object(W, "commands_on", lambda: True), mock.patch.object(W, "autorun_on", lambda: True), \
+                mock.patch.object(agent, "run_command", side_effect=AssertionError("must not run")):
+            c = W.Chat("x@s.whatsapp.net")
+            for cmd, q in (("systemctl poweroff", "Shut the computer down"), ("loginctl reboot", "Restart"),
+                           ("systemctl suspend", "sleep"), ("shutdown now", "Shut the computer down")):
+                with mock.patch.object(c, "ask", return_value="") as ask:     # no answer (a replayed message)
+                    self.assertFalse(c.approve("run_command", {"command": cmd}), cmd)
+                self.assertIn(q, ask.call_args.args[0], cmd)
+            for text in ("!systemctl poweroff", "shutdown", "turn off my laptop", "reboot"):
+                with mock.patch.object(c, "ask", return_value="n"):
+                    c.handle({"text": text})              # asked, refused: nothing ran
+            with mock.patch.object(c, "ask", return_value="a"):   # "always" is only this once for power
+                self.assertTrue(c.approve("run_command", {"command": "systemctl poweroff"}))
+            self.assertNotIn("systemctl", c.cmds)
 
     def test_autorun_still_needs_commands_on(self):
         with mock.patch.object(W, "commands_on", lambda: False), mock.patch.object(W, "autorun_on", lambda: True):
@@ -262,6 +281,192 @@ class Helpers(unittest.TestCase):
         chunks = W._split("\n".join(["x" * 50] * 300), 1000)
         self.assertTrue(all(len(c) <= 1000 for c in chunks))
         self.assertEqual("\n".join(chunks).count("x"), 50 * 300)
+
+
+class CodeFromThePhone(Base):
+    """Code sent from the phone runs in the sandbox straight away, with no model
+    and no permission (the sandbox cannot touch the computer)."""
+
+    def test_what_counts_as_code_to_run(self):
+        self.assertEqual(W.code_request("```python\nprint(1)\n```"), ("python", "print(1)", ""))
+        self.assertEqual(W.code_request("/py print(2)"), ("python", "print(2)", ""))
+        self.assertEqual(W.code_request("```\nx=input()\n```\ninput:\n5\n6"), ("python", "x=input()", "5\n6\n"))
+        lang, code, _ = W.code_request("public class A { public static void main(String[] a) { } }")
+        self.assertEqual(lang, "java")
+        self.assertEqual(W.code_request("#include <iostream>\nint main(){ std::cout << 1; }")[0], "cpp")
+        self.assertEqual(W.code_request("#include <stdio.h>\nint main(){ return 0; }")[0], "c")
+        self.assertEqual(W.code_request("“smart” ‘quotes’\n```py\nprint(“hi”)\n```"), None)   # words first: a question
+        self.assertEqual(W.code_request("```py\nprint(“hi”)\n```")[1], 'print("hi")')       # phone quotes made plain
+
+    def test_words_around_code_go_to_the_assistant(self):
+        for t in ("why does this fail ```py\nprint(1)\n```", "```py\nprint(1)\n```\nwhat does it print?",
+                  "what is java", "print hello world in python"):
+            self.assertIsNone(W.code_request(t), t)
+
+    def test_fenced_code_runs_without_the_model(self):
+        import agent
+        ran = []
+        with mock.patch.object(agent, "run_code",
+                               lambda lang, code, stdin="": ran.append((lang, code, stdin)) or
+                               {"language": lang, "stage": "run", "exit": 0, "stdout": "1024\n", "stderr": ""}), \
+                mock.patch.object(agent, "run", side_effect=AssertionError("the model must not be asked")):
+            c = W.Chat("x@s.whatsapp.net")
+            c.handle({"text": "```python\nprint(2**10)\n```"})
+        self.assertEqual(ran, [("python", "print(2**10)", "")])
+        self.assertTrue(any("1024" in t and "Python" in t for _, t in self.texts))
+
+    def test_compile_error_and_missing_input_are_explained(self):
+        self.assertIn("compile error", W.format_run({"stage": "compile", "exit": 1, "stderr": "boom"}, "c", 0.1))
+        msg = W.format_run({"stage": "run", "exit": 1, "stdout": "", "stderr": "EOFError: EOF"}, "python", 0.1)
+        self.assertIn("input:", msg)
+
+
+class QuickWords(Base):
+    """Plain words for common actions skip the model but keep the commands gate."""
+
+    def test_matches_whole_messages_only(self):
+        self.assertEqual(W.quick_intent("Lock my laptop please")[0], "loginctl lock-session")
+        self.assertEqual(W.quick_intent("vol 40")[0], "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 40%")
+        self.assertEqual(W.quick_intent("vol 400")[0], "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 100%")
+        self.assertEqual(W.quick_intent("battery"), ("status",))
+        for t in ("lock it after the download finishes", "turn off the wifi", "what's the volume", "next week"):
+            self.assertIsNone(W.quick_intent(t), t)
+
+    def test_refused_when_commands_are_off(self):
+        import agent
+        with mock.patch.object(W, "commands_on", lambda: False), \
+                mock.patch.object(agent, "run_command", side_effect=AssertionError("must not run")):
+            W.Chat("x@s.whatsapp.net").handle({"text": "shutdown"})
+        self.assertTrue(any("off" in t.lower() for _, t in self.texts))
+
+    def test_runs_with_autorun(self):
+        import agent
+        ran = []
+        with mock.patch.object(W, "commands_on", lambda: True), mock.patch.object(W, "autorun_on", lambda: True), \
+                mock.patch.object(agent, "run_command", lambda cmd, cwd, *a, **k: ran.append(cmd) or
+                                  {"stdout": "", "exit": 0}):
+            W.Chat("x@s.whatsapp.net").handle({"text": "lock"})
+        self.assertEqual(ran, ["loginctl lock-session"])
+        self.assertTrue(any("Locked" in t for _, t in self.texts))
+
+
+class FakeBridge:
+    """Stands in for the Node helper: says it was logged out, then exits."""
+    started = 0
+
+    def __init__(self, on_message=None, logfile=None):
+        self.alive, self.ready = threading.Event(), threading.Event()
+        self.loggedout = False
+
+    def start(self):
+        FakeBridge.started += 1
+        self.loggedout = True                     # WhatsApp: "this device was unlinked"
+
+    def op(self, obj):
+        return True
+
+    def stop(self):
+        pass
+
+
+class GatewayUnlinked(unittest.TestCase):
+    """A dead login must not be retried forever (it was, 8,800 times)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.patches = [mock.patch.object(W, "STATE", self.tmp),
+                        mock.patch.object(W, "AUTH_DIR", os.path.join(self.tmp, "auth")),
+                        mock.patch.object(W, "deps_ready", lambda: True),
+                        mock.patch.object(W, "Bridge", FakeBridge),
+                        mock.patch.object(W, "_tell_unlinked", lambda: self.told.append(1))]
+        self.told = []
+        for p in self.patches:
+            p.start()
+        os.makedirs(W.AUTH_DIR)
+        with open(os.path.join(W.AUTH_DIR, "creds.json"), "w") as f:
+            f.write('{"me": {"id": "1@s.whatsapp.net"}}')
+        FakeBridge.started = 0
+
+    def tearDown(self):
+        mock.patch.stopall()
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_unlink_stops_retrying_and_waits_for_a_new_qr(self):
+        self.assertTrue(W.linked())
+        stop = threading.Event()
+        th = threading.Thread(target=W.serve, args=(stop,), daemon=True)
+        th.start()
+        self.assertTrue(wait_for(lambda: W.STATE_INFO["state"] == "unlinked"))
+        time.sleep(1.0)
+        stop.set()
+        th.join(3)
+        self.assertEqual(FakeBridge.started, 1)               # tried once, then stopped
+        self.assertFalse(W.linked())
+        self.assertTrue(os.path.isdir(W.AUTH_DIR + ".unlinked"))  # the dead login was moved aside
+        self.assertEqual(self.told, [1])                      # and the user was told
+
+    def test_unscanned_creds_do_not_count_as_linked(self):
+        with open(os.path.join(W.AUTH_DIR, "creds.json"), "w") as f:
+            f.write('{"noiseKey": {}}')
+        self.assertFalse(W.linked())
+
+
+class PhonePowerActions(Base):
+    """The computer tool's sleep / restart / shut down from the phone follow the
+    commands switch, and always wait for a yes (auto-run does not skip it)."""
+
+    def test_refused_when_commands_off(self):
+        with mock.patch.object(W, "commands_on", lambda: False):
+            self.assertFalse(W.Chat("x@s.whatsapp.net").approve("computer", {"action": "poweroff"}))
+
+    def test_autorun_still_asks(self):
+        with mock.patch.object(W, "commands_on", lambda: True), mock.patch.object(W, "autorun_on", lambda: True):
+            c = W.Chat("x@s.whatsapp.net")
+            with mock.patch.object(c, "ask", return_value="") as ask:
+                self.assertFalse(c.approve("computer", {"action": "reboot"}))
+            self.assertIn("Restart the computer", ask.call_args.args[0])
+
+    def test_asked_otherwise(self):
+        with mock.patch.object(W, "commands_on", lambda: True):
+            c = W.Chat("x@s.whatsapp.net")
+            with mock.patch.object(c, "ask", return_value="n") as ask:
+                self.assertFalse(c.approve("computer", {"action": "poweroff"}))
+            self.assertIn("Shut the computer down", ask.call_args.args[0])
+
+    def test_late_message_is_explained_not_run(self):
+        W.on_late({"from": "x@s.whatsapp.net", "self": True, "age": 1500, "text": "shutdown"})
+        self.assertTrue(any("25 min late" in t and "shutdown" in t for _, t in self.texts))
+
+
+class ActivityLog(Base):
+    """Every command and power action the phone asks for is logged with why it
+    was or wasn't allowed; /log and the Phone page read it back."""
+
+    def test_logs_each_decision_newest_first(self):
+        with mock.patch.object(W, "commands_on", lambda: True), mock.patch.object(W, "autorun_on", lambda: True):
+            c = W.Chat("x@s.whatsapp.net")
+            self.assertTrue(c.approve("run_command", {"command": "uptime"}))
+            with mock.patch.object(c, "ask", return_value=""):
+                self.assertFalse(c.approve("run_command", {"command": "systemctl poweroff"}))
+            with mock.patch.object(c, "ask", return_value="y"):
+                self.assertTrue(c.approve("computer", {"action": "reboot"}))
+        rows = W.activity()
+        self.assertEqual([(r["what"], r["ok"], r["how"], r["kind"]) for r in rows],
+                         [("restart", True, "you said yes", "power"),
+                          ("systemctl poweroff", False, "no answer", "power"),
+                          ("uptime", True, "auto-run", "command")])
+
+    def test_commands_off_is_logged_and_log_command_replies(self):
+        with mock.patch.object(W, "commands_on", lambda: False):
+            self.assertFalse(W.Chat("x@s.whatsapp.net").approve("run_command", {"command": "ls"}))
+        self.assertEqual(W.activity()[0]["how"], "commands off")
+        W.Chat("x@s.whatsapp.net").handle({"text": "/log"})
+        self.assertIn("`ls` · commands off", self.texts[-1][1])
+
+    def test_empty_log(self):
+        self.assertEqual(W.activity(), [])
+        self.assertIn("Nothing has run", W.activity_text())
 
 
 if __name__ == "__main__":

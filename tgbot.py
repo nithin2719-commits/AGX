@@ -535,6 +535,18 @@ def ask_owner(question, minutes=ASK_MINUTES):
     return ask(int(chats[0]), question, minutes=minutes) if chats else ""
 
 
+def notify_owner(text):
+    """Tell the owner (the first paired chat) something, unasked. False when
+    Telegram is not running here or nobody is paired."""
+    if not token() or not GATEWAY.is_set():
+        return False
+    chats = list(load().get("allowed", {}))
+    if not chats:
+        return False
+    send_text(int(chats[0]), text)
+    return True
+
+
 def on_button(cq):
     """A tap on a button: an answer to the phone assistant, to a terminal on
     remote control, or a session to follow."""

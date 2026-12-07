@@ -12,7 +12,7 @@ public address, port forwarding or webhook (it long-polls Telegram).
 
    ```bash
    agx telegram setup 123456789:AA…     # checks the token with Telegram, saves it to config.env (mode 600)
-   agx down && agx up                   # restart the dashboard service so it starts answering
+   agx restart                          # restart the dashboard service so it starts answering
    agx telegram pair                    # prints a six-digit code, good for 10 minutes
    ```
 
