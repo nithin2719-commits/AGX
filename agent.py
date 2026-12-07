@@ -1151,14 +1151,16 @@ def system_prompt(cwd=None, tools=()):
         lines.append(f"- web_search ({search_backend()}) and read_url for anything current or factual you are "
                      "unsure of; cite the pages you used as Markdown links.")
     if "browser" in tools:
-        lines.append("- browser for what needs a real browser: JavaScript apps, sites the user is signed in to, "
-                     "searching inside a site, clicking through pages and filling in ordinary forms. For a plain "
-                     "article read_url is faster. Look at the numbered elements and act on them with click/type/scroll; "
-                     "check the page after each step. Never type passwords or card details yourself, but DO click "
-                     "non-password fields (like email/username/Registration ID) when the user asks or to bring up "
-                     "browser autofill, then let the user enter their password and sign in. Do not fill in or submit "
-                     "tests, quizzes or graded forms; help the user study them instead. Before anything that "
-                     "spends money, sends a message or posts in the user's name, stop and ask the user.")
+        lines.append("- browser is connected to the user's live Google Chrome session (for webmail/Gmail, logged-in "
+                     "sites, JavaScript apps, clicking, typing, scrolling, and reading pages). When the user asks to "
+                     "check email/inbox/tabs or do anything in the browser, immediately call browser(action='tabs') first "
+                     "to check open tabs (switching with action='tab'), or open https://mail.google.com for email/Gmail "
+                     "(do NOT waste steps on list_files or ask which email provider before checking Chrome). Look at "
+                     "numbered elements and act on them with click/type/scroll; check the page after each step. Never "
+                     "type passwords or card details yourself, but DO click non-password fields (like email/username/"
+                     "Registration ID) when asked or to bring up browser autofill. Do not fill in or submit tests, "
+                     "quizzes or graded forms; help study them instead. Confirm before spending money, sending messages, "
+                     "or posting publicly.")
     if any(t.startswith("mcp__") for t in tools):
         lines.append("- tools from the MCP servers the user connected, named mcp__<server>__<tool>; use them when they "
                      "fit the task. The user approves calls that can change things.")
@@ -1808,7 +1810,8 @@ def classify_question(messages, mode=None):
         r"\b(explain|why|how does|design|architect|refactor|debug|optimize|compare|"
         r"analyze|analyse|prove|derive|implement|build|write|fix|review|audit|"
         r"plan|step[- ]by[- ]step|algorithm|complexity|security|exploit|ctf|reverse|"
-        r"zip|pdf|docx|xlsx|database|sqlite|browser|automate)\b",
+        r"zip|pdf|docx|xlsx|database|sqlite|browser|automate|email|gmail|inbox|"
+        r"click|scroll|website|chrome|tab|tabs)\b",
         t, re.I,
     ):
         return "big"
