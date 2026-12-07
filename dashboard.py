@@ -999,6 +999,15 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, max-age=604800")
             self.end_headers()
             self.wfile.write(body)
+        elif u.path in ("/ext/next", "/ext/status"):
+            if not self._token_ok():
+                self._deny(403, "missing or wrong X-AGX-Token")
+                return
+            import browser
+            if u.path == "/ext/status":
+                self._json({"ok": True, "connected": browser.ext_connected()})
+            else:
+                self._json(browser.ext_next())
         elif u.path.startswith("/v1/"):
             self._api_get(u.path)
         elif u.path == "/file":
@@ -1017,7 +1026,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/login":
             self._login()
             return
-        if path not in ("/action", "/stream", "/rc") and path not in API_POST:
+        if path not in ("/action", "/stream", "/rc", "/ext/result") and path not in API_POST:
             self._send(b"not found", "text/plain", 404)
             return
         # A custom header cannot be sent cross-site without a CORS preflight,
@@ -1030,7 +1039,7 @@ class H(http.server.BaseHTTPRequestHandler):
             else:
                 self._deny(403, "missing or wrong X-AGX-Token")
             return
-        if not self._origin_ok():
+        if path != "/ext/result" and not self._origin_ok():
             self._deny(403, "origin not allowed")
             return
         if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
@@ -1049,6 +1058,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 raise ValueError("body must be a JSON object")
         except Exception as e:
             self._deny(400, f"bad request: {e}")
+            return
+        if path == "/ext/result":
+            import browser
+            self._json(browser.ext_result(body.get("id", ""), body.get("result") or {}))
             return
         if path == "/stream":
             self._stream_chat(body)

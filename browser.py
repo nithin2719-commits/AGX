@@ -1036,6 +1036,55 @@ def _show(w, on=True):
     return _view(w, note="browser is now visible on screen" if on else "browser is now hidden")
 
 
+_EXT_LOCK = threading.Lock()
+_EXT_SEEN = 0.0
+_EXT_QUEUE = queue.Queue()
+_EXT_WAIT = {}
+_EXT_SEQ = 0
+
+
+def ext_connected():
+    return (time.time() - _EXT_SEEN) < 5.0
+
+
+def ext_next():
+    global _EXT_SEEN
+    _EXT_SEEN = time.time()
+    try:
+        return _EXT_QUEUE.get_nowait()
+    except queue.Empty:
+        return {"idle": True}
+
+
+def ext_result(cid, result):
+    global _EXT_SEEN
+    _EXT_SEEN = time.time()
+    with _EXT_LOCK:
+        box = _EXT_WAIT.pop(cid, None)
+    if box:
+        box["result"] = result
+        box["ev"].set()
+    return {"ok": True}
+
+
+def ext_act(action, **kwargs):
+    global _EXT_SEQ
+    with _EXT_LOCK:
+        _EXT_SEQ += 1
+        cid = f"ext_{_EXT_SEQ}_{int(time.time() * 1000)}"
+        ev = threading.Event()
+        box = {"ev": ev, "result": None}
+        _EXT_WAIT[cid] = box
+    cmd = {"id": cid, "action": action}
+    cmd.update({k: v for k, v in kwargs.items() if v is not None})
+    _EXT_QUEUE.put(cmd)
+    if not ev.wait(25):
+        with _EXT_LOCK:
+            _EXT_WAIT.pop(cid, None)
+        return {"error": "Chrome extension did not respond in time"}
+    return box["result"] or {"error": "empty response from Chrome extension"}
+
+
 def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=None, option=None, submit=None,
         new_tab=None, offset=None, tab=None, full=None, seconds=None, on=None, x=None, y=None):
     """One browser action; returns what the page looks like afterwards (or an
@@ -1043,6 +1092,21 @@ def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=
     action = (action or "").strip().lower()
     if action not in ACTIONS:
         return {"error": f"unknown browser action '{action}'; use one of: {', '.join(ACTIONS)}"}
+    if ext_connected() and action in ("show", "open", "read", "scroll", "back", "forward", "reload",
+                                      "tabs", "tab", "close_tab", "click", "type", "hover"):
+        if action == "open":
+            u = _url(url or text)
+            why_off = off_limits(u)
+            if why_off:
+                return {"error": f"AGX stays off {why_off} ({u})"}
+            url = u
+        if action == "show":
+            return ext_act("read")
+        res = ext_act(action, ref=ref, url=url, text=text, direction=direction, amount=amount,
+                      submit=submit, new_tab=new_tab, tab=tab, x=x, y=y)
+        if isinstance(res, dict) and res.get("url") and graded(res["url"]):
+            res["graded"] = ("This is a test, quiz or graded form: AGX reads it but does not fill it in or submit it.")
+        return res
     why = available()
     if why:
         return {"error": why}

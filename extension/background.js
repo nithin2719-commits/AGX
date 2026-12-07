@@ -1,0 +1,262 @@
+// AGX Browser Control — Manifest V3 service worker
+// Polls AGX dashboard (/ext/next) and drives the user's active Chrome tab with
+// visual cursor + numbered [ref] badges + safety checks.
+
+let connected = false;
+let timer = null;
+
+async function getCfg() {
+  const d = await chrome.storage.local.get(['url', 'token', 'enabled']);
+  return {
+    url: (d.url || 'http://127.0.0.1:8765').replace(/\/+$/, ''),
+    token: (d.token || '').trim(),
+    enabled: d.enabled !== false,
+  };
+}
+
+async function activeTab() {
+  const tabs = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+  if (tabs && tabs.length) return tabs[0];
+  const all = await chrome.tabs.query({});
+  return all[all.length - 1] || null;
+}
+
+function pageSnapshot(maxN) {
+  const oldB = document.getElementById('__agx_badges');
+  if (oldB) oldB.remove();
+  const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],'
+    + '[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],'
+    + '[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  document.querySelectorAll('[data-agx]').forEach(e => e.removeAttribute('data-agx'));
+  const vh = innerHeight, out = [], seen = new Set();
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const label = el => {
+    if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return el.placeholder || el.title || el.name || '';
+    if (tag === 'SELECT') return el.title || el.name || '';
+    return el.innerText || el.value || el.title || '';
+  };
+  const kind = el => {
+    const r = el.getAttribute('role'); if (r) return r;
+    const t = el.tagName.toLowerCase();
+    if (t === 'a') return 'link';
+    if (t === 'input') {
+      const ty = (el.type || 'text').toLowerCase();
+      if (['checkbox', 'radio'].includes(ty)) return ty;
+      if (['submit', 'button', 'reset', 'image'].includes(ty)) return 'button';
+      return ty === 'text' ? 'textbox' : ty;
+    }
+    if (t === 'textarea' || el.isContentEditable) return 'textbox';
+    return t === 'select' ? 'select' : (t === 'button' ? 'button' : 'clickable');
+  };
+  for (const el of document.querySelectorAll(sel)) {
+    if (out.length >= maxN * 3) break;
+    if (seen.has(el) || el.closest('[aria-hidden=true]') || (el.disabled && el.tagName !== 'A')) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || +st.opacity === 0) continue;
+    seen.add(el);
+    const k = kind(el), name = clean(label(el)).slice(0, 90);
+    if (!name && k === 'clickable') continue;
+    const cx = r.left + Math.min(r.width / 2, 20), cy = r.top + r.height / 2;
+    let seenNow = false;
+    if (cy >= 0 && cy < vh && cx >= 0 && cx < innerWidth) {
+      const hit = document.elementFromPoint(cx, cy);
+      seenNow = !!hit && (hit === el || el.contains(hit) || hit.contains(el));
+    }
+    const item = {k, name, el, n: out.length, rect: r,
+      dist: seenNow ? 0 : r.bottom < 0 ? -r.bottom + 1 : r.top > vh ? r.top - vh + 1 : vh * 0.5};
+    if (k === 'link') { const h = el.getAttribute('href') || ''; item.href = h.startsWith('javascript') ? '' : h.slice(0, 80); }
+    if (['textbox', 'search', 'email', 'url', 'tel', 'number', 'password', 'date', 'combobox', 'searchbox'].includes(k)) {
+      item.input = true;
+      if (el.type === 'password') item.password = true;
+    }
+    out.push(item);
+  }
+  const keep = new Set([...out].sort((a, b) => a.dist - b.dist || a.n - b.n).slice(0, maxN));
+  const list = out.filter(i => keep.has(i));
+  list.forEach((i, n) => i.el.setAttribute('data-agx', String(n + 1)));
+  const tidy = t => (t || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  const main = document.querySelector('main, [role=main], article');
+  const mainText = main ? tidy(main.innerText) : '';
+  const text = mainText.length > 400 ? mainText : tidy(document.body ? document.body.innerText : '');
+  if (document.documentElement) {
+    const box = document.createElement('div');
+    box.id = '__agx_badges';
+    box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';
+    list.forEach((i, n) => {
+      if (i.dist > 0) return;
+      const b = document.createElement('span');
+      b.textContent = String(n + 1);
+      b.style.cssText = 'position:fixed;font:600 10px/1 monospace;padding:1px 4px;border-radius:3px;'
+        + 'background:#0284c7;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.45);'
+        + 'left:' + Math.max(0, Math.round(i.rect.left)) + 'px;top:' + Math.max(0, Math.round(i.rect.top - 12)) + 'px;';
+      box.appendChild(b);
+    });
+    document.documentElement.appendChild(box);
+  }
+  return {
+    url: location.href, title: document.title,
+    scrollY: Math.round(scrollY), height: Math.round(document.documentElement.scrollHeight), vh,
+    elements: list.map((i, n) => ({ref: n + 1, k: i.k, name: i.name, href: i.href, input: i.input, password: i.password, off: i.dist > 0})),
+    text: text.slice(0, 3500),
+  };
+}
+
+function pageAct(cmd) {
+  const showCursor = (x, y, doClick) => {
+    let c = document.getElementById('__agx_cursor');
+    if (!c) {
+      c = document.createElement('div');
+      c.id = '__agx_cursor';
+      c.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:22px;height:22px;'
+        + 'margin:-3px 0 0 -3px;transition:left 180ms cubic-bezier(.22,1,.36,1),top 180ms cubic-bezier(.22,1,.36,1);';
+      c.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24">'
+        + '<path d="M4 2l14 10-6.2 1.4L15 20l-2.6 1.2-3.2-6.6L4 18z" fill="#38bdf8" stroke="#0f172a" stroke-width="1.6"/></svg>';
+      document.documentElement.appendChild(c);
+    }
+    c.style.left = x + 'px'; c.style.top = y + 'px';
+    if (doClick) {
+      const r = document.createElement('div');
+      r.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;width:28px;height:28px;'
+        + 'border-radius:50%;border:2px solid #38bdf8;left:' + (x - 14) + 'px;top:' + (y - 14) + 'px;'
+        + 'transform:scale(.4);opacity:1;transition:transform 320ms ease-out,opacity 320ms ease-out;';
+      document.documentElement.appendChild(r);
+      requestAnimationFrame(() => { r.style.transform = 'scale(1.6)'; r.style.opacity = '0'; });
+      setTimeout(() => r.remove(), 360);
+    }
+  };
+
+  const act = cmd.action;
+  if (act === 'scroll') {
+    const d = cmd.direction || 'down', amt = cmd.amount || Math.round(innerHeight * 0.75);
+    if (d === 'top') scrollTo(0, 0);
+    else if (d === 'bottom') scrollTo(0, document.documentElement.scrollHeight);
+    else scrollBy(0, d === 'up' ? -amt : amt);
+    return {ok: true, note: 'scrolled ' + d};
+  }
+  if (act === 'click' || act === 'hover') {
+    let el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
+    let cx = cmd.x, cy = cmd.y;
+    if (el) {
+      el.scrollIntoView({block: 'center', inline: 'center'});
+      const r = el.getBoundingClientRect();
+      cx = r.left + r.width / 2; cy = r.top + r.height / 2;
+    } else if (cx != null && cy != null) {
+      el = document.elementFromPoint(cx, cy);
+    }
+    if (cx == null || cy == null) return {error: 'element not found'};
+    showCursor(cx, cy, act === 'click');
+    if (act === 'click' && el) { el.focus && el.focus(); el.click(); }
+    return {ok: true, note: (act === 'click' ? 'clicked ' : 'hovered ') + (cmd.ref ? '[' + cmd.ref + ']' : `(${cx},${cy})`)};
+  }
+  if (act === 'type') {
+    const el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : document.activeElement;
+    if (!el) return {error: 'element not found'};
+    if ((el.type || '').toLowerCase() === 'password') {
+      return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
+    }
+    el.scrollIntoView({block: 'center'});
+    const r = el.getBoundingClientRect();
+    showCursor(r.left + r.width / 2, r.top + r.height / 2, true);
+    el.focus();
+    if (el.isContentEditable) el.innerText = cmd.text || '';
+    else {
+      el.value = cmd.text || '';
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+      el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    if (cmd.submit) {
+      const form = el.closest('form');
+      if (form && form.requestSubmit) form.requestSubmit();
+      else el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', bubbles: true}));
+    }
+    return {ok: true, note: 'typed into [' + (cmd.ref || 'active') + ']'};
+  }
+  return {error: 'unsupported in-page action: ' + act};
+}
+
+async function runCmd(cmd) {
+  const act = cmd.action;
+  let tab = await activeTab();
+  if (act === 'open') {
+    const u = cmd.url || 'about:blank';
+    if (cmd.new_tab || !tab) tab = await chrome.tabs.create({url: u});
+    else await chrome.tabs.update(tab.id, {url: u});
+    await new Promise(r => setTimeout(r, 1200));
+  } else if (act === 'back' && tab) {
+    await chrome.tabs.goBack(tab.id); await new Promise(r => setTimeout(r, 600));
+  } else if (act === 'forward' && tab) {
+    await chrome.tabs.goForward(tab.id); await new Promise(r => setTimeout(r, 600));
+  } else if (act === 'reload' && tab) {
+    await chrome.tabs.reload(tab.id); await new Promise(r => setTimeout(r, 800));
+  } else if (act === 'tabs') {
+    const all = await chrome.tabs.query({});
+    return {tabs: all.map((t, i) => ({tab: i + 1, title: t.title, url: t.url, active: t.active}))};
+  } else if (act === 'tab') {
+    const all = await chrome.tabs.query({});
+    const target = all[(cmd.tab || 1) - 1];
+    if (!target) return {error: 'no such tab'};
+    await chrome.tabs.update(target.id, {active: true});
+    tab = target;
+  } else if (act === 'close_tab' && tab) {
+    await chrome.tabs.remove(tab.id);
+    tab = await activeTab();
+  } else if (['click', 'hover', 'type', 'scroll'].includes(act) && tab) {
+    const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
+    const r0 = res && res[0] && res[0].result;
+    if (r0 && r0.error) return r0;
+    await new Promise(r => setTimeout(r, 500));
+  }
+  if (!tab) return {error: 'no active tab'};
+  const snapRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageSnapshot, args: [120]});
+  const s = (snapRes && snapRes[0] && snapRes[0].result) || {};
+  return {
+    url: s.url || tab.url,
+    title: s.title || tab.title,
+    scroll: `${s.scrollY || 0} of ${Math.max((s.height || 0) - (s.vh || 0), 0)} px`,
+    elements: (s.elements || []).map(e => `[${e.ref}] ${e.k} "${e.name}"${e.href ? ' -> ' + e.href : ''}`).join('\n') || '(none)',
+    text: s.text || '',
+    via: 'chrome-extension',
+  };
+}
+
+async function poll() {
+  clearTimeout(timer);
+  const cfg = await getCfg();
+  if (!cfg.enabled || !cfg.token) {
+    connected = false;
+    timer = setTimeout(poll, 2000);
+    return;
+  }
+  try {
+    const r = await fetch(cfg.url + '/ext/next', {headers: {'X-AGX-Token': cfg.token}});
+    if (!r.ok) { connected = false; timer = setTimeout(poll, 2000); return; }
+    connected = true;
+    const cmd = await r.json();
+    if (cmd && cmd.id) {
+      let out;
+      try { out = await runCmd(cmd); } catch (e) { out = {error: String(e)}; }
+      await fetch(cfg.url + '/ext/result', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-AGX-Token': cfg.token},
+        body: JSON.stringify({id: cmd.id, result: out}),
+      });
+      timer = setTimeout(poll, 80);
+      return;
+    }
+  } catch {
+    connected = false;
+  }
+  timer = setTimeout(poll, 450);
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg && msg.type === 'agx_status') sendResponse({connected});
+  if (msg && msg.type === 'agx_kick') { poll(); sendResponse({ok: true}); }
+  return true;
+});
+
+poll();

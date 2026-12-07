@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>AGX Browser Control</title>
+  <style>
+    body { width: 290px; margin: 0; padding: 14px; font: 13px/1.45 system-ui, sans-serif; background: #0b111a; color: #e2e8f0; }
+    h1 { font-size: 14px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block; }
+    .dot.on { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+    label { display: block; font-size: 11px; color: #94a3b8; margin: 10px 0 4px; }
+    input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; background: #0f172a; color: #f8fafc; font-family: monospace; font-size: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 8px; }
+    button { background: #0284c7; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font-weight: 600; cursor: pointer; }
+    button:hover { background: #0369a1; }
+    .hint { font-size: 11px; color: #94a3b8; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h1><span class="dot" id="dot"></span>AGX Browser Control</h1>
+  <div id="status">Checking connection…</div>
+  <label for="url">AGX Dashboard URL</label>
+  <input id="url" type="text" value="http://127.0.0.1:8765">
+  <label for="tok">AGX Token (from <code>agx api --show</code>)</label>
+  <input id="tok" type="password" placeholder="paste X-AGX-Token">
+  <div class="row">
+    <label style="margin:0;display:flex;align-items:center;gap:6px;color:#e2e8f0;">
+      <input id="en" type="checkbox" checked> Enabled
+    </label>
+    <button id="save">Save &amp; Connect</button>
+  </div>
+  <div class="hint">Load unpacked from <code>~/agent-team/extension</code> in <code>chrome://extensions</code>.</div>
+  <script src="popup.js"></script>
+</body>
+</html>
