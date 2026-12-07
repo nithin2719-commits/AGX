@@ -326,7 +326,9 @@ def stop():
 
 # ------------------------------------------------------------------ what the assistant sees
 SNAPSHOT_JS = r"""
-([maxN]) => {
+([maxN, drawBadges]) => {
+  const oldB = document.getElementById('__agx_badges');
+  if (oldB) oldB.remove();
   const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],' +
     '[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=switch],[role=combobox],' +
     '[role=textbox],[role=searchbox],[role=treeitem],' +
@@ -384,7 +386,7 @@ SNAPSHOT_JS = r"""
       const hit = document.elementFromPoint(cx, cy);
       seenNow = !!hit && (hit === el || el.contains(hit) || hit.contains(el));
     }
-    const item = {k, name, el, n: out.length,
+    const item = {k, name, el, n: out.length, rect: r,
                   dist: seenNow ? 0 : r.bottom < 0 ? -r.bottom + 1 : r.top > vh ? r.top - vh + 1 : vh * 0.5};
     if (k === 'link') { const h = el.getAttribute('href') || ''; item.href = h.startsWith('javascript') ? '' : h.slice(0, 80); }
     if (['checkbox', 'radio', 'switch'].includes(k)) item.on = el.checked ?? el.getAttribute('aria-checked') === 'true';
@@ -402,6 +404,21 @@ SNAPSHOT_JS = r"""
   const main = document.querySelector('main, [role=main], article');
   const mainText = main ? tidy(main.innerText) : '';
   const text = mainText.length > 400 ? mainText : tidy(document.body ? document.body.innerText : '');
+  if (drawBadges && document.documentElement) {
+    const box = document.createElement('div');
+    box.id = '__agx_badges';
+    box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';
+    list.forEach((i, n) => {
+      if (i.dist > 0) return;
+      const b = document.createElement('span');
+      b.textContent = String(n + 1);
+      b.style.cssText = 'position:fixed;font:600 10px/1 monospace;padding:1px 4px;border-radius:3px;'
+        + 'background:#0284c7;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.45);'
+        + 'left:' + Math.max(0, Math.round(i.rect.left)) + 'px;top:' + Math.max(0, Math.round(i.rect.top - 12)) + 'px;';
+      box.appendChild(b);
+    });
+    document.documentElement.appendChild(box);
+  }
   return {
     elements: list.map((i, n) => ({ref: n + 1, k: i.k, name: i.name, href: i.href, on: i.on, value: i.value,
                                    options: i.options, input: i.input, password: i.password, off: i.dist > 0})),
@@ -450,6 +467,8 @@ class _Worker:
         self.port = None
         self.last = time.time()
         self.refs = {}
+        self.dialogs = []
+        self._watched = set()
         threading.Thread(target=self._loop, daemon=True, name="agx-browser").start()
 
     def call(self, fn, *a, timeout=120):
@@ -552,11 +571,30 @@ class _Worker:
         self.connect()
         return self.cdp.contexts[0]
 
+    def _watch(self, page):
+        pid = id(page)
+        if pid in self._watched:
+            return
+        self._watched.add(pid)
+
+        def _on_dialog(d):
+            self.dialogs.append(f"{d.type}: {d.message[:160]}")
+            try:
+                d.dismiss()
+            except Exception:
+                pass
+
+        try:
+            page.on("dialog", _on_dialog)
+        except Exception:
+            pass
+
     def cur(self):
         ctx = self.ctx()
         if self.page is None or self.page.is_closed():
             pages = [p for p in ctx.pages if not p.is_closed()]
             self.page = pages[-1] if pages else ctx.new_page()
+        self._watch(self.page)
         return self.page
 
 
@@ -630,11 +668,12 @@ def _view(w, chars=TEXT_CHARS, note=None, offset=0):
     if note:                                     # after an action: let the page finish reacting
         _quiet(page)
     _allowed(page)
+    draw_badges = bool((_run() or {}).get("show")) or os.environ.get("AGX_BROWSER_BADGES") == "1"
     try:
-        snap = page.evaluate(SNAPSHOT_JS, [MAX_ELEMENTS])
+        snap = page.evaluate(SNAPSHOT_JS, [MAX_ELEMENTS, draw_badges])
     except Exception:
         _settle(page, 800)
-        snap = page.evaluate(SNAPSHOT_JS, [MAX_ELEMENTS])
+        snap = page.evaluate(SNAPSHOT_JS, [MAX_ELEMENTS, draw_badges])
     pages = [p for p in w.ctx().pages if not p.is_closed()]
     text = snap.get("text") or ""
     out = {"url": page.url, "title": page.title()[:200], "tab": f"{pages.index(page) + 1 if page in pages else 1}/{len(pages)}",
@@ -647,6 +686,9 @@ def _view(w, chars=TEXT_CHARS, note=None, offset=0):
     if any(e.get("off") for e in snap.get("elements", [])):
         out["elements"] += "\n(· = not visible right now: scrolled away, covered, or inside a closed menu)"
     w.refs = {e["ref"]: e for e in snap.get("elements", [])}
+    if w.dialogs:
+        out["dialogs"] = list(w.dialogs)
+        w.dialogs.clear()
     if graded(page.url):
         out["graded"] = ("This is a test, quiz or graded form: AGX reads it but does not fill it in or submit it. "
                          "Help the user study it instead (explain the questions; do not hand over answers to submit).")
