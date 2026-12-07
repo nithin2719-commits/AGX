@@ -1149,9 +1149,10 @@ def system_prompt(cwd=None, tools=()):
     if "browser" in tools:
         lines.append("- browser for what needs a real browser: JavaScript apps, sites the user is signed in to, "
                      "searching inside a site, clicking through pages and filling in ordinary forms. For a plain "
-                     "article read_url is faster. Look at the numbered elements and act on them; check the page "
-                     "after each step. Never type passwords or card details: when a site needs a sign-in, ask the "
-                     "user to sign in themselves in the shown browser (/browser show). Do not fill in or submit "
+                     "article read_url is faster. Look at the numbered elements and act on them with click/type/scroll; "
+                     "check the page after each step. Never type passwords or card details yourself, but DO click "
+                     "non-password fields (like email/username/Registration ID) when the user asks or to bring up "
+                     "browser autofill, then let the user enter their password and sign in. Do not fill in or submit "
                      "tests, quizzes or graded forms; help the user study them instead. Before anything that "
                      "spends money, sends a message or posts in the user's name, stop and ask the user.")
     if any(t.startswith("mcp__") for t in tools):
