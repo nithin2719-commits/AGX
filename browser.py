@@ -455,6 +455,30 @@ def _line(e):
     return s
 
 
+def discover_cdp():
+    """Find a running user Chrome/Chromium CDP endpoint (AGX_BROWSER_CDP, :9222, or DevToolsActivePort)."""
+    env_cdp = os.environ.get("AGX_BROWSER_CDP", "").strip()
+    if env_cdp:
+        return env_cdp
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=0.3) as r:
+            if r.status == 200:
+                return "http://127.0.0.1:9222"
+    except Exception:
+        pass
+    for base in ("~/.config/google-chrome", "~/.config/chromium", "~/.config/BraveSoftware/Brave-Browser"):
+        p = os.path.join(os.path.expanduser(base), "DevToolsActivePort")
+        try:
+            with open(p, encoding="utf-8") as f:
+                port = f.readline().strip()
+            if port.isdigit():
+                with socket.create_connection(("127.0.0.1", int(port)), timeout=0.2):
+                    return f"http://127.0.0.1:{port}"
+        except Exception:
+            pass
+    return ""
+
+
 # ------------------------------------------------------------------ the worker
 class _Worker:
     """Playwright's sync API must stay on the thread that started it, and the
@@ -518,7 +542,7 @@ class _Worker:
         self.port = None
 
     def connect(self, show=None):
-        cdp_url = os.environ.get("AGX_BROWSER_CDP", "").strip()
+        cdp_url = discover_cdp() if show is not False else ""
         if cdp_url:
             if not self.cdp or not self.cdp.is_connected():
                 if not self.pw:

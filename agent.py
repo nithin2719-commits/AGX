@@ -173,13 +173,16 @@ TOOLS = {
     "computer": _fn("computer", "The user's own computer (this Linux laptop, Hyprland): see how it is doing and "
                     "use its everyday controls. Actions: status (battery, CPU, memory, disk, heat, Wi-Fi, volume, "
                     "brightness, what is playing, busiest programs), screenshot (a picture of the desktop, shown to "
-                    "the user - use it whenever they want to see the screen), lock, volume (value 0-100), "
+                    "the user - use it whenever they want to see the screen), cursor_pos (current Hyprland cursor x,y), "
+                    "cursor_move (move the real OS cursor to x, y on Hyprland), lock, volume (value 0-100), "
                     "brightness (value 1-100), mute (toggles), play_pause, next, previous (music), and sleep, "
                     "reboot, poweroff, which the user confirms first.",
-                    {"action": {"type": "string", "enum": ["status", "screenshot", "lock", "volume", "brightness",
-                                                           "mute", "play_pause", "next", "previous", "sleep",
-                                                           "reboot", "poweroff"]},
-                     "value": {"type": "integer", "description": "percent, for volume and brightness"}}, ["action"]),
+                    {"action": {"type": "string", "enum": ["status", "screenshot", "cursor_pos", "cursor_move",
+                                                           "lock", "volume", "brightness", "mute", "play_pause",
+                                                           "next", "previous", "sleep", "reboot", "poweroff"]},
+                     "value": {"type": "integer", "description": "percent, for volume and brightness"},
+                     "x": {"type": "integer", "description": "desktop X coordinate for cursor_move"},
+                     "y": {"type": "integer", "description": "desktop Y coordinate for cursor_move"}}, ["action"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
                     "functions and methods, one per line. Call it first on a coding task in a folder you have not "
                     "seen; focus (part of a path) narrows it.", {"focus": {"type": "string"}}, []),
@@ -1455,6 +1458,16 @@ def computer(args, approve=None):
         d.pop("ok", None)
         d.pop("shot", None)
         return d
+    if action == "cursor_pos":
+        out = subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True, timeout=3).stdout.strip()
+        return {"ok": bool(out), "cursor": out}
+    if action == "cursor_move":
+        x, y = args.get("x"), args.get("y")
+        if x is None or y is None:
+            return {"error": "cursor_move requires x and y"}
+        r = subprocess.run(["hyprctl", "dispatch", "movecursor", str(int(x)), str(int(y))],
+                           capture_output=True, text=True, timeout=3)
+        return {"ok": r.returncode == 0, "x": int(x), "y": int(y)}
     if action == "screenshot":
         import wabot
         path, err = wabot.desktop_screenshot()
