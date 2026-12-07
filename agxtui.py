@@ -966,7 +966,7 @@ class TUI:
         def label():
             g = agxui.GLYPHS[int(time.time() / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
             att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
-            mode = s.get("mode") or "ask"
+            mode = s.get("mode") or "auto"
             return [("class:border", "╭─"), ("class:glyph", f" {g}"),
                     ("class:label", f" {s.get('model', 'auto')}{att}{' · instructions set' if s.get('system') else ''} ")] + (
                 [("class:border", "─ "), (f"class:mode-{mode}", f"{mode} mode "),

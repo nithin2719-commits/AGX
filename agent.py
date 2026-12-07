@@ -666,6 +666,44 @@ def edit_file(path, old_text, new_text, root=None, replace_all=False):
     return out
 
 
+_DANGEROUS_CMD_RE = re.compile(
+    r"(?:^|[;&|]\s*|\s)(?:"
+    r"rm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*[rR]|--recursive\b.*--force\b|--force\b.*--recursive\b)"
+    r"|rm\s+[^\n]*?(?:\s+/\s*$|\s+/\*|\s+~/?(?:\s|$)|\s+\$HOME\b|\s+\.\.)"
+    r"|mkfs(?:\.[a-z0-9]+)?\b|wipefs\b|fdisk\b|parted\b|shred\b"
+    r"|dd\s+[^\n]*\bof=/dev/"
+    r"|>\s*/dev/(?:sd[a-z]|nvme|vd[a-z]|hd[a-z])"
+    r"|:\(\)\s*\{"
+    r"|chmod\s+-[a-zA-Z]*R[^\n]*\s+/\s*$"
+    r"|chown\s+-[a-zA-Z]*R[^\n]*\s+/\s*$"
+    r"|(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|zsh|dash)\b"
+    r"|(?:shutdown|poweroff|reboot|halt)\b|init\s+[06]\b|systemctl\s+(?:poweroff|reboot|halt)\b"
+    r")",
+    re.I,
+)
+
+_SAFE_READONLY_RE = re.compile(
+    r"^\s*(?:ls|cat|head|tail|grep|rg|find|wc|pwd|which|whoami|id|uname|date|uptime|df|free|ps|env|"
+    r"git\s+(?:status|log|diff|branch|show|rev-parse)|pytest|python3?\s+-m\s+(?:pytest|unittest|py_compile)|"
+    r"node\s+--check|bash\s+-n)\b"
+)
+
+
+def is_dangerous_command(command):
+    """True for destructive shell commands (rm -rf, disk wipes, piped remote scripts, poweroff)."""
+    return bool(_DANGEROUS_CMD_RE.search((command or "").strip()))
+
+
+def is_safe_command(command):
+    """True for simple read-only inspection or test commands without output redirection."""
+    c = (command or "").strip()
+    if not c or is_dangerous_command(c):
+        return False
+    if any(tok in c for tok in (">", ">>", "`", "$(", ";", "&&", "||", "|")):
+        return False
+    return bool(_SAFE_READONLY_RE.match(c))
+
+
 def run_command(command, root=None, timeout=120):
     """Run a shell command in `root`; output and exit code. Never interactive."""
     import signal
@@ -673,6 +711,8 @@ def run_command(command, root=None, timeout=120):
     command = (command or "").strip()
     if not command:
         return {"error": "empty command"}
+    if is_dangerous_command(command):
+        return {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
     timeout = max(1, min(int(timeout or 120), 600))
     t0 = time.time()
     proc = subprocess.Popen(["bash", "-c", command], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -1595,6 +1635,8 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
         return _check(edit_file(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
                                 bool(args.get("replace_all"))), cwd)
     if name in ("write_file", "make_dir", "run_command"):
+        if name == "run_command" and is_dangerous_command(args.get("command", "")):
+            return {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
         if not approve or not approve(name, args):
             return {"error": "the user did not approve this"}
         if name == "write_file":

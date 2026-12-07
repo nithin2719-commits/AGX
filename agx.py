@@ -726,7 +726,7 @@ def list_chats(n=15):
 
 
 def new_chat(model="auto", project=None):
-    return {"id": time.strftime("%Y%m%d-%H%M%S"), "model": model, "system": "", "log": [],
+    return {"id": time.strftime("%Y%m%d-%H%M%S"), "model": model, "mode": "auto", "system": "", "log": [],
             "attach": None, "last_image": None, "project": project}
 
 
@@ -849,15 +849,24 @@ def approver(s):
     tools cannot leave the working folder, but you still see what it wants to
     do and say yes first. "a" stops asking for that kind for this chat."""
     def approve(kind, args):
+        import agent as _ag
         preview, question, switch = _approval(s, kind, args)
-        if s.get("mode") == "plan":                     # plan mode changes nothing (its tools cannot, either)
+        mode = s.get("mode", "auto")
+        if mode == "plan":                              # plan mode changes nothing (its tools cannot, either)
             return False
-        if s.get("mode") == "auto" and kind in ("edit_file", "write_file", "make_dir"):
+        if kind == "run_command" and _ag.is_dangerous_command(args.get("command", "")):
+            return False                                # dangerous commands (rm -rf, disk wipe, etc.) never auto-run
+        if mode == "auto":
             if kind == "edit_file" and preview is not None and RICH:   # show the change, do not ask
                 from rich.syntax import Syntax
                 from rich.padding import Padding
                 shown = Padding(Syntax(preview[0], "diff", theme="monokai", background_color="default"), (0, 0, 0, 2))
                 TUI.note(shown) if TUI else con.print(shown)
+            if kind in ("edit_file", "write_file", "make_dir", "run_code", "run_command"):
+                return True
+            if kind == "computer" and args.get("action") not in ("sleep", "reboot", "poweroff", "launch", "type_text", "press_key"):
+                return True
+        if kind == "run_command" and _ag.is_safe_command(args.get("command", "")):
             return True
         if switch.startswith("cmd:"):                   # "a" for a command allows that program for this chat
             allowed = s.setdefault("allow_cmds", [])
@@ -874,7 +883,7 @@ def approver(s):
                 return _ask_tui(preview, question, lambda: tools.append(switch))
             return _ask_inline(preview, question, lambda: tools.append(switch))
         if switch.startswith("site:"):                  # the browser: "a" allows that site for this chat
-            if s.get("mode") == "auto":
+            if mode == "auto":
                 return True
             sites = s.setdefault("allow_sites", [])
             if switch[5:] in sites:
@@ -1788,7 +1797,7 @@ def next_mode(s):
 
 
 def mode_line(s):
-    m = s.get("mode") or "ask"
+    m = s.get("mode") or "auto"
     return f"[acc]{m} mode[/acc] [mute]· {MODES[m]} · shift+tab switches[/mute]"
 
 

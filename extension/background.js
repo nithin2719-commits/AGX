@@ -24,6 +24,8 @@ async function activeTab() {
 function pageSnapshot(maxN) {
   const oldB = document.getElementById('__agx_badges');
   if (oldB) oldB.remove();
+  const oldBar = document.getElementById('__agx_session_bar');
+  if (oldBar) oldBar.remove();
   const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],'
     + '[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],'
     + '[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -90,6 +92,18 @@ function pageSnapshot(maxN) {
   const mainText = main ? tidy(main.innerText) : '';
   const text = mainText.length > 400 ? mainText : tidy(document.body ? document.body.innerText : '');
   if (document.documentElement) {
+    const bar = document.createElement('div');
+    bar.id = '__agx_session_bar';
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:3px;pointer-events:none;z-index:2147483647;'
+      + 'background:linear-gradient(90deg,#38bdf8,#2563eb,#38bdf8);box-shadow:0 0 12px rgba(56,189,248,.9);';
+    const pill = document.createElement('span');
+    pill.textContent = 'AGX';
+    pill.style.cssText = 'position:fixed;top:3px;right:12px;font:600 10px/1.3 system-ui,sans-serif;'
+      + 'padding:1px 7px;border-bottom-left-radius:6px;border-bottom-right-radius:6px;'
+      + 'background:#2563eb;color:#fff;box-shadow:0 2px 6px rgba(37,99,235,.45);letter-spacing:.04em;';
+    bar.appendChild(pill);
+    document.documentElement.appendChild(bar);
+
     const box = document.createElement('div');
     box.id = '__agx_badges';
     box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';

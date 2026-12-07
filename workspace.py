@@ -187,8 +187,8 @@ def _resolve(body):
 # Tools the web chat may use on its own. Reading the user's files and running
 # code need the user in the loop (agx asks; the web runs code only on a click);
 # a project's own folder, under state/projects, is the one place it may read.
-WEB_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
-             "todo", "mcp", "computer")
+WEB_TOOLS = ("web_search", "read_url", "browser", "run_code", "run_command", "remember", "use_skill",
+             "search_chats", "delegate", "make_skill", "todo", "mcp", "computer")
 ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing waiting for the page's answer
 ASK_SECONDS = 600
 WEB_STEPS = 36               # tool steps per message: complex coding/browser tasks need headroom
@@ -203,7 +203,7 @@ def _sources(name, result):
     return []
 
 
-def _run_with_asks(convo, tools, project, sites):
+def _run_with_asks(convo, tools, project, sites, auto=False):
     """agent.run on a thread, so a browser step can stop and ask the page:
     the stream carries {ask} with Yes / Always / No, the page answers with
     ws_answer, and {asked} follows. Sites in `sites` (Always, earlier in the
@@ -212,8 +212,20 @@ def _run_with_asks(convo, tools, project, sites):
     q, stop, mine, sites = queue.Queue(), threading.Event(), [], set(map(str, sites))
 
     def approve(kind, args):
-        if kind not in ("browser", "mcp", "computer") or stop.is_set():
+        if stop.is_set():
             return False
+        if kind == "run_command":
+            if agent.is_dangerous_command(args.get("command", "")):
+                return False
+            return bool(auto) or agent.is_safe_command(args.get("command", ""))
+        if kind == "run_code":
+            return bool(auto)
+        if kind not in ("browser", "mcp", "computer"):
+            return False
+        if auto and kind == "browser":
+            return True
+        if auto and kind == "computer" and args.get("action") not in ("sleep", "reboot", "poweroff", "launch", "type_text", "press_key"):
+            return True
         site = (args.get("site", "") if kind == "browser" else f"computer:{args.get('action')}" if kind == "computer"
                 else f"mcp:{args.get('server')}:{args.get('tool')}")
         if site in sites and kind != "computer":       # power actions are asked every time
@@ -318,7 +330,8 @@ def chat_stream(body):
         # In a project the assistant also reads its folder (only that folder)
         # and keeps its notes; agent.run adds the project's brief.
         tools = WEB_TOOLS + (PROJECT_TOOLS if proj else ())
-        yield from _run_with_asks(convo, tools, proj["slug"] if proj else None, body.get("sites") or [])
+        yield from _run_with_asks(convo, tools, proj["slug"] if proj else None, body.get("sites") or [],
+                                  auto=(body.get("mode") != "plan"))
         return
     if proj:
         msgs.insert(1, {"role": "system", "content": agent.project_brief(proj["slug"])})
