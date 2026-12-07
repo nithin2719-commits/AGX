@@ -452,7 +452,7 @@ async function runCmd(cmd) {
         const r0 = res && res[0] && res[0].result;
         if (r0 && r0.error) return r0;
       }
-      await new Promise(r => setTimeout(r, 350));
+      await new Promise(r => setTimeout(r, 500));
       if (act === 'click' || (act === 'type' && cmd.submit)) {
         tab = (await waitForTab(tab.id, 6000)) || tab;
       }
