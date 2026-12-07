@@ -86,21 +86,25 @@ PROVIDERS = {
         "url": "https://integrate.api.nvidia.com/v1",
         "env": "NVIDIA_API_KEY", "prefix": "nvapi-",
         "signup": "https://build.nvidia.com",
-        "blurb": "GLM-5.x, Kimi K3, Qwen3 Coder 480B on free credits",
-        # Ordered by what answers on the free tier (benchmarked 2026-10-15:
-        # Nemotron 3 Ultra starts in ~1.4 s and Super in ~0.7 s, while GLM-5.3,
-        # Kimi K3 and DeepSeek V4.1 often never start). Slow starters are also
-        # skipped at run time once they are measured, see slow().
+        "blurb": "Nemotron 3 Ultra, Nemotron 3.5 (vision, fast tools) on free credits",
+        # Ordered by what answers on the free tier. Benchmarked 2026-10-22:
+        # Nemotron 3 Ultra 0.6-1.4 s, Nemotron 3.5 Super VL (sees images, calls
+        # tools) ~2 s, Nemotron 3.5 Lightning calls tools in ~0.7 s; Nemotron 3
+        # Super is gone (404); GLM-5.3, DeepSeek V4.1 flash, Gemma 4 and
+        # gpt-oss-20b did not start within 25 s. Slow starters are also skipped
+        # at run time once they are measured, see slow().
         "tiers": {
-            "big": [r"^nvidia/nemotron-3-ultra-", r"^qwen/qwen3-coder-480b",
+            "big": [r"^nvidia/nemotron-3-ultra-", r"^nvidia/nemotron-3\.5-super-vl-", r"^qwen/qwen3-coder-480b",
                     r"^qwen/qwen3\.5-397b", r"^z-ai/glm-5(\.\d+)?$", r"^moonshotai/kimi-k\d",
                     r"^deepseek-ai/deepseek-v4-pro-\d+$", r"^minimaxai/minimax-m\d",
                     r"^mistralai/mistral-large-3", r"^nvidia/nemotron-3-super-"],
-            "small": [r"^nvidia/nemotron-3-super-", r"^openai/gpt-oss-20b$",
+            "small": [r"^nvidia/nemotron-3\.5-lightning-", r"^nvidia/nemotron-3-nano-omni-",
+                      r"^nvidia/nemotron-3-super-", r"^openai/gpt-oss-20b$",
                       r"^qwen/qwen3-next-80b", r"^qwen/qwen2\.5-coder-32b",
                       r"^nvidia/nemotron-3\.5-lightning", r"^z-ai/glm-5(\.\d+)?-flash$",
                       r"^deepseek-ai/deepseek-v4(\.\d+)?-flash$"],
-            "vision": [r"^google/gemma-4-31b-it$", r"^nvidia/nemotron-nano-12b-v2-vl$",
+            "vision": [r"^nvidia/nemotron-3\.5-super-vl-", r"^nvidia/nemotron-3-nano-omni-",
+                       r"^google/gemma-4-31b-it$", r"^nvidia/nemotron-nano-12b-v2-vl$",
                        r"^qwen/qwen3\.5-397b", r"^minimaxai/minimax-m3$",
                        r"^z-ai/glm-5(\.\d+)?-flash$", r"^moonshotai/kimi-k3",
                        r"^deepseek-ai/deepseek-v4\.1-flash$"],
@@ -285,14 +289,15 @@ PROVIDERS = {
 }
 
 # Provider order per tier. Big work goes to the strongest free models first,
-# small work to the fastest, and images stay on this machine when Ollama can
-# see them.
+# small work to the fastest. Pictures go to NVIDIA's Nemotron 3.5 Super VL first
+# (about 2 s, against ~30 s for the local vision model); cyber work still keeps
+# to this machine first (RECOMMEND["cyber"]["order"]).
 ORDER = {
     "big": ["nvidia", "opencode", "openrouter", "github", "gemini", "huggingface", "zai",
             "mistral", "chatanywhere", "groq", "cerebras", "ovh", "ollama"],
     "small": ["groq", "cerebras", "nvidia", "gemini", "github", "opencode", "openrouter",
               "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama"],
-    "vision": ["ollama", "nvidia", "gemini", "opencode", "github", "huggingface", "ovh", "zai",
+    "vision": ["nvidia", "ollama", "gemini", "opencode", "github", "huggingface", "ovh", "zai",
                "openrouter", "groq", "mistral"],
 }
 

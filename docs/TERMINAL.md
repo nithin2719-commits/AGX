@@ -518,11 +518,15 @@ Displays API connection details for external OpenAI-compatible clients:
 agx web
 agx up
 agx down
+agx restart
 ```
 
 - `agx web`: Opens the dashboard URL in the default browser using `xdg-open`.
-- `agx up`: Starts the dashboard service via `systemctl --user start agent-dashboard`.
-- `agx down`: Stops the dashboard service via `systemctl --user stop agent-dashboard`.
+- `agx up` (or `agx start`): Starts all of AGX - every enabled `agent-*` systemd user unit: the dashboard (which also runs Telegram, WhatsApp, routines and watchers), Pixel Agents and the agent timers - waits for the dashboard to answer and prints what is running, with addresses and the next agent run.
+- `agx down` (or `agx stop`): Stops all of them, timers first so nothing new starts, and any agent that is mid-run.
+- `agx restart`: Restarts the services (to pick up new code or keys) and leaves the timers on.
+
+The launcher answers these three itself, without starting Python, so they return in a fraction of a second.
 
 
 ## Slash commands and aliases

@@ -308,6 +308,17 @@ def welcome_card(con, info, t=None, width=None):
     right.add_row(Text(""))
     right.add_row(head("Ready"))
     right.add_row(ready(info, width - 43 if width >= 84 else width - 6))
+    phone = info.get("phone")
+    if phone:                                         # the phone links, so a dropped WhatsApp is seen at once
+        right.add_row(Text(""))
+        right.add_row(head("Phone"))
+        bits = []
+        for name, state in (("WhatsApp", phone.get("wa")), ("Telegram", phone.get("tg"))):
+            if not state:
+                continue
+            col = {"online": "#4ade80", "unlinked": "#f87171"}.get(state, "#fbbf24" if state != "off" else DIM)
+            bits += [("● ", col), (name + " ", FG2), (state + ("  /phone link" if state == "unlinked" else ""), DIM), ("   ", "")]
+        right.add_row(Text.assemble(*bits[:-1], overflow="ellipsis", no_wrap=True))
     recent = info.get("recent") or []
     if recent:
         right.add_row(Text(""))
@@ -354,6 +365,17 @@ def home(info, t=None, idle=None, width=100):
     head = lambda x: Text(x, style=f"bold {BLUE}")
     right.add_row(head("Ready"))
     right.add_row(ready(info, cw - 47 if cw >= 84 else cw - 6))
+    phone = info.get("phone")
+    if phone:                                         # the phone links, so a dropped WhatsApp is seen at once
+        right.add_row(Text(""))
+        right.add_row(head("Phone"))
+        bits = []
+        for name, state in (("WhatsApp", phone.get("wa")), ("Telegram", phone.get("tg"))):
+            if not state:
+                continue
+            col = {"online": "#4ade80", "unlinked": "#f87171"}.get(state, "#fbbf24" if state != "off" else DIM)
+            bits += [("● ", col), (name + " ", FG2), (state + ("  /phone link" if state == "unlinked" else ""), DIM), ("   ", "")]
+        right.add_row(Text.assemble(*bits[:-1], overflow="ellipsis", no_wrap=True))
     recent = info.get("recent") or []
     if recent:
         right.add_row(Text(""))

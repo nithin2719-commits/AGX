@@ -2,6 +2,94 @@
 # agx - AGX in the terminal. The client is agx.py next to this file; it wants
 # rich and prompt_toolkit, which the system Python has, and works without them.
 here="$(dirname "$(readlink -f "$0")")"
+
+# up / down / restart are plain systemd calls, answered here so they skip
+# Python's start-up. They cover every enabled agent-* unit: the dashboard (it
+# also runs Telegram, WhatsApp, routines and watchers), Pixel Agents and the
+# agent timers. down also stops an agent that is mid-run.
+case "$1" in
+up | start | down | stop | restart)
+  if [ -t 1 ]; then ok=$'\e[32m' bad=$'\e[31m' dim=$'\e[2m' off=$'\e[0m'; else ok= bad= dim= off=; fi
+  sc() { systemctl --user "$@"; }
+  name() { local n=${1#agent-}; echo "${n%.*}"; }
+  mapfile -t units < <(sc list-unit-files 'agent-*' --state=enabled --no-legend 2>/dev/null | awk '{print $1}')
+  if [ ${#units[@]} -eq 0 ]; then
+    echo "agx: no AGX services are set up here - run install.sh" >&2
+    exit 1
+  fi
+  services=() timers=()
+  for u in "${units[@]}"; do
+    case $u in *.timer) timers+=("$u") ;; *.service) services+=("$u") ;; esac
+  done
+  port=${AGX_PORT:-8765}
+
+  case "$1" in
+  down | stop)
+    # an agent mid-run is a job its timer started, not one of the enabled units
+    mapfile -t busy < <(sc list-units 'agent-*.service' --state=active,activating --no-legend --plain |
+      awk '{print $1}' | grep -vxF -f <(printf '%s\n' "${services[@]}"))
+    sc stop "${timers[@]}" "${services[@]}" "${busy[@]}" || exit
+    names=()
+    for u in "${services[@]}"; do names+=("$(name "$u")"); done
+    [ ${#timers[@]} -gt 0 ] && names+=("${#timers[@]} agent timers")
+    echo "${dim}○${off} AGX is down  ${dim}$(IFS=,; echo "${names[*]}" | sed 's/,/, /g')${off}"
+    for b in "${busy[@]}"; do echo "  ${dim}stopped the $(name "$b") agent mid-run${off}"; done
+    exit 0
+    ;;
+  restart) sc restart "${services[@]}" && sc start "${timers[@]}" || exit ;;
+  *) sc start "${services[@]}" "${timers[@]}" || exit ;;
+  esac
+
+  # the dashboard binds its port in well under a second; give it up to 10
+  if [[ " ${services[*]} " == *" agent-dashboard.service "* ]]; then
+    for _ in {1..100}; do
+      (: </dev/tcp/127.0.0.1/"$port") 2>/dev/null && break
+      sleep 0.1
+    done
+  fi
+
+  rc=0
+  for s in "${services[@]}"; do
+    n=$(name "$s")
+    if [ "$(sc is-active "$s")" != active ]; then
+      printf '%s✕%s %-10s %sfailed - journalctl --user -u %s -n 30%s\n' "$bad" "$off" "$n" "$dim" "$s" "$off"
+      rc=1
+      continue
+    fi
+    url=
+    if [ "$s" = agent-dashboard.service ]; then
+      if (: </dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
+        url="http://localhost:$port"
+      else
+        url="${bad}not answering on :$port yet${off}"
+        rc=1
+      fi
+    else
+      p=$(sc show "$s" -p ExecStart --value | grep -oE -- '--port[ =][0-9]+' | grep -oE '[0-9]+$')
+      [ -n "$p" ] && url="http://localhost:$p"
+    fi
+    printf '%s●%s %-10s %s\n' "$ok" "$off" "$n" "$url"
+  done
+  if [ ${#timers[@]} -gt 0 ]; then
+    names=()
+    for t in "${timers[@]}"; do names+=("$(name "$t")"); done
+    # list-timers puts the soonest first; its "next" is in microseconds
+    read -r nxt unit < <(sc list-timers 'agent-*' -o json 2>/dev/null |
+      grep -oE '"next":[0-9]+,[^}]*"unit":"[^"]+"' | head -1 |
+      sed -E 's/"next":([0-9]+).*"unit":"([^"]+)"/\1 \2/')
+    when=
+    if [ -n "$nxt" ]; then
+      s=$((nxt / 1000000 - EPOCHSECONDS))
+      ((s < 60)) && s=60
+      h=$((s / 3600)) m=$((s % 3600 / 60))
+      when="next: $(name "$unit") in $( ((h)) && echo "${h}h ")${m}m"
+    fi
+    printf '%s●%s %-10s %s  %s%s%s\n' "$ok" "$off" agents "$(IFS=,; echo "${names[*]}" | sed 's/,/ · /g')" "$dim" "$when" "$off"
+  fi
+  exit $rc
+  ;;
+esac
+
 for py in /usr/bin/python3 python3; do
   command -v "$py" >/dev/null 2>&1 && exec "$py" "$here/agx.py" "$@"
 done

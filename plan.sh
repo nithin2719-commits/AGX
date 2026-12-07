@@ -21,7 +21,7 @@ while IFS= read -r p; do
   [ -d "$p" ] || continue
   BL="$p/.agent-team/backlog.md"
   [ -f "$BL" ] || continue
-  LEFT="$(grep -cE '^- \[ \]' "$BL" 2>/dev/null || echo 0)"
+  LEFT="$(grep -cE '^- \[ \]' "$BL" 2>/dev/null)"; LEFT="${LEFT:-0}"   # grep -c already prints 0; '|| echo 0' made it "0\n0"
   if [ "$LEFT" -lt "$MIN" ]; then
     echo ">>> planning for $(basename "$p") (only $LEFT task(s) left)"
     "$DIR/.venv/bin/python" "$DIR/planner.py" "$p" 4

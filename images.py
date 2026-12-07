@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
 """Image generation for AGX: one call, the best free engine that answers.
 
-Engines, tried in this order by "auto":
+Engines, tried in this order by "auto" (quality first):
+  flux2-dev     FLUX.2 dev, the big 32B model (Black Forest Labs' Space), ~30 s
+  qwen-image    Qwen-Image 2512, a big 20B model (Qwen's Space), ~45 s, best with words
+  z-image       Z-Image Turbo (Tongyi's Space), ~10 s, sharp
   flux-fast     FLUX.2 klein 4B on NVIDIA NIM, 2-5 s, needs NVIDIA_API_KEY
-  hf-flux       FLUX.1 schnell on Black Forest Labs' Hugging Face Space, ~6 s;
-                runs on the daily ZeroGPU quota (HF_TOKEN raises it), no credits
+  hf-flux       FLUX.1 schnell on Black Forest Labs' Hugging Face Space, ~6 s
+  sd-turbo      Stable Diffusion 3.5 Large Turbo (Stability's Space), ~7 s
+  krea          FLUX.1 Krea dev (Space), ~25 s, natural photographic look
+  sd35          Stable Diffusion 3.5 Large (Space), ~25 s, good with text
+  flux-dev      FLUX.1 dev on NVIDIA NIM, about 45 s
+  hidream       HiDream I1 dev (Space), ~50 s, very detailed
   pollinations  Pollinations, no key at all, a few seconds, lower detail
-  flux-dev      FLUX.1 dev on NVIDIA NIM, about 45 s, the most detail
+Every Space engine is free and keyless, on Hugging Face's daily ZeroGPU quota.
+Pick a quick one by name when speed matters more than detail.
 
 Every image is saved in state/images with a JSON sidecar, so the web gallery,
 the agx terminal client and the API all see the same pictures.
 
-Editing a picture's pixels is not offered by any free endpoint here (NVIDIA's
-hosted Kontext only takes its own sample images), so remix() asks a vision
-model to describe the picture with the change applied and draws that.
+remix() edits the picture itself with FLUX.1 Kontext dev (Black Forest Labs'
+Space): the picture goes in with the change in words and the edited picture
+comes back. If that Space is out of quota, a vision model describes the
+picture with the change applied and an engine draws that instead.
 
 Commands
   images.py engines                    which engines are ready
@@ -47,8 +56,36 @@ ENGINES = {
                 "model": "https://black-forest-labs-flux-1-schnell.hf.space"},
     "flux-dev": {"label": "FLUX.1 dev", "note": "most detail, ~45 s", "provider": "nvidia",
                  "model": "black-forest-labs/flux.1-dev"},
+    # More free Spaces (Gradio API, ZeroGPU). "args" builds the call's inputs.
+    "sd-turbo": {"label": "SD 3.5 Turbo", "note": "fast, ~7 s", "provider": "hf-space",
+                 "model": "https://stabilityai-stable-diffusion-3-5-large-turbo.hf.space",
+                 "args": lambda p, w, h, seed: [p, "", seed, False, w, h, 0.0, 4]},
+    "krea": {"label": "FLUX.1 Krea", "note": "photographic look, ~25 s", "provider": "hf-space",
+             "model": "https://black-forest-labs-flux-1-krea-dev.hf.space",
+             "args": lambda p, w, h, seed: [p, seed, False, w, h, 4.5, 28]},
+    "sd35": {"label": "SD 3.5 Large", "note": "good with text, ~25 s", "provider": "hf-space",
+             "model": "https://stabilityai-stable-diffusion-3-5-large.hf.space",
+             "args": lambda p, w, h, seed: [p, "", seed, False, w, h, 4.5, 30]},
+    "hidream": {"label": "HiDream I1", "note": "very detailed, ~50 s", "provider": "hf-space",
+                "model": "https://hidream-ai-hidream-i1-dev.hf.space", "fn": "generate_with_status",
+                "args": lambda p, w, h, seed: [p, nearest_aspect(w, h, ("1:1", "3:4", "4:3", "9:16", "16:9")), seed]},
+    # The newest open models, on their makers' own free Spaces.
+    "z-image": {"label": "Z-Image Turbo", "note": "sharp and quick, ~10 s", "provider": "hf-space",
+                "model": "https://tongyi-mai-z-image-turbo.hf.space", "fn": "generate",
+                "args": lambda p, w, h, seed: [p, _zsize(w, h), seed, 8, 3.0, False, []]},
+    "flux2-dev": {"label": "FLUX.2 dev", "note": "big 32B model, the most detail, ~40 s", "provider": "hf-space",
+                  "model": "https://black-forest-labs-flux-2-dev.hf.space",
+                  "args": lambda p, w, h, seed: [p, [], seed, False, *_fit(w, h), 28, 4.0, False]},
+    "qwen-image": {"label": "Qwen-Image", "note": "big 20B model, best with words in the picture, ~45 s",
+                   "provider": "hf-space", "model": "https://qwen-qwen-image-2512.hf.space",
+                   "args": lambda p, w, h, seed: [p, seed, False, nearest_aspect(w, h, ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3")),
+                                                  4.0, 40, False]},
 }
-AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev"]
+# Quality first: the two strongest free models, then the quick ones as fallbacks
+# (each Space runs on the same daily ZeroGPU quota, so a busy day falls through).
+AUTO = ["flux2-dev", "qwen-image", "z-image", "flux-fast", "hf-flux", "sd-turbo", "krea", "sd35",
+        "flux-dev", "hidream", "pollinations"]
+KONTEXT = "https://black-forest-labs-flux-1-kontext-dev.hf.space"     # real edits for remix()
 
 
 class ImageError(Exception):
@@ -69,8 +106,9 @@ def resting(engine):
 
 def engines():
     """Every engine with whether it can draw now, for the UI and the CLI."""
-    return [{"id": k, "label": v["label"], "note": v["note"], "provider": v["provider"],
-             "ready": ready(k), "resting": resting(k)} for k, v in ENGINES.items()]
+    order = AUTO + [k for k in ENGINES if k not in AUTO]     # in the order "auto" tries them
+    return [{"id": k, "label": ENGINES[k]["label"], "note": ENGINES[k]["note"], "provider": ENGINES[k]["provider"],
+             "ready": ready(k), "resting": resting(k)} for k in order]
 
 
 def _sniff(raw):
@@ -146,16 +184,41 @@ def _pollinations(prompt, w, h, seed):
     return raw
 
 
-def _hf_space(space, prompt, w, h, seed):
-    """FLUX.1 schnell through the Space's Gradio API: queue the job, read
-    its event stream until it completes, then fetch the file it wrote. A
-    Hugging Face token counts the run against your own ZeroGPU quota."""
-    headers = {"User-Agent": "AGX/1.0", "Content-Type": "application/json"}
+def _hf_headers(json_body=True):
+    headers = {"User-Agent": "AGX/1.0"}
+    if json_body:
+        headers["Content-Type"] = "application/json"
     if providers.key_for("huggingface"):
         headers["Authorization"] = f"Bearer {providers.key_for('huggingface')}"
-    body = {"data": [prompt[:1500], int(seed) % 2**31, False, w, h, 4]}
-    raw, _ = _open(urllib.request.Request(space + "/gradio_api/call/infer",
-                                          data=json.dumps(body).encode(), headers=headers), 60)
+    return headers
+
+
+def _hf_upload(space, raw):
+    """Put a picture on a Space (multipart upload); its server path comes back,
+    as the Gradio FileData an image input takes."""
+    boundary = os.urandom(12).hex()
+    ext = {"png": ".png", "webp": ".webp"}.get(_sniff(raw), ".jpg")
+    body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"in{ext}\"\r\n"
+            "Content-Type: application/octet-stream\r\n\r\n").encode() + raw + f"\r\n--{boundary}--\r\n".encode()
+    headers = dict(_hf_headers(False), **{"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    out, _ = _open(urllib.request.Request(space + "/gradio_api/upload", data=body, headers=headers), 90)
+    try:
+        return {"path": json.loads(out)[0], "meta": {"_type": "gradio.FileData"}}
+    except (ValueError, IndexError, TypeError):
+        raise ProviderError("the Space did not take the picture")
+
+
+def _hf_space(space, prompt, w, h, seed, args=None, fn="infer", data=None):
+    """A Hugging Face Space through its Gradio API: queue the job, read its
+    event stream until it completes, then fetch the file it wrote. A Hugging
+    Face token counts the run against your own ZeroGPU quota. `args` builds
+    the inputs (FLUX.1 schnell's when not given); `data` passes them as is."""
+    headers = _hf_headers()
+    seed = int(seed) % 2**31
+    if data is None:
+        data = args(prompt[:1500], w, h, seed) if args else [prompt[:1500], seed, False, w, h, 4]
+    raw, _ = _open(urllib.request.Request(f"{space}/gradio_api/call/{fn}",
+                                          data=json.dumps({"data": data}).encode(), headers=headers), 60)
     try:
         event_id = json.loads(raw)["event_id"]
     except (ValueError, KeyError):
@@ -163,17 +226,20 @@ def _hf_space(space, prompt, w, h, seed):
     url, event = "", ""
     try:
         with urllib.request.urlopen(urllib.request.Request(
-                f"{space}/gradio_api/call/infer/{event_id}", headers=headers), timeout=180) as r:
+                f"{space}/gradio_api/call/{fn}/{event_id}", headers=headers), timeout=240) as r:
             for line in r:
                 line = line.decode("utf-8", "replace").strip()
                 if line.startswith("event:"):
                     event = line[6:].strip()
                 elif line.startswith("data:") and event in ("complete", "error"):
-                    data = line[5:].strip()
+                    got = line[5:].strip()
                     if event == "error":            # usually the daily GPU quota
-                        raise ProviderError(f"HTTP 429: the Space refused: {data[:160]}")
+                        raise ProviderError(f"HTTP 429: the Space refused: {got[:160]}")
                     try:
-                        url = json.loads(data)[0]["url"]
+                        first = json.loads(got)[0]
+                        if isinstance(first, list):     # a gallery: its first picture
+                            first = (first[0].get("image") or first[0]) if first and isinstance(first[0], dict) else {}
+                        url = first["url"] if isinstance(first, dict) else ""
                     except (ValueError, KeyError, IndexError, TypeError):
                         raise ProviderError("the Space sent no image")
                     break
@@ -194,7 +260,7 @@ def _draw(engine, prompt, w, h, seed):
     elif spec["provider"] == "pollinations":
         raw = _pollinations(prompt, w, h, seed)
     else:
-        raw = _hf_space(spec["model"], prompt, w, h, seed)
+        raw = _hf_space(spec["model"], prompt, w, h, seed, spec.get("args"), spec.get("fn", "infer"))
     if not _sniff(raw):
         raise ProviderError("the reply was not an image")
     return raw
@@ -277,11 +343,29 @@ def enhance(prompt):
         return prompt
 
 
-def nearest_aspect(w, h):
+def _fit(w, h, cap=1024):
+    """(w, h) scaled to fit `cap` on the long side, on multiples of 16 (the
+    FLUX.2 Spaces take at most 1024 a side)."""
+    k = min(1.0, cap / max(w, h, 1))
+    return max(256, int(w * k) // 16 * 16), max(256, int(h * k) // 16 * 16)
+
+
+Z_SIZES = ["1024x1024 ( 1:1 )", "1152x896 ( 9:7 )", "896x1152 ( 7:9 )", "1152x864 ( 4:3 )", "864x1152 ( 3:4 )",
+           "1248x832 ( 3:2 )", "832x1248 ( 2:3 )", "1280x720 ( 16:9 )", "720x1280 ( 9:16 )", "1344x576 ( 21:9 )",
+           "576x1344 ( 9:21 )"]
+
+
+def _zsize(w, h):
+    """Z-Image's own size choice nearest the asked shape."""
+    r = w / max(h, 1)
+    return min(Z_SIZES, key=lambda z: abs(int(z.split("x")[0]) / int(z.split("x")[1].split()[0]) - r))
+
+
+def nearest_aspect(w, h, among=None):
     if not w or not h:
         return "1:1"
     r = w / h
-    return min(ASPECTS, key=lambda a: abs(ASPECTS[a][0] / ASPECTS[a][1] - r))
+    return min(among or ASPECTS, key=lambda a: abs(ASPECTS[a][0] / ASPECTS[a][1] - r))
 
 
 # ------------------------------------------------------------------ make
@@ -326,9 +410,34 @@ def generate(prompt, engine="auto", aspect="1:1", seed=None, improve=False, sour
                      "none is ready: add an NVIDIA key, or check the network") + ")")
 
 
+def edit(raw, change, source="web", extra=None):
+    """Edit the picture itself with FLUX.1 Kontext: the change in words in,
+    the edited picture out (~30 s). Raises ProviderError when the Space can't."""
+    if resting("kontext"):
+        raise ProviderError("resting")
+    t = time.time()
+    seed = random.randint(1, 2**31 - 1)
+    try:
+        fd = _hf_upload(KONTEXT, raw)
+        out = _hf_space(KONTEXT, change, 0, 0, seed, data=[fd, change[:1500], seed, False, 2.5, 28])
+    except ProviderError as err:
+        if re.search(r"timed out|unreachable|HTTP (429|5\d\d)\b", str(err)):
+            providers.rest_model("img", "kontext", 600)
+        raise
+    if not _sniff(out):
+        raise ProviderError("the reply was not an image")
+    w, h = _dims(out)
+    return _save(out, dict(extra or {}, prompt=change, final_prompt=change, remix=change, engine="kontext",
+                           engine_label="FLUX.1 Kontext", model=f"hf-space/{KONTEXT}",
+                           aspect=nearest_aspect(w, h), seed=seed, seconds=round(time.time() - t, 1),
+                           source=source))
+
+
 def remix(image, change, engine="auto", aspect=None, source="web"):
-    """Redraw a picture with a change. `image` is a data: URL or a gallery
-    file name. A vision model writes the new prompt; an engine draws it."""
+    """Change a picture. `image` is a data: URL or a gallery file name. With
+    engine auto (or "kontext") the picture itself is edited by FLUX.1 Kontext;
+    otherwise, or if that can't, a vision model writes a prompt for the
+    changed picture and an engine draws it."""
     if image and not image.startswith("data:"):
         p = path_for(os.path.basename(image))
         if not p:
@@ -340,6 +449,12 @@ def remix(image, change, engine="auto", aspect=None, source="web"):
         raise ImageError("attach the picture to remix")
     change = (change or "").strip() or "keep it as it is"
     raw = base64.b64decode(m.group(1))
+    if engine in ("", "auto", None, "kontext"):
+        try:
+            return edit(raw, change, source=source)
+        except ProviderError:
+            pass                                   # out of quota or down: describe and redraw instead
+        engine = "auto"
     msgs = [{"role": "user", "content": [{"type": "text", "text": REMIX.format(change=change)},
                                          {"type": "image_url", "image_url": {"url": image}}]}]
     try:

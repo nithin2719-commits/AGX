@@ -59,11 +59,21 @@ SKILL_DIRS = [os.path.join(BASE, "skills"), os.path.expanduser("~/.agx/skills")]
 # Models that answered a tool call correctly in a test on 2026-10-15, best
 # first. Patterns, so a newer version is picked up without an edit.
 TOOL_MODELS = [
-    ("nvidia", r"^nvidia/nemotron-3-ultra-"), ("nvidia", r"^nvidia/nemotron-3-super-"),
+    ("groq", r"^openai/gpt-oss-120b$"), ("cerebras", r"^gpt-oss-120b$"),      # only with their keys: fastest
+    ("nvidia", r"^nvidia/nemotron-3-ultra-"), ("nvidia", r"^nvidia/nemotron-3\.5-super-vl-"),
+    ("nvidia", r"^nvidia/nemotron-3\.5-lightning-"), ("nvidia", r"^nvidia/nemotron-3-super-"),
+    ("nvidia", r"^nvidia/nemotron-3-nano-omni-"),
     ("ovh", r"^gpt-oss-120b$"), ("ovh", r"Mistral-Small-3"), ("nvidia", r"^openai/gpt-oss-20b$"),
     ("openrouter", r"nemotron-3-ultra.*:free$"), ("ovh", r"Meta-Llama-3_3-70B"),
     ("openrouter", r"^cohere/north-mini-code:free$"),
 ]
+
+
+# Chats on the phone want the first word soon: these lead when "quick" (measured
+# 2026-10-22 on tool calls: Nemotron 3.5 Super VL 1.7 s for an action and ~11 s for
+# a full answer, Lightning ~2 s / ~8 s but rougher, Nemotron 3 Ultra ~16 s / ~22 s).
+QUICK_FIRST = [("groq", r"gpt-oss-120b"), ("cerebras", r"gpt-oss-120b"), ("nvidia", r"nemotron-3\.5-super-vl-"),
+               ("nvidia", r"nemotron-3\.5-lightning-")]
 
 
 # ------------------------------------------------------------------ tools: schemas
@@ -153,6 +163,16 @@ TOOLS = {
                     "direction": {"type": "string"}, "amount": {"type": "integer"},
                     "offset": {"type": "integer"}, "tab": {"type": "integer"}, "new_tab": {"type": "boolean"},
                     "full": {"type": "boolean"}, "seconds": {"type": "number"}}, ["action"]),
+    "computer": _fn("computer", "The user's own computer (this Linux laptop, Hyprland): see how it is doing and "
+                    "use its everyday controls. Actions: status (battery, CPU, memory, disk, heat, Wi-Fi, volume, "
+                    "brightness, what is playing, busiest programs), screenshot (a picture of the desktop, shown to "
+                    "the user - use it whenever they want to see the screen), lock, volume (value 0-100), "
+                    "brightness (value 1-100), mute (toggles), play_pause, next, previous (music), and sleep, "
+                    "reboot, poweroff, which the user confirms first.",
+                    {"action": {"type": "string", "enum": ["status", "screenshot", "lock", "volume", "brightness",
+                                                           "mute", "play_pause", "next", "previous", "sleep",
+                                                           "reboot", "poweroff"]},
+                     "value": {"type": "integer", "description": "percent, for volume and brightness"}}, ["action"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
                     "functions and methods, one per line. Call it first on a coding task in a folder you have not "
                     "seen; focus (part of a path) narrows it.", {"focus": {"type": "string"}}, []),
@@ -868,6 +888,9 @@ def run_code(language, code, stdin=""):
     src, build, run = LANGS[lang]
     if lang == "java":                           # the public class decides the file name
         m = re.search(r"public\s+(?:final\s+)?class\s+(\w+)", code)
+        if not m:                                # no public class: run the one that holds main()
+            at = re.search(r"static\s+void\s+main\s*\(", code)
+            m = ([c for c in re.finditer(r"\bclass\s+(\w+)", code) if not at or c.start() < at.start()] or [None])[-1]
         if m:
             src, build, run = f"{m.group(1)}.java", ["javac", f"{m.group(1)}.java"], ["java", "-Xss8m", m.group(1)]
     if not shutil.which((build or run)[0]):
@@ -966,9 +989,13 @@ def save_chat(chat):
     log = []
     for m in (chat.get("log") or [])[-400:]:
         m = {k: v for k, v in m.items() if k in ("role", "content", "kind", "model", "image", "err", "tools",
-                                                  "prompt", "aspect", "meta", "secs", "at")}
+                                                  "prompt", "aspect", "meta", "secs", "at", "files")}
         if isinstance(m.get("image"), str) and m["image"].startswith("data:"):
             m["image"], m["imgGone"] = None, True
+        if "files" in m:                          # text files dropped onto the web chat, as the model read them
+            m["files"] = [{"name": str(f.get("name") or "file")[:200], "size": int(f.get("size") or 0),
+                           "text": str(f.get("text") or "")[:60_000], "cut": bool(f.get("cut"))}
+                          for f in (m["files"] if isinstance(m["files"], list) else [])[:10] if isinstance(f, dict)]
         log.append(m)
     first = next((m.get("content") for m in log if m.get("role") == "user" and m.get("content")), "New chat")
     rec = {"id": chat["id"], "title": (chat.get("title") or re.sub(r"\s+", " ", str(first)))[:80],
@@ -1182,7 +1209,9 @@ def system_prompt(cwd=None, tools=()):
     return "\n".join(lines)
 
 
-def tool_models():
+def tool_models(quick=False):
+    """Tool-capable (provider, model)s to try in order. quick puts the ones
+    that start answering soonest first (measured), for chats on the phone."""
     out = []
     for prov, pat in TOOL_MODELS:
         if not providers.ready(prov) or providers.cooling(prov):
@@ -1196,7 +1225,14 @@ def tool_models():
         if hits and (prov, hits[0]) not in out:
             out.append((prov, hits[0]))
     fast = [pm for pm in out if not providers.slow(*pm)]
-    return fast + [pm for pm in out if pm not in fast]
+    out = fast + [pm for pm in out if pm not in fast]
+    if quick:
+        def rank(pm):
+            first = next((i for i, (p, pat) in enumerate(QUICK_FIRST) if p == pm[0] and re.search(pat, pm[1])),
+                         len(QUICK_FIRST))
+            return first, providers.latency(*pm).get("ttft") or 8.0
+        out.sort(key=rank)
+    return out
 
 
 def _stream_tools(prov, model, messages, tools, idle=60):
@@ -1392,9 +1428,47 @@ def browse(args, approve=None):
     return browser_mod.act(**{k: args.get(k) for k in BROWSE_ARGS})
 
 
+COMPUTER_ASK = ("sleep", "reboot", "poweroff")      # these turn it off: the user says yes first
+
+
+def computer(args, approve=None):
+    """The computer tool: readings and the fixed controls of the web app's
+    Computer page. Power actions need the user's yes."""
+    import workspace
+    action = str(args.get("action") or "").strip().lower()
+    if action == "status":
+        d = workspace.computer_state()
+        d.pop("ok", None)
+        d.pop("shot", None)
+        return d
+    if action == "screenshot":
+        import wabot
+        path, err = wabot.desktop_screenshot()
+        if err:
+            return {"error": err}
+        shots = os.path.join(providers.STATE, "images")       # served like pictures, as the browser's are
+        os.makedirs(shots, exist_ok=True)
+        name = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex() + ".png"
+        dest = os.path.join(shots, name)
+        shutil.move(path, dest)
+        return {"screenshot": dest, "media": f"/media/{name}", "title": "your desktop",
+                "note": "the user can see this picture; describe it only if they ask"}
+    if action in COMPUTER_ASK and (not approve or not approve("computer", {"action": action})):
+        return {"error": f"the user did not approve {action}"}
+    op = {"play_pause": "play", "previous": "prev"}.get(action, action)
+    body = {"op": op}
+    if op in ("volume", "brightness"):
+        if args.get("value") is None:
+            return {"error": f"give a value (percent) for {op}"}
+        body["value"] = args.get("value")
+    return workspace.computer_do(body)
+
+
 def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
     if name == "browser":
         return browse(args, approve)
+    if name == "computer":
+        return computer(args, approve)
     if name.startswith("mcp__") and mcpclient:
         return mcpclient.run(name, args, approve)
     if name == "search_chats":
@@ -1482,6 +1556,15 @@ def summary(name, args, result):
         if result.get("error"):
             return "could not map the code"
         return f"mapped the code · {result.get('files', 0)} files"
+    if name == "computer":
+        a = args.get("action", "")
+        if result.get("error"):
+            return f"could not {a.replace('_', ' ')}: {result['error'][:80]}"
+        return {"status": "checked the computer", "screenshot": "took a screenshot of the desktop",
+                "volume": f"set the volume to {args.get('value')}%", "brightness": f"set the brightness to {args.get('value')}%",
+                "lock": "locked the screen", "sleep": "put the computer to sleep", "reboot": "restarted the computer",
+                "poweroff": "shut the computer down", "mute": "toggled mute", "play_pause": "played/paused the music",
+                "next": "skipped to the next track", "previous": "went back a track"}.get(a, a)
     if name == "browser" and browser_mod:
         return browser_mod.describe(args, result)
     if name.startswith("mcp__") and mcpclient:
@@ -1583,7 +1666,7 @@ def text_tool_calls(text, known=None):
 
 
 NEEDS_APPROVAL = ("run_code", "write_file", "edit_file", "make_dir", "run_command")   # the user says yes first
-UNATTENDED = [t for t in TOOLS if t != "run_command"]       # routines: never shell commands with nobody watching
+UNATTENDED = [t for t in TOOLS if t not in ("run_command", "computer")]   # routines: no shell, no power buttons
 
 
 def _size(m):
@@ -1627,7 +1710,7 @@ def _context(ctx):
     return "\n\n".join(out)
 
 
-def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None):
+def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=False):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
     allowed). Yields ('model', name), ('tool', {...}) as tools start,
@@ -1665,7 +1748,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
               + (f"\n\n{earlier}" if earlier else "") + (f"\n\n{PLAN_PROMPT}" if mode == "plan" else "")
               + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
         m for m in messages if m.get("role") in ("user", "assistant")]
-    candidates = tool_models()
+    candidates = tool_models(quick)
     if not candidates:
         yield "error", "no tool-capable model is ready (add an NVIDIA key, or check OVHcloud)"
         return

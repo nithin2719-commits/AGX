@@ -56,7 +56,7 @@ metasearch engine, in Docker on `127.0.0.1:8888` (the image is pulled once,
 it restarts with Docker, and it is reachable from this machine only), and
 points AGX at it. SearXNG asks Google, Bing, DuckDuckGo, Brave and others for
 you and merges the results. `agx search status` checks it; restart the
-dashboard (`agx down && agx up`) so the web app uses it too.
+dashboard (`agx restart`) so the web app uses it too.
 
 Keys are written to `config.env` (mode 600). `/search` in `agx` shows which
 backend is active. Search engines are only reached through their APIs (or your

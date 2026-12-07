@@ -237,7 +237,12 @@ agx whatsapp setup             # installs a small helper
 agx whatsapp pair              # scan the QR from WhatsApp > Linked devices
 ```
 
-`/shot` sends a picture of your desktop, `/img` draws one. Running commands on
+Or link it from the web app's **Phone** page (or `/phone link` in agx), where the QR appears on screen.
+The web app's **Computer** page (and `/pc` in agx) shows the machine's health and has its everyday
+controls, and the assistant can use them too: ask for a screenshot or the volume in plain words.
+Send code in a ``` block and it runs in the sandbox and replies with the output
+in about a second, no model involved; quick words like `lock`, `vol 40` or
+`battery` skip the model too. `/shot` sends a picture of your desktop, `/img` draws one. Running commands on
 your computer is off until you turn it on (`agx whatsapp commands on`), and then
 every command waits for you to reply *yes* / *always* / *no* — the same safety
 gate as Telegram. More in [docs/WHATSAPP.md](docs/WHATSAPP.md).

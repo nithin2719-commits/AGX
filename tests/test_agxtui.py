@@ -427,3 +427,4 @@ class TestSelection(unittest.TestCase):
         v = self.view([[("", " "), ("", "  run agx --inline now")]], None)
         self.assertEqual(tuple(v._word(0, 8)), ((0, 7), (0, 9)))      # agx
         self.assertEqual(tuple(v._word(0, 13)), ((0, 11), (0, 18)))   # --inline, dashes included
+

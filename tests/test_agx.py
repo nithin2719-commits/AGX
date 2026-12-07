@@ -197,5 +197,52 @@ class Terminal(unittest.TestCase):
             self.assertTrue(all(len(r) == 28 for r in grid))
 
 
+class UpDown(unittest.TestCase):
+    """agx up / down / restart, answered by the bash launcher against a fake systemctl."""
+    FAKE = r"""#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+case "$2" in
+  list-unit-files) printf 'agent-pixel.service enabled enabled\nagent-cycle.timer enabled enabled\n' ;;
+  list-units) printf 'agent-pixel.service loaded active running P\nagent-claude.service loaded activating start C\n' ;;
+  is-active) echo active ;;
+  show) echo '{ argv[]=/x --port 8790 ; }' ;;
+  list-timers) echo '[{"next":9999999999000000,"unit":"agent-cycle.timer"}]' ;;
+esac
+"""
+
+    def agx(self, cmd):
+        import subprocess, tempfile
+        d = tempfile.mkdtemp()
+        sc = os.path.join(d, "systemctl")
+        with open(sc, "w") as f:
+            f.write(self.FAKE)
+        os.chmod(sc, 0o755)
+        log = os.path.join(d, "log")
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run(["bash", os.path.join(here, "agx"), cmd], capture_output=True, text=True,
+                           env={**os.environ, "PATH": d + ":" + os.environ["PATH"], "FAKE_LOG": log})
+        with open(log) as f:
+            calls = [c.split()[1:] for c in f.read().splitlines() if c.split()[1] in ("start", "stop", "restart")]
+        return r, calls
+
+    def test_up_starts_every_enabled_unit(self):
+        r, calls = self.agx("up")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [["start", "agent-pixel.service", "agent-cycle.timer"]])
+        self.assertIn("http://localhost:8790", r.stdout)
+        self.assertIn("next: cycle in", r.stdout)
+
+    def test_down_stops_timers_first_and_a_running_agent(self):
+        r, calls = self.agx("down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [["stop", "agent-cycle.timer", "agent-pixel.service", "agent-claude.service"]])
+        self.assertIn("stopped the claude agent mid-run", r.stdout)
+
+    def test_restart_keeps_the_timers(self):
+        r, calls = self.agx("restart")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(calls, [["restart", "agent-pixel.service"], ["start", "agent-cycle.timer"]])
+
+
 if __name__ == "__main__":
     unittest.main()

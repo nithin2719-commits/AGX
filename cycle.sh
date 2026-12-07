@@ -14,6 +14,11 @@ MIN="${1:-2}"
 
 [ -s "$DIR/projects.conf" ] || { echo "no projects registered"; exit 0; }
 
+# Keep this run's output for the Crew page's "last auto cycle" line (the
+# journal still gets it too).
+mkdir -p "$DIR/logs"
+exec > >(tee "$DIR/logs/cycle-last.log") 2>&1
+
 while IFS= read -r p; do
   [ -z "$p" ] && continue
   case "$p" in \#*) continue ;; esac      # paused projects are skipped
@@ -22,14 +27,14 @@ while IFS= read -r p; do
   BL="$p/.agent-team/backlog.md"
   [ -f "$BL" ] || continue
 
-  LEFT="$(grep -cE '^- \[ \]' "$BL" 2>/dev/null || echo 0)"
+  LEFT="$(grep -cE '^- \[ \]' "$BL" 2>/dev/null)"; LEFT="${LEFT:-0}"   # grep -c already prints 0; '|| echo 0' made it "0\n0"
   echo "=== $NAME: $LEFT task(s) waiting ==="
 
   # 1. Out of work -> the two agents decide what to do next, together.
   if [ "$LEFT" -lt "$MIN" ]; then
     echo "  backlog low - holding a planning meeting"
     bash "$DIR/meet.sh" "$p" 2>&1 | sed 's/^/    /'
-    LEFT="$(grep -cE '^- \[ \]' "$BL" 2>/dev/null || echo 0)"
+    LEFT="$(grep -cE '^- \[ \]' "$BL" 2>/dev/null)"; LEFT="${LEFT:-0}"
     echo "  meeting produced $LEFT task(s)"
   fi
 

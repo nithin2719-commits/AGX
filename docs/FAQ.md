@@ -186,8 +186,9 @@ Once reloaded, the web application reads the new token into `HDR` and subsequent
 The repository provides quick command-line shortcuts in `agx.py`:
 
 ```bash
-agx up     # Runs: systemctl --user start agent-dashboard
-agx down   # Runs: systemctl --user stop agent-dashboard
+agx up       # starts every enabled agent-* unit: dashboard, Pixel Agents, agent timers
+agx down     # stops them all, and any agent that is mid-run
+agx restart  # restarts the services (new code, new keys) and keeps the timers on
 agx web    # Opens http://localhost:8765 in your default browser using xdg-open
 ```
 

@@ -23,7 +23,9 @@
   agx run <project> [claude|agy|both]   start agents on a project
   agx code [dir]               the opencode coding agent, on AGX's config
   agx api [--show-token]       the API address, token and examples
-  agx web | up | down          open the dashboard, start it, stop it
+  agx up | down | restart      start or stop all of AGX: the dashboard (with Telegram,
+                               WhatsApp, routines), Pixel Agents and the agent timers
+  agx web                      open the dashboard
   agx upgrade [--check]        update AGX to the latest and restart (--check only looks)
 
 The assistant has tools: it searches the web, searches and reads your files,
@@ -741,6 +743,9 @@ def work_root(s):
 def _approval(s, kind, args):
     """(preview renderable or text, question, the "always" switch) for a tool
     that would change something."""
+    if kind == "computer":                              # power: asked every time (no "always" switch is kept)
+        return None, {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
+                      "poweroff": "Shut the computer down?"}.get(args.get("action"), "Go ahead?"), "power-never-kept"
     if kind == "mcp":
         return ((args.get("arguments") or "{}"), "json"), \
             f"Let the {args.get('server')} server run {args.get('tool')}?", f"mcp:{args.get('server')}:{args.get('tool')}"
@@ -887,7 +892,7 @@ def approver(s):
                                         background_color="default"), (0, 0, 0, 2)))
             ans = tui_confirm(question, preview)
             if ans == "a":
-                s[switch] = True
+                s[switch] = kind != "computer"
             return ans in ("y", "a")
         if not sys.stdin.isatty():
             return False
@@ -908,7 +913,7 @@ def approver(s):
             if live:
                 live.start()
         if ans in ("a", "always"):
-            s[switch] = True
+            s[switch] = kind != "computer"
             return True
         return ans in ("", "y", "yes")
     return approve
@@ -1257,7 +1262,9 @@ def messages_for(s, attach=None):
 ASPECT_WORDS = {"wide": "16:9", "tall": "9:16", "square": "1:1", "landscape": "3:2",
                 "portrait": "2:3", "photo": "4:3"}
 ENGINE_WORDS = {"fast": "flux-fast", "dev": "flux-dev", "hq": "flux-dev", "free": "pollinations",
-                "poll": "pollinations", "hf": "hf-flux"}
+                "poll": "pollinations", "hf": "hf-flux", "turbo": "sd-turbo", "sd-turbo": "sd-turbo",
+                "sd": "sd35", "sd35": "sd35", "krea": "krea", "real": "krea", "hidream": "hidream",
+                "detail": "hidream"}
 
 
 def parse_img(words):
@@ -1397,6 +1404,217 @@ def cmd_status(be):
     con.print(t)
 
 
+# ------------------------------------------------------------------ this computer + the phone link
+def _segs(pct, level="", n=24):
+    """A lit-segment meter (the web app's Computer page, in characters)."""
+    lit = 0 if pct is None else max(1 if pct > 0 else 0, round(pct * n / 100))
+    color = level or "accent"
+    return f"[{color}]{'▰' * lit}[/{color}][dim]{'▱' * (n - lit)}[/dim]"
+
+
+def _gb(n):
+    return f"{n / 1e12:.1f} TB" if n >= 1e12 else f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def _dur(sec):
+    d, h, m = sec // 86400, sec % 86400 // 3600, sec % 3600 // 60
+    return f"{d} d {h} h" if d else f"{h} h {m} min" if h else f"{m} min"
+
+
+PC_OPS = {"lock": "lock", "sleep": "sleep", "suspend": "sleep", "mute": "mute", "unmute": "mute", "play": "play",
+          "pause": "play", "next": "next", "prev": "prev", "previous": "prev", "shot": "shot", "screenshot": "shot",
+          "reboot": "reboot", "restart": "reboot", "poweroff": "poweroff", "shutdown": "poweroff"}
+
+
+def cmd_pc(words):
+    """/pc: this machine's health as meters; /pc <control> runs one of the
+    same fixed controls as the web app's Computer page."""
+    import workspace
+    w = [x.lower() for x in words]
+    if w:
+        op = PC_OPS.get(w[0])
+        if w[0] in ("vol", "volume", "bright", "brightness") and len(w) > 1 and w[1].rstrip("%").isdigit():
+            r = workspace.computer_do({"op": "volume" if w[0].startswith("vol") else "brightness",
+                                       "value": int(w[1].rstrip("%"))})
+            con.print(f"  [ok]✓[/ok] {w[0]} {w[1].rstrip('%')}%" if r.get("ok") else f"  [bad]{r.get('msg')}[/bad]")
+            return
+        if not op:
+            con.print("[warn]/pc lock · sleep · shot · vol 40 · bright 60 · mute · play · next · prev · "
+                      "reboot now · shutdown now[/warn]")
+            return
+        if op in ("reboot", "poweroff") and "now" not in w[1:]:
+            con.print(f"[warn]that turns the computer off - say it with now: /pc {w[0]} now[/warn]")
+            return
+        with spin("taking a screenshot" if op == "shot" else op, ["Working"] if RICH else None):
+            r = workspace.computer_do({"op": op})
+        if not r.get("ok"):
+            con.print(f"  [bad]{r.get('msg') or 'that did not work'}[/bad]")
+        elif op == "shot":
+            show_image(workspace.SHOT, cols=64)
+            con.print(f"  [dim]{workspace.SHOT}[/dim]")
+        else:
+            con.print(f"  [ok]✓[/ok] {r.get('msg') or op}")
+        return
+    with spin("reading this computer", ["Checking"] if RICH else None):
+        d = workspace.computer_state()
+    if not RICH:
+        print(json.dumps(d, indent=1))
+        return
+    con.print(f"\n  [acc]{d['host']}[/acc]  [mute]{d['os']} · {d['desktop']} · up {_dur(d['uptime'])}[/mute]\n")
+    t = Table(box=None, show_header=False, pad_edge=False, padding=(0, 2, 0, 2))
+    t.add_column(style="fg2", no_wrap=True)
+    t.add_column(no_wrap=True)
+    t.add_column(no_wrap=True)
+    b = d.get("battery")
+    if b:
+        lvl = "bad" if b["status"] == "Discharging" and b["pct"] <= 15 else "warn" if b["status"] == "Discharging" and b["pct"] <= 30 else ""
+        left = f" · {_dur(b['minutes'] * 60)} {'to full' if b['status'] == 'Charging' else 'left'}" if b.get("minutes") else ""
+        t.add_row("  battery", _segs(b["pct"], lvl), f"[fg]{b['pct']}%[/fg] [mute]{b['status'].lower()}{left}[/mute]")
+    if d.get("cpu") is not None:
+        t.add_row("  cpu", _segs(d["cpu"], "bad" if d["cpu"] >= 90 else "warn" if d["cpu"] >= 70 else ""),
+                  f"[fg]{d['cpu']}%[/fg] [mute]{d['cores']} cores · load {d['load'][0]}[/mute]")
+    mp = round(100 * d["mem"]["used"] / d["mem"]["total"]) if d["mem"]["total"] else 0
+    t.add_row("  memory", _segs(mp, "bad" if mp >= 90 else "warn" if mp >= 75 else ""),
+              f"[fg]{_gb(d['mem']['used'])}[/fg] [mute]of {_gb(d['mem']['total'])}[/mute]")
+    dp = round(100 * d["disk"]["used"] / d["disk"]["total"]) if d["disk"]["total"] else 0
+    lvl = "bad" if dp >= 95 else "warn" if dp >= 85 else ""
+    t.add_row("  disk", _segs(dp, lvl), f"[{lvl or 'fg'}]{dp}% used[/{lvl or 'fg'}] [mute]{_gb(d['disk']['free'])} free[/mute]")
+    if d.get("temp") is not None:
+        t.add_row("  heat", _segs(min(100, d["temp"]), "bad" if d["temp"] >= 90 else "warn" if d["temp"] >= 80 else ""),
+                  f"[fg]{d['temp']}°C[/fg]")
+    if d.get("wifi") and d["wifi"].get("signal") is not None:
+        t.add_row("  wi-fi", _segs(d["wifi"]["signal"], "warn" if d["wifi"]["signal"] < 30 else ""),
+                  f"[fg]{d['wifi']['signal']}%[/fg] [mute]{d['wifi']['ssid']}[/mute]")
+    if d["volume"].get("pct") is not None:
+        t.add_row("  volume", _segs(d["volume"]["pct"], "bad" if d["volume"]["muted"] else ""),
+                  f"[fg]{d['volume']['pct']}%[/fg]" + (" [bad]muted[/bad]" if d["volume"]["muted"] else ""))
+    if d.get("brightness") is not None:
+        t.add_row("  screen", _segs(d["brightness"]), f"[fg]{d['brightness']}%[/fg]")
+    con.print(t)
+    if d.get("procs"):
+        con.print("\n  [mute]busy now[/mute]  " + "   ".join(f"[fg2]{p['name']}[/fg2] [dim]{p['cpu']:.0f}%[/dim]"
+                                                          for p in d["procs"][:5]))
+    m = d.get("media")
+    if m and m.get("title"):
+        con.print(f"  [mute]playing[/mute]   [fg]{m['title']}[/fg] [mute]{m.get('artist') or ''}[/mute]")
+    con.print("\n  [dim]/pc lock · sleep · shot · vol 40 · bright 60 · mute · play · next[/dim]\n")
+
+
+def qr_text(rows, quiet=2):
+    """A QR module grid as half-block characters, light modules lit, so it
+    scans off a dark terminal. Two module rows per text line."""
+    n = len(rows)
+    size = n + 2 * quiet
+    light = lambda x, y: not (quiet <= x < n + quiet and quiet <= y < n + quiet and rows[y - quiet][x - quiet] == "1")
+    out = []
+    for y in range(0, size, 2):
+        line = ""
+        for x in range(size):
+            top, bot = light(x, y), (light(x, y + 1) if y + 1 < size else True)
+            line += "█" if top and bot else "▀" if top else "▄" if bot else " "
+        out.append(line)
+    return "\n".join(out)
+
+
+def _phone_state():
+    """The phone link as the running service sees it (it owns the WhatsApp
+    connection); None when the dashboard is not up."""
+    if not dashboard_up():
+        return None
+    try:
+        tok = os.environ.get("AGX_TOKEN", "") or local_token()
+        req = urllib.request.Request(DASH + "/action", data=json.dumps({"action": "ws_phone"}).encode(),
+                                     headers={"X-AGX-Token": tok, "Content-Type": "application/json",
+                                              "User-Agent": "agx-cli"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read())
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+
+
+def _phone_do(op):
+    tok = os.environ.get("AGX_TOKEN", "") or local_token()
+    req = urllib.request.Request(DASH + "/action", data=json.dumps({"action": "ws_phone_do", "op": op}).encode(),
+                                 headers={"X-AGX-Token": tok, "Content-Type": "application/json", "User-Agent": "agx-cli"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return {"ok": False, "msg": str(e)}
+
+
+def phone_brief():
+    """{'wa': state, 'tg': state} for the home card; None when the service is down."""
+    j = _phone_state()
+    if not j:
+        return None
+    wa, tg = j.get("whatsapp") or {}, j.get("telegram") or {}
+    return {"wa": wa.get("state") if wa.get("deps") else None,
+            "tg": ("online" if tg.get("online") else "off") if tg.get("token") else None}
+
+
+WA_STATE = {"online": ("ok", "online"), "pairing": ("warn", "showing a link code"), "connecting": ("warn", "connecting"),
+            "unlinked": ("bad", "not linked"), "off": ("dim", "not running")}
+
+
+def cmd_phone(words):
+    """/phone: WhatsApp + Telegram at a glance. /phone link shows the WhatsApp
+    QR right here (the service makes it) and waits for the scan."""
+    act = (words[0].lower() if words else "")
+    j = _phone_state()
+    if j is None:
+        con.print("[warn]the AGX service is not running, and it holds the phone links: agx up[/warn]")
+        return
+    wa, tg = j["whatsapp"], j["telegram"]
+    if act in ("link", "pair", "qr"):
+        if wa.get("linked") and wa.get("state") == "online":
+            con.print("  [ok]●[/ok] WhatsApp is already linked. [dim]/phone unlink first to link again[/dim]")
+            return
+        r = _phone_do("wa_pair")
+        if not r.get("ok") and r.get("msg") != "already linked":
+            con.print(f"  [bad]{r.get('msg') or 'could not start linking'}[/bad]")
+            return
+        con.print("  [mute]asking WhatsApp for a link code…[/mute]")
+        shown, printed, end = None, 0, time.time() + 180
+        try:
+            while time.time() < end:
+                st = (_phone_state() or {}).get("whatsapp") or {}
+                if st.get("state") == "online":
+                    con.print("  [ok]✓ linked[/ok] · text your own chat (the one called “You”) to reach AGX")
+                    return
+                if st.get("qr") and st["qr"] != shown and printed < 4:
+                    shown, printed = st["qr"], printed + 1
+                    con.print(("  [mute]a new code (the old one expired):[/mute]\n" if printed > 1 else
+                               "  [fg]WhatsApp → Settings → Linked devices → Link a device, and scan:[/fg]\n"))
+                    con.print(qr_text(st["qr"]), style="#ffffff on #000000", highlight=False)
+                time.sleep(1.2)
+        except KeyboardInterrupt:
+            pass
+        _phone_do("wa_cancel")
+        con.print("  [warn]not linked (no scan in time). /phone link to try again, or use the web app's Phone page[/warn]")
+        return
+    if act in ("unlink", "logout"):
+        r = _phone_do("wa_unlink")
+        con.print("  [ok]✓ unlinked[/ok]" if r.get("ok") else f"  [bad]{r.get('msg') or 'could not unlink'}[/bad]")
+        return
+    color, label = WA_STATE.get(wa.get("state"), ("dim", wa.get("state") or "?"))
+    con.print()
+    con.print(f"  [{color}]●[/{color}] [fg]WhatsApp[/fg]  [{color}]{label}[/{color}]"
+              + (f"  [mute]{wa['me']}[/mute]" if wa.get("me") and wa.get("state") == "online" else ""))
+    if not wa.get("deps"):
+        con.print("      [mute]not set up: agx whatsapp setup[/mute]")
+    elif wa.get("state") != "online":
+        con.print("      [mute]/phone link shows the QR here[/mute]")
+    else:
+        flags = [("commands", wa.get("commands")), ("auto-run", wa.get("autorun") and wa.get("commands")),
+                 ("alerts", wa.get("alerts"))]
+        con.print("      " + "  ".join(f"[{'ok' if on else 'dim'}]{name} {'on' if on else 'off'}[/]" for name, on in flags))
+    tcol = "ok" if tg.get("online") else "dim" if not tg.get("token") else "warn"
+    con.print(f"  [{tcol}]●[/{tcol}] [fg]Telegram[/fg]  [{tcol}]{'online' if tg.get('online') else 'no bot yet' if not tg.get('token') else 'not running'}[/{tcol}]"
+              + (f"  [mute]{tg['bot']} · {tg.get('paired', 0)} chat{'s' if tg.get('paired') != 1 else ''} paired[/mute]" if tg.get("bot") else ""))
+    con.print("\n  [dim]from the phone: ``` code runs · lock · vol 40 · battery · !command · /shot · /help[/dim]\n")
+
+
 def cmd_gallery(be, n):
     items = be.gallery(n)
     if not items:
@@ -1512,8 +1730,10 @@ COMMANDS = {
     "/mode": "how much it may do alone: ask, auto (edits without asking) or plan (changes nothing) · shift+tab",
     "/todo": "the assistant's checklist for this chat · /todo clear",
     "/map": "a map of the code here: files with their classes and functions · /map <part of a path>",
-    "/img": "draw: /img a fox in snow --wide --dev -n 2 --enhance",
-    "/remix": "redraw a picture: /remix [file|last] make it night",
+    "/img": "draw: /img a fox in snow --wide --krea -n 2 --enhance (engines: --fast --turbo --krea --sd --dev --hidream)",
+    "/remix": "edit a picture (FLUX Kontext keeps the scene): /remix [file|last] make it night",
+    "/pc": "this computer: health meters · /pc lock · sleep · shot · vol 40 · bright 60 · mute · play · next",
+    "/phone": "WhatsApp and Telegram: status · /phone link (shows the QR here) · /phone unlink",
     "/see": "ask about a picture: /see shot.png what is wrong here?",
     "/attach": "attach a picture to your next message",
     "/drop": "remove the attached picture",
@@ -1701,7 +1921,8 @@ def banner(be, s):
         except Exception:
             recent = []
         TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION,
-                      "recent": recent, "projects": project_names()}, lambda: {"providers": be.ready(), "engines": be.engines()})
+                      "recent": recent, "projects": project_names()},
+                     lambda: {"providers": be.ready(), "engines": be.engines(), "phone": phone_brief()})
         return
     if RICH and con.is_terminal:
         try:
@@ -1712,7 +1933,7 @@ def banner(be, s):
                 "projects": project_names()}
 
         def fetch():
-            return {"providers": be.ready(), "engines": be.engines()}
+            return {"providers": be.ready(), "engines": be.engines(), "phone": phone_brief()}
         agxui.splash(con, info, fetch)
         if info.get("error"):
             con.print(f"  [bad]{info['error']}[/bad]")
@@ -2239,6 +2460,10 @@ def handle(be, s, line):
         cmd_gallery(be, int(arg) if arg.isdigit() else 6)
     elif cmd == "/status":
         cmd_status(be)
+    elif cmd in ("/pc", "/computer", "/sys"):
+        cmd_pc(arg.split())
+    elif cmd == "/phone":
+        cmd_phone(arg.split())
     elif cmd == "/crew":
         cmd_crew()
     elif cmd == "/web":
@@ -2397,7 +2622,7 @@ def cmd_search_setup(act):
         con.print(f"[bad]{e}[/bad]")
         return
     con.print(f"  [ok]✓[/ok] web search now uses your own SearXNG at [acc]{url}[/acc] (Google, Bing, DuckDuckGo, "
-              "Brave and more, no key). [dim]Restart the dashboard to use it there too: agx down && agx up[/dim]")
+              "Brave and more, no key). [dim]Restart the dashboard to use it there too: agx restart[/dim]")
 
 
 def cmd_browser(words):
@@ -2476,7 +2701,7 @@ def cmd_telegram(words):
         con.print(_store().save_setting("telegram", words[1].strip()))
         tg.set_profile(tok=words[1].strip())         # its menu of commands and its description
         con.print(f"[ok]✓[/ok] bot [acc]@{me.get('username')}[/acc] · now [acc]agx telegram pair[/acc] and send the "
-                  "code to it. The dashboard service answers it (agx down && agx up to restart it).")
+                  "code to it. The dashboard service answers it (agx restart restarts it).")
     elif act == "commands":
         if len(words) > 1 and words[1].lower() in ("on", "off"):
             tg.set_commands(words[1].lower() == "on")
@@ -2566,8 +2791,9 @@ def cmd_whatsapp(words):
                   "(WhatsApp → Settings → Linked devices → Link a device). Ctrl+C to stop.[/mute]")
         res = wa.pair_interactive()
         if res == "ready":
-            con.print("[ok]✓ linked[/ok] · text your own chat (the one labelled “You”) to reach AGX. Restart the "
-                      "service so it answers:  [acc]agx down && agx up[/acc]")
+            con.print("[ok]✓ linked[/ok] · text your own chat (the one labelled “You”) to reach AGX."
+                      + (" The service picks it up by itself." if dashboard_up() else
+                         " Start the service so it answers:  [acc]agx up[/acc]"))
         elif res == "nodeps":
             die("install the helper first: agx whatsapp setup")
         else:
@@ -2586,7 +2812,12 @@ def cmd_whatsapp(words):
             con.print("[mute]not set up · agx whatsapp setup, then agx whatsapp pair[/mute]")
             return
         if not st["linked"]:
-            con.print("[mute]helper installed, but not linked yet · agx whatsapp pair[/mute]")
+            if st.get("unlinked_at"):
+                con.print("[warn]WhatsApp unlinked this device[/warn] "
+                          f"[dim]({time.strftime('%d %b %H:%M', time.localtime(st['unlinked_at']))})[/dim] · link it "
+                          "again: web app → Phone, or [acc]agx whatsapp pair[/acc]")
+            else:
+                con.print("[mute]helper installed, but not linked yet · web app → Phone, or agx whatsapp pair[/mute]")
             return
         con.print(f"linked as [acc]{(st.get('me') or '?').split('@')[0].split(':')[0]}[/acc]  "
                   f"[dim]({'commands on' if st['commands'] else 'commands off'})[/dim]")
@@ -2680,7 +2911,7 @@ def cmd_upgrade(words):
     if dashboard_up():
         r = subprocess.run(["systemctl", "--user", "restart", "agent-dashboard"])
         con.print("[mute]dashboard restarted on the new code[/mute]" if r.returncode == 0
-                  else "[warn]restart it yourself: agx down && agx up[/warn]")
+                  else "[warn]restart it yourself: agx restart[/warn]")
     tag = "" if newver == VERSION else f" [dim]v{VERSION} → v{newver}[/dim]"
     con.print(f"[ok]✓ upgraded[/ok]{tag}  ·  what changed is in CHANGELOG.md")
 
@@ -2781,11 +3012,8 @@ def main(argv):
     cmd = rest[0] if rest else ""
     sub = rest[1:]
 
-    if cmd in ("up", "down"):
-        r = subprocess.run(["systemctl", "--user", "start" if cmd == "up" else "stop", "agent-dashboard"])
-        con.print(f"[mute]dashboard {'started' if cmd == 'up' else 'stopped'}[/mute]" if r.returncode == 0
-                  else "[bad]systemctl failed[/bad]")
-        return
+    if cmd in ("up", "start", "down", "stop", "restart"):     # the agx launcher answers these, without Python
+        os.execv("/bin/bash", ["bash", os.path.join(HOME, "agx"), cmd])
     if cmd in ("upgrade", "update", "self-update"):
         cmd_upgrade(sub)
         return
