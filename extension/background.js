@@ -208,16 +208,39 @@ async function cdpMouse(tabId, type, x, y, extra = {}) {
   await chrome.debugger.sendCommand({tabId}, 'Input.dispatchMouseEvent', {type, x, y, ...extra});
 }
 
-async function cdpClick(tabId, x, y) {
+const lastPos = new Map();
+
+async function cdpGlide(tabId, tx, ty) {
   await ensureDebugger(tabId);
-  await cdpMouse(tabId, 'mouseMoved', x, y);
+  const prev = lastPos.get(tabId) || {x: Math.max(20, tx - 140), y: Math.max(20, ty - 90)};
+  const ax = prev.x, ay = prev.y;
+  const dx = tx - ax, dy = ty - ay, len = Math.max(Math.hypot(dx, dy), 1);
+  const px = -dy / len, py = dx / len;
+  const side = dx >= 0 ? -1 : 1, defl = Math.min(len * 0.14, 90) * side;
+  const c1x = ax + dx * 0.3 + px * defl * 0.75, c1y = ay + dy * 0.3 + py * defl * 0.75;
+  const c2x = tx - dx * 0.25 + px * defl * 0.75, c2y = ty - dy * 0.25 + py * defl * 0.75;
+  const steps = Math.min(18, Math.max(6, Math.round(len / 45)));
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - (1 - t) * (1 - t) * (1 - t); // easeOutCubic
+    const v = 1 - u;
+    const x = Math.round(v*v*v*ax + 3*v*v*u*c1x + 3*v*u*u*c2x + u*u*u*tx);
+    const y = Math.round(v*v*v*ay + 3*v*v*u*c1y + 3*v*u*u*c2y + u*u*u*ty);
+    await cdpMouse(tabId, 'mouseMoved', x, y);
+    await new Promise(r => setTimeout(r, 12));
+  }
+  lastPos.set(tabId, {x: tx, y: ty});
+}
+
+async function cdpClick(tabId, x, y) {
+  await cdpGlide(tabId, x, y);
   await cdpMouse(tabId, 'mousePressed', x, y, {button: 'left', clickCount: 1});
+  await new Promise(r => setTimeout(r, 35));
   await cdpMouse(tabId, 'mouseReleased', x, y, {button: 'left', clickCount: 1});
 }
 
 async function cdpHover(tabId, x, y) {
-  await ensureDebugger(tabId);
-  await cdpMouse(tabId, 'mouseMoved', x, y);
+  await cdpGlide(tabId, x, y);
 }
 
 async function cdpType(tabId, x, y, text, submit) {
