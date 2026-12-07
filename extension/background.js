@@ -69,7 +69,14 @@ function pageSnapshot(maxN) {
     const item = {k, name, el, n: out.length, rect: r,
       dist: seenNow ? 0 : r.bottom < 0 ? -r.bottom + 1 : r.top > vh ? r.top - vh + 1 : vh * 0.5};
     if (k === 'link') { const h = el.getAttribute('href') || ''; item.href = h.startsWith('javascript') ? '' : h.slice(0, 80); }
+    if (['checkbox', 'radio', 'switch'].includes(k)) item.on = !!(el.checked ?? (el.getAttribute('aria-checked') === 'true'));
+    if (k === 'select' && el.options) {
+      item.value = clean(el.options[el.selectedIndex]?.text || '').slice(0, 40);
+      item.options = [...el.options].slice(0, 12).map(o => clean(o.text).slice(0, 30));
+    }
     if (['textbox', 'search', 'email', 'url', 'tel', 'number', 'password', 'date', 'combobox', 'searchbox'].includes(k)) {
+      const v = el.isContentEditable ? el.innerText : el.value;
+      item.value = clean(v).slice(0, 40);
       item.input = true;
       if (el.type === 'password') item.password = true;
     }
@@ -100,7 +107,10 @@ function pageSnapshot(maxN) {
   return {
     url: location.href, title: document.title,
     scrollY: Math.round(scrollY), height: Math.round(document.documentElement.scrollHeight), vh,
-    elements: list.map((i, n) => ({ref: n + 1, k: i.k, name: i.name, href: i.href, input: i.input, password: i.password, off: i.dist > 0})),
+    elements: list.map((i, n) => ({
+      ref: n + 1, k: i.k, name: i.name, href: i.href, on: i.on, value: i.value,
+      options: i.options, input: i.input, password: i.password, off: i.dist > 0,
+    })),
     text: text.slice(0, 3500),
   };
 }
@@ -192,6 +202,30 @@ function pageAct(cmd) {
     }
     return {ok: true, ...screenPt(cx, cy), note: 'typed into [' + (cmd.ref || 'active') + ']'};
   }
+  if (act === 'select' || act === 'check') {
+    const el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
+    if (!el) return {error: 'element not found'};
+    el.scrollIntoView({block: 'center'});
+    const r = el.getBoundingClientRect();
+    showCursor(r.left + r.width / 2, r.top + r.height / 2, true);
+    if (act === 'select') {
+      if (el.tagName !== 'SELECT') return {error: 'element is not a <select>'};
+      const want = String(cmd.option || cmd.text || '').toLowerCase();
+      const opt = [...el.options].find(o => o.text.trim().toLowerCase() === want || o.value.toLowerCase() === want);
+      if (!opt) return {error: 'option not found: ' + (cmd.option || cmd.text)};
+      el.value = opt.value;
+      el.dispatchEvent(new Event('input', {bubbles: true}));
+      el.dispatchEvent(new Event('change', {bubbles: true}));
+      return {ok: true, note: 'selected ' + opt.text};
+    }
+    const want = cmd.on !== false;
+    if (el.type === 'checkbox' || el.type === 'radio') {
+      if (!!el.checked !== want) el.click();
+    } else {
+      el.click();
+    }
+    return {ok: true, note: (want ? 'checked' : 'unchecked') + ' [' + cmd.ref + ']'};
+  }
   return {error: 'unsupported in-page action: ' + act};
 }
 
@@ -222,7 +256,7 @@ async function cdpGlide(tabId, tx, ty) {
   const steps = Math.min(18, Math.max(6, Math.round(len / 45)));
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
-    const u = 1 - (1 - t) * (1 - t) * (1 - t); // easeOutCubic
+    const u = 1 - (1 - t) * (1 - t) * (1 - t);
     const v = 1 - u;
     const x = Math.round(v*v*v*ax + 3*v*v*u*c1x + 3*v*u*u*c2x + u*u*u*tx);
     const y = Math.round(v*v*v*ay + 3*v*v*u*c1y + 3*v*u*u*c2y + u*u*u*ty);
@@ -302,6 +336,36 @@ function pageLocate(cmd) {
   };
 }
 
+const KEY_CODES = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, Space: 32,
+                   ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35};
+
+async function cdpPress(tabId, key) {
+  await ensureDebugger(tabId);
+  const k = key || 'Enter';
+  const code = KEY_CODES[k] || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0);
+  await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
+    type: 'rawKeyDown', key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code,
+  });
+  await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
+    type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code,
+  });
+}
+
+function fmtElement(e) {
+  let s = `[${e.ref}] ${e.k}`;
+  if (e.name) s += ` "${e.name}"`;
+  if (e.href && e.k === 'link') s += ` -> ${e.href}`;
+  if (e.on != null) s += e.on ? ' (on)' : ' (off)';
+  if (e.k === 'select') {
+    s += ` = ${e.value || '-'}`;
+    if (e.options && e.options.length) s += ` [${e.options.join(' | ')}]`;
+  } else if (e.input) {
+    s += e.password ? ' (password)' : (e.value ? ` = "${e.value}"` : ' (empty)');
+  }
+  if (e.off) s += ' ·';
+  return s;
+}
+
 async function runCmd(cmd) {
   const act = cmd.action;
   let tab = await activeTab();
@@ -328,6 +392,15 @@ async function runCmd(cmd) {
   } else if (act === 'close_tab' && tab) {
     await chrome.tabs.remove(tab.id);
     tab = await activeTab();
+  } else if (act === 'press' && tab) {
+    await cdpPress(tab.id, cmd.key || cmd.text || 'Enter');
+    await new Promise(r => setTimeout(r, 400));
+  } else if (act === 'wait') {
+    const ms = Math.min(Math.max((cmd.seconds || 2) * 1000, 200), 15000);
+    await new Promise(r => setTimeout(r, ms));
+  } else if (act === 'screenshot' && tab) {
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {format: 'png'});
+    return {image_data_url: dataUrl, url: tab.url, title: tab.title, via: 'chrome-extension'};
   }
   let extra = {};
   if (['click', 'hover', 'type'].includes(act) && tab) {
@@ -347,7 +420,7 @@ async function runCmd(cmd) {
       }
       await new Promise(r => setTimeout(r, 500));
     }
-  } else if (act === 'scroll' && tab) {
+  } else if (['scroll', 'select', 'check'].includes(act) && tab) {
     const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
     const r0 = res && res[0] && res[0].result;
     if (r0 && r0.error) return r0;
@@ -356,11 +429,16 @@ async function runCmd(cmd) {
   if (!tab) return {error: 'no active tab'};
   const snapRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageSnapshot, args: [120]});
   const s = (snapRes && snapRes[0] && snapRes[0].result) || {};
+  if (act === 'find') {
+    const q = (cmd.text || '').toLowerCase();
+    const lines = (s.text || '').split('\n').filter(l => l.toLowerCase().includes(q));
+    return {url: s.url || tab.url, matches: lines.slice(0, 20), via: 'chrome-extension'};
+  }
   return {
     url: s.url || tab.url,
     title: s.title || tab.title,
     scroll: `${s.scrollY || 0} of ${Math.max((s.height || 0) - (s.vh || 0), 0)} px`,
-    elements: (s.elements || []).map(e => `[${e.ref}] ${e.k} "${e.name}"${e.href ? ' -> ' + e.href : ''}`).join('\n') || '(none)',
+    elements: (s.elements || []).map(fmtElement).join('\n') || '(none)',
     text: s.text || '',
     via: 'chrome-extension',
     ...extra,

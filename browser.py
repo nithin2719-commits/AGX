@@ -1141,7 +1141,8 @@ def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=
     if action not in ACTIONS:
         return {"error": f"unknown browser action '{action}'; use one of: {', '.join(ACTIONS)}"}
     if ext_connected() and action in ("show", "open", "read", "scroll", "back", "forward", "reload",
-                                      "tabs", "tab", "close_tab", "click", "type", "hover"):
+                                      "tabs", "tab", "close_tab", "click", "type", "hover",
+                                      "select", "check", "press", "wait", "find", "screenshot"):
         if action == "open":
             u = _url(url or text)
             why_off = off_limits(u)
@@ -1150,8 +1151,17 @@ def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=
             url = u
         if action == "show":
             return ext_act("read")
-        res = ext_act(action, ref=ref, url=url, text=text, direction=direction, amount=amount,
+        res = ext_act(action, ref=ref, url=url, text=text, key=key, option=option, on=on,
+                      seconds=seconds, direction=direction, amount=amount,
                       submit=submit, new_tab=new_tab, tab=tab, x=x, y=y)
+        if isinstance(res, dict) and res.get("image_data_url"):
+            import base64
+            os.makedirs(SHOTS, exist_ok=True)
+            name = f"browser-ext-{int(time.time())}.png"
+            raw = base64.b64decode(res.pop("image_data_url").split(",", 1)[-1])
+            with open(os.path.join(SHOTS, name), "wb") as f:
+                f.write(raw)
+            res["image"] = f"/media/{name}"
         if isinstance(res, dict) and res.get("url") and graded(res["url"]):
             res["graded"] = ("This is a test, quiz or graded form: AGX reads it but does not fill it in or submit it.")
         return res
