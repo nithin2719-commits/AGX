@@ -1007,6 +1007,11 @@ def _shot(w, full=False):
 
 
 # ------------------------------------------------------------------ the tool
+def _show(w, on=True):
+    w.connect(bool(on))
+    return _view(w, note="browser is now visible on screen" if on else "browser is now hidden")
+
+
 def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=None, option=None, submit=None,
         new_tab=None, offset=None, tab=None, full=None, seconds=None, on=None, x=None, y=None):
     """One browser action; returns what the page looks like afterwards (or an
@@ -1029,8 +1034,8 @@ def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=
         "close_tab": lambda: w.call(_close_tab),
         "screenshot": lambda: w.call(_shot, bool(full)),
         "wait": lambda: w.call(_wait, seconds, text),
-        "show": lambda: (w.connect(True), w.call(_view, "browser is now visible on screen"))[1],
-        "hide": lambda: (w.connect(False), w.call(_view, "browser is now hidden"))[1],
+        "show": lambda: w.call(_show, True),
+        "hide": lambda: w.call(_show, False),
         "click": lambda: w.call(_click, ref, x, y),
         "type": lambda: w.call(_type, ref, text or "", bool(submit), True),
         "select": lambda: w.call(_select, ref, option or text or ""),
