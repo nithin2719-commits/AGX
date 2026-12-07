@@ -662,6 +662,21 @@ def pdf_text(body):
     return {"ok": True, "text": text[:200_000], "pages": text.count("\f") + 1}
 
 
+def file_analyze(body):
+    """Analyze any dropped file (ZIP/TAR, DOCX/XLSX/PPTX, SQLite, PDF, binary) for the web chat."""
+    import fileanalyze
+    try:
+        data = base64.b64decode(str(body.get("data") or ""), validate=True)
+    except (binascii.Error, ValueError):
+        return {"ok": False, "msg": "that is not a valid file"}
+    name = str(body.get("name") or "file")
+    try:
+        text, kind = fileanalyze.analyze_bytes(data, name)
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+    return {"ok": True, "text": text[:200_000], "kind": kind}
+
+
 def run_code(body):
     """Run a code block the user clicked Run on, in the sandbox."""
     code = str(body.get("code") or "")
@@ -1442,5 +1457,5 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_phone": phone_state, "ws_phone_do": phone_do,
            "ws_computer": computer_state, "ws_computer_do": computer_do,
            "ws_space": space_state, "ws_space_clean": space_clean, "ws_wall": wall_state,
-           "ws_pdf_text": pdf_text, "ws_weather": weather,
+           "ws_pdf_text": pdf_text, "ws_file_analyze": file_analyze, "ws_weather": weather,
            "ws_voice_status": voice_status, "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts}

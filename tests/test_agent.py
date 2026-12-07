@@ -280,8 +280,8 @@ class TestFileAccess(unittest.TestCase):
 
     def test_read_file_binary(self):
         result = agent.read_file("binary.bin", self.root)
-        self.assertIn("error", result)
-        self.assertIn("binary", result["error"])
+        self.assertEqual(result.get("kind"), "binary")
+        self.assertIn("Hex preview", result.get("text", ""))
 
 
 # ------------------------------------------------------------------ _Text HTML parser

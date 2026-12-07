@@ -92,8 +92,9 @@ TOOLS = {
                     {"url": {"type": "string"}}, ["url"]),
     "list_files": _fn("list_files", "List files in the user's working folder (or a subfolder of it).",
                       {"path": {"type": "string", "description": "relative path, default ."}}, []),
-    "read_file": _fn("read_file", "Read a text, code or PDF file from the user's working folder. For a long "
-                     "file, read part of it with offset (first line, from 1) and limit (number of lines).",
+    "read_file": _fn("read_file", "Read and analyze any file from the user's working folder: text, code, PDF, "
+                     "ZIP/TAR archives, DOCX/XLSX/PPTX/ODF documents, SQLite databases, or binary files (type, hex, strings). "
+                     "For a long file, read part of it with offset (first line, from 1) and limit (number of lines).",
                      {"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}},
                      ["path"]),
     "search_files": _fn("search_files", "Search the files in the working folder for a regular expression and get "
@@ -408,17 +409,12 @@ def read_file(path, root=None, offset=None, limit=None):
     p = _inside(path, root)
     if not p or not os.path.isfile(p):
         return {"error": "no such file inside the working folder"}
-    if p.lower().endswith(".pdf"):
-        if not shutil.which("pdftotext"):
-            return {"error": "pdftotext is not installed"}
-        text = subprocess.run(["pdftotext", "-layout", p, "-"], capture_output=True, text=True, timeout=60).stdout
-    else:
-        with open(p, "rb") as f:
-            raw = f.read(4_000_000)
-        if b"\0" in raw[:4000]:
-            return {"error": "that looks like a binary file"}
-        text = raw.decode("utf-8", "replace")
-    out = {"path": os.path.relpath(p, root)}
+    import fileanalyze
+    try:
+        text, kind = fileanalyze.analyze_file(p)
+    except Exception as e:
+        return {"error": str(e)}
+    out = {"path": os.path.relpath(p, root), "kind": kind}
     if offset or limit:                            # part of a long file
         lines = text.splitlines(keepends=True)
         start = max(1, int(offset or 1))
@@ -1725,7 +1721,34 @@ def _context(ctx):
     return "\n\n".join(out)
 
 
-def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=False):
+def classify_question(messages, mode=None):
+    """Decide whether a question needs 'big' reasoning or a 'quick' fast reply."""
+    if mode == "plan":
+        return "big"
+    text = ""
+    for m in reversed(messages or []):
+        if m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, list):
+                text = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+            else:
+                text = str(c or "")
+            break
+    t = text.strip()
+    if len(t) > 220 or "\n" in t or "```" in t:
+        return "big"
+    if re.search(
+        r"\b(explain|why|how does|design|architect|refactor|debug|optimize|compare|"
+        r"analyze|analyse|prove|derive|implement|build|write|fix|review|audit|"
+        r"plan|step[- ]by[- ]step|algorithm|complexity|security|exploit|ctf|reverse|"
+        r"zip|pdf|docx|xlsx|database|sqlite|browser|automate)\b",
+        t, re.I,
+    ):
+        return "big"
+    return "quick"
+
+
+def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=None):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
     allowed). Yields ('model', name), ('tool', {...}) as tools start,
@@ -1763,7 +1786,8 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
               + (f"\n\n{earlier}" if earlier else "") + (f"\n\n{PLAN_PROMPT}" if mode == "plan" else "")
               + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
         m for m in messages if m.get("role") in ("user", "assistant")]
-    candidates = tool_models(quick)
+    use_quick = (classify_question(messages, mode) == "quick") if quick is None else bool(quick)
+    candidates = tool_models(use_quick)
     if not candidates:
         yield "error", "no tool-capable model is ready (add an NVIDIA key, or check OVHcloud)"
         return

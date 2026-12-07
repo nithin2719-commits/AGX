@@ -3263,9 +3263,14 @@ async function addFiles(list) {
       else {
         const buf = new Uint8Array(await f.arrayBuffer());
         if (!TEXT_EXT.test(f.name) && !/^text\//.test(f.type) && buf.subarray(0, 8192).includes(0)) {
-          toast(`AGX reads pictures, text, code and PDFs. ${f.name} is none of those.`, true); continue;
+          let bin = '';
+          for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+          const r = await post('/action', {action: 'ws_file_analyze', name: f.name, data: btoa(bin)});
+          if (!r || !r.ok) throw new Error((r && r.msg) || 'could not analyze file');
+          text = r.text;
+        } else {
+          text = new TextDecoder().decode(buf);
         }
-        text = new TextDecoder().decode(buf);
       }
     } catch (e) { toast(`Could not read ${f.name}: ${e.message || e}`, true); continue; }
     const cut = text.length > FILE_CHARS;
