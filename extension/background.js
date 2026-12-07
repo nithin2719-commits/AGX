@@ -293,7 +293,7 @@ async function cdpType(tabId, x, y, text, submit) {
   }
 }
 
-function pageLocate(cmd) {
+async function pageLocate(cmd) {
   const showCursor = (x, y, doClick) => {
     let c = document.getElementById('__agx_cursor');
     if (!c) {
@@ -322,8 +322,11 @@ function pageLocate(cmd) {
     if (cmd.action === 'type' && (el.type || '').toLowerCase() === 'password') {
       return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
     }
-    el.scrollIntoView({block: 'center', inline: 'center'});
-    const r = el.getBoundingClientRect();
+    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+    const rects = el.getClientRects ? el.getClientRects() : null;
+    const r = (rects && rects.length && rects[0].width > 1 && rects[0].height > 1)
+      ? rects[0] : el.getBoundingClientRect();
     cx = Math.round(r.left + r.width / 2);
     cy = Math.round(r.top + r.height / 2);
   }
@@ -351,6 +354,18 @@ async function cdpPress(tabId, key) {
   });
 }
 
+async function waitForTab(tabId, maxMs = 8000) {
+  const end = Date.now() + maxMs;
+  while (Date.now() < end) {
+    try {
+      const t = await chrome.tabs.get(tabId);
+      if (t && t.status === 'complete') return t;
+    } catch { break; }
+    await new Promise(r => setTimeout(r, 150));
+  }
+  return await chrome.tabs.get(tabId).catch(() => null);
+}
+
 function fmtElement(e) {
   let s = `[${e.ref}] ${e.k}`;
   if (e.name) s += ` "${e.name}"`;
@@ -376,13 +391,20 @@ async function runCmd(cmd) {
     if (cmd.new_tab || !tab) tab = await chrome.tabs.create({url: u});
     else await chrome.tabs.update(tab.id, {url: u});
     await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
-    await new Promise(r => setTimeout(r, 1200));
+    await new Promise(r => setTimeout(r, 250));
+    tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'back' && tab) {
-    await chrome.tabs.goBack(tab.id); await new Promise(r => setTimeout(r, 600));
+    await chrome.tabs.goBack(tab.id);
+    await new Promise(r => setTimeout(r, 200));
+    tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'forward' && tab) {
-    await chrome.tabs.goForward(tab.id); await new Promise(r => setTimeout(r, 600));
+    await chrome.tabs.goForward(tab.id);
+    await new Promise(r => setTimeout(r, 200));
+    tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'reload' && tab) {
-    await chrome.tabs.reload(tab.id); await new Promise(r => setTimeout(r, 800));
+    await chrome.tabs.reload(tab.id);
+    await new Promise(r => setTimeout(r, 200));
+    tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'tabs') {
     const all = await chrome.tabs.query({});
     return {tabs: all.map((t, i) => ({tab: i + 1, title: t.title, url: t.url, active: t.active}))};
@@ -398,7 +420,8 @@ async function runCmd(cmd) {
     tab = await activeTab();
   } else if (act === 'press' && tab) {
     await cdpPress(tab.id, cmd.key || cmd.text || 'Enter');
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 300));
+    tab = (await waitForTab(tab.id, 4000)) || tab;
   } else if (act === 'wait') {
     const ms = Math.min(Math.max((cmd.seconds || 2) * 1000, 200), 15000);
     await new Promise(r => setTimeout(r, ms));
@@ -418,18 +441,22 @@ async function runCmd(cmd) {
         if (act === 'click') await cdpClick(tab.id, loc.cx, loc.cy);
         else if (act === 'hover') await cdpHover(tab.id, loc.cx, loc.cy);
         else if (act === 'type') await cdpType(tab.id, loc.cx, loc.cy, cmd.text || '', !!cmd.submit);
-      } catch {
+      } catch (dbgErr) {
+        extra.fallback = String(dbgErr);
         const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
         const r0 = res && res[0] && res[0].result;
         if (r0 && r0.error) return r0;
       }
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise(r => setTimeout(r, 350));
+      if (act === 'click' || (act === 'type' && cmd.submit)) {
+        tab = (await waitForTab(tab.id, 6000)) || tab;
+      }
     }
   } else if (['scroll', 'select', 'check'].includes(act) && tab) {
     const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
     const r0 = res && res[0] && res[0].result;
     if (r0 && r0.error) return r0;
-    await new Promise(r => setTimeout(r, 400));
+    await new Promise(r => setTimeout(r, 350));
   }
   if (!tab) return {error: 'no active tab'};
   const snapRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageSnapshot, args: [120]});
