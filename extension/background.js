@@ -195,6 +195,90 @@ function pageAct(cmd) {
   return {error: 'unsupported in-page action: ' + act};
 }
 
+const attachedTabs = new Set();
+chrome.debugger.onDetach.addListener(src => { if (src && src.tabId) attachedTabs.delete(src.tabId); });
+
+async function ensureDebugger(tabId) {
+  if (attachedTabs.has(tabId)) return;
+  await chrome.debugger.attach({tabId}, '1.3');
+  attachedTabs.add(tabId);
+}
+
+async function cdpMouse(tabId, type, x, y, extra = {}) {
+  await chrome.debugger.sendCommand({tabId}, 'Input.dispatchMouseEvent', {type, x, y, ...extra});
+}
+
+async function cdpClick(tabId, x, y) {
+  await ensureDebugger(tabId);
+  await cdpMouse(tabId, 'mouseMoved', x, y);
+  await cdpMouse(tabId, 'mousePressed', x, y, {button: 'left', clickCount: 1});
+  await cdpMouse(tabId, 'mouseReleased', x, y, {button: 'left', clickCount: 1});
+}
+
+async function cdpHover(tabId, x, y) {
+  await ensureDebugger(tabId);
+  await cdpMouse(tabId, 'mouseMoved', x, y);
+}
+
+async function cdpType(tabId, x, y, text, submit) {
+  await cdpClick(tabId, x, y);
+  await new Promise(r => setTimeout(r, 80));
+  if (text) {
+    await chrome.debugger.sendCommand({tabId}, 'Input.insertText', {text});
+  }
+  if (submit) {
+    await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
+      type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+    });
+    await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
+      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+    });
+  }
+}
+
+function pageLocate(cmd) {
+  const showCursor = (x, y, doClick) => {
+    let c = document.getElementById('__agx_cursor');
+    if (!c) {
+      c = document.createElement('div');
+      c.id = '__agx_cursor';
+      c.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:22px;height:22px;'
+        + 'margin:-3px 0 0 -3px;transition:left 180ms cubic-bezier(.22,1,.36,1),top 180ms cubic-bezier(.22,1,.36,1);';
+      c.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24">'
+        + '<path d="M4 2l14 10-6.2 1.4L15 20l-2.6 1.2-3.2-6.6L4 18z" fill="#38bdf8" stroke="#0f172a" stroke-width="1.6"/></svg>';
+      document.documentElement.appendChild(c);
+    }
+    c.style.left = x + 'px'; c.style.top = y + 'px';
+    if (doClick) {
+      const r = document.createElement('div');
+      r.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;width:28px;height:28px;'
+        + 'border-radius:50%;border:2px solid #38bdf8;left:' + (x - 14) + 'px;top:' + (y - 14) + 'px;'
+        + 'transform:scale(.4);opacity:1;transition:transform 320ms ease-out,opacity 320ms ease-out;';
+      document.documentElement.appendChild(r);
+      requestAnimationFrame(() => { r.style.transform = 'scale(1.6)'; r.style.opacity = '0'; });
+      setTimeout(() => r.remove(), 360);
+    }
+  };
+  let el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
+  let cx = cmd.x, cy = cmd.y;
+  if (el) {
+    if (cmd.action === 'type' && (el.type || '').toLowerCase() === 'password') {
+      return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
+    }
+    el.scrollIntoView({block: 'center', inline: 'center'});
+    const r = el.getBoundingClientRect();
+    cx = Math.round(r.left + r.width / 2);
+    cy = Math.round(r.top + r.height / 2);
+  }
+  if (cx == null || cy == null) return {error: 'element not found'};
+  showCursor(cx, cy, cmd.action !== 'hover');
+  return {
+    cx, cy,
+    screenX: Math.round((window.screenX || 0) + ((window.outerWidth - window.innerWidth) / 2) + cx),
+    screenY: Math.round((window.screenY || 0) + (window.outerHeight - window.innerHeight) + cy),
+  };
+}
+
 async function runCmd(cmd) {
   const act = cmd.action;
   let tab = await activeTab();
@@ -223,12 +307,28 @@ async function runCmd(cmd) {
     tab = await activeTab();
   }
   let extra = {};
-  if (['click', 'hover', 'type', 'scroll'].includes(act) && tab) {
+  if (['click', 'hover', 'type'].includes(act) && tab) {
+    const locRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageLocate, args: [cmd]});
+    const loc = locRes && locRes[0] && locRes[0].result;
+    if (loc && loc.error) return loc;
+    if (loc && loc.cx != null && loc.cy != null) {
+      extra = {screenX: loc.screenX, screenY: loc.screenY};
+      try {
+        if (act === 'click') await cdpClick(tab.id, loc.cx, loc.cy);
+        else if (act === 'hover') await cdpHover(tab.id, loc.cx, loc.cy);
+        else if (act === 'type') await cdpType(tab.id, loc.cx, loc.cy, cmd.text || '', !!cmd.submit);
+      } catch {
+        const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
+        const r0 = res && res[0] && res[0].result;
+        if (r0 && r0.error) return r0;
+      }
+      await new Promise(r => setTimeout(r, 500));
+    }
+  } else if (act === 'scroll' && tab) {
     const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
     const r0 = res && res[0] && res[0].result;
     if (r0 && r0.error) return r0;
-    if (r0 && r0.screenX != null && r0.screenY != null) extra = {screenX: r0.screenX, screenY: r0.screenY};
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 400));
   }
   if (!tab) return {error: 'no active tab'};
   const snapRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageSnapshot, args: [120]});
