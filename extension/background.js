@@ -223,13 +223,34 @@ async function runCmd(cmd) {
   };
 }
 
+async function tryAutoToken(url) {
+  try {
+    const r = await fetch(url + '/ext/token', {credentials: 'include'});
+    if (!r.ok) return '';
+    const j = await r.json();
+    if (j && j.ok && j.token) {
+      await chrome.storage.local.set({token: j.token});
+      return j.token;
+    }
+  } catch {}
+  return '';
+}
+
 async function poll() {
   clearTimeout(timer);
   const cfg = await getCfg();
-  if (!cfg.enabled || !cfg.token) {
+  if (!cfg.enabled) {
     connected = false;
     timer = setTimeout(poll, 2000);
     return;
+  }
+  if (!cfg.token) {
+    cfg.token = await tryAutoToken(cfg.url);
+    if (!cfg.token) {
+      connected = false;
+      timer = setTimeout(poll, 2000);
+      return;
+    }
   }
   try {
     const r = await fetch(cfg.url + '/ext/next', {headers: {'X-AGX-Token': cfg.token}});

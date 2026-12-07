@@ -1043,8 +1043,30 @@ _EXT_WAIT = {}
 _EXT_SEQ = 0
 
 
+def _dash_token():
+    try:
+        with open(os.path.join(providers.STATE, "token"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _dash_url():
+    return f"http://127.0.0.1:{int(os.environ.get('AGX_PORT', '8765'))}"
+
+
 def ext_connected():
-    return (time.time() - _EXT_SEEN) < 5.0
+    if (time.time() - _EXT_SEEN) < 5.0:
+        return True
+    tok = _dash_token()
+    if not tok:
+        return False
+    try:
+        req = urllib.request.Request(_dash_url() + "/ext/status", headers={"X-AGX-Token": tok})
+        with urllib.request.urlopen(req, timeout=0.4) as r:
+            return bool(json.loads(r.read().decode()).get("connected"))
+    except Exception:
+        return False
 
 
 def ext_next():
@@ -1068,6 +1090,21 @@ def ext_result(cid, result):
 
 
 def ext_act(action, **kwargs):
+    if (time.time() - _EXT_SEEN) >= 5.0:
+        tok = _dash_token()
+        if tok:
+            payload = {"action": action}
+            payload.update({k: v for k, v in kwargs.items() if v is not None})
+            req = urllib.request.Request(
+                _dash_url() + "/ext/run",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json", "X-AGX-Token": tok},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=28) as r:
+                    return json.loads(r.read().decode())
+            except Exception as e:
+                return {"error": f"Chrome extension bridge error: {e}"}
     global _EXT_SEQ
     with _EXT_LOCK:
         _EXT_SEQ += 1

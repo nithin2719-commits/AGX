@@ -999,6 +999,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, max-age=604800")
             self.end_headers()
             self.wfile.write(body)
+        elif u.path == "/ext/token":
+            self._json({"ok": True, "token": TOKEN})
         elif u.path in ("/ext/next", "/ext/status"):
             if not self._token_ok():
                 self._deny(403, "missing or wrong X-AGX-Token")
@@ -1026,7 +1028,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/login":
             self._login()
             return
-        if path not in ("/action", "/stream", "/rc", "/ext/result") and path not in API_POST:
+        if path not in ("/action", "/stream", "/rc", "/ext/result", "/ext/run") and path not in API_POST:
             self._send(b"not found", "text/plain", 404)
             return
         # A custom header cannot be sent cross-site without a CORS preflight,
@@ -1062,6 +1064,11 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/ext/result":
             import browser
             self._json(browser.ext_result(body.get("id", ""), body.get("result") or {}))
+            return
+        if path == "/ext/run":
+            import browser
+            act = body.pop("action", "")
+            self._json(browser.ext_act(act, **body))
             return
         if path == "/stream":
             self._stream_chat(body)
