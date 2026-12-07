@@ -1,0 +1,107 @@
+"""Tests for AGX voice assistant (voice.py, workspace voice actions, and new model patterns)."""
+import base64
+import io
+import json
+import os
+import re
+import struct
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import providers
+import voice
+import workspace
+
+
+class _FakeResp:
+    def __init__(self, data: bytes):
+        self._data = data
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class VoiceUnitTests(unittest.TestCase):
+    def test_clean_for_speech(self):
+        raw = "# Heading\nCheck [this link](https://example.com) and `code`.\n```python\nprint(1)\n```\n**Done!**"
+        cleaned = voice.clean_for_speech(raw)
+        self.assertNotIn("```", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertIn("this link", cleaned)
+        self.assertIn("code", cleaned)
+        self.assertIn("I put the code on screen.", cleaned)
+        self.assertIn("Done!", cleaned)
+
+    def test_pcm_rms(self):
+        silence = struct.pack("<4h", 0, 0, 0, 0)
+        loud = struct.pack("<4h", 1000, -1000, 1000, -1000)
+        self.assertEqual(voice.pcm_rms(b""), 0.0)
+        self.assertEqual(voice.pcm_rms(silence), 0.0)
+        self.assertAlmostEqual(voice.pcm_rms(loud), 1000.0)
+
+    def test_status_shape(self):
+        st = voice.status()
+        for k in ("recorder", "player", "stt", "groq_ready", "tts", "edge_voice"):
+            self.assertIn(k, st)
+
+    def test_transcribe_multipart(self):
+        captured = {}
+
+        def fake_urlopen(req, timeout=30):
+            captured["url"] = req.full_url
+            captured["auth"] = req.get_header("Authorization")
+            captured["body"] = req.data
+            return _FakeResp(json.dumps({"text": "hello agx"}).encode())
+
+        with patch.object(providers, "key_for", return_value="gsk_test_123"), \
+             patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            out = voice.transcribe(b"RIFFdemo", filename="clip.wav", content_type="audio/wav")
+
+        self.assertEqual(out, "hello agx")
+        self.assertEqual(captured["url"], voice.GROQ_STT_URL)
+        self.assertEqual(captured["auth"], "Bearer gsk_test_123")
+        self.assertIn(b"whisper-large-v3-turbo", captured["body"])
+        self.assertIn(b"RIFFdemo", captured["body"])
+
+    def test_synthesize_fallback_chain(self):
+        with patch.object(voice, "_tts_edge_bytes", side_effect=RuntimeError("no edge")), \
+             patch.object(voice, "_tts_groq_bytes", side_effect=RuntimeError("terms")), \
+             patch.object(voice, "_tts_espeak_bytes", return_value=(b"WAV", "audio/wav", "wav")):
+            data, mime, ext = voice.synthesize("hello world")
+        self.assertEqual((data, mime, ext), (b"WAV", "audio/wav", "wav"))
+
+    def test_workspace_voice_actions(self):
+        with patch.object(voice, "transcribe", return_value="test speech"):
+            res = workspace.voice_stt({"audio_b64": base64.b64encode(b"abc").decode(), "mime": "audio/webm"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["text"], "test speech")
+
+        with patch.object(voice, "synthesize", return_value=(b"MP3", "audio/mpeg", "mp3")):
+            res = workspace.voice_tts({"text": "hi there"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["mime"], "audio/mpeg")
+        self.assertEqual(base64.b64decode(res["audio_b64"]), b"MP3")
+
+    def test_new_fast_model_patterns(self):
+        nv_big = providers.PROVIDERS["nvidia"]["tiers"]["big"]
+        nv_small = providers.PROVIDERS["nvidia"]["tiers"]["small"]
+        or_big = providers.PROVIDERS["openrouter"]["tiers"]["big"]
+        hf_big = providers.PROVIDERS["huggingface"]["tiers"]["big"]
+
+        self.assertTrue(any(re.search(p, "mistralai/mistral-large-4-1t-a52b", re.I) for p in nv_big))
+        self.assertTrue(any(re.search(p, "nvidia/nemotron-3.5-bolt-e4b", re.I) for p in nv_small))
+        self.assertTrue(any(re.search(p, "nvidia/nemotron-3.5-super-vl:free", re.I) for p in or_big))
+        self.assertTrue(any(re.search(p, "Qwen/Qwen4-35B-A3B", re.I) for p in hf_big))
+
+
+if __name__ == "__main__":
+    unittest.main()

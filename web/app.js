@@ -1387,6 +1387,7 @@ async function wsSend() {
   syncSend();
   renderWsLog();
   saveChat();
+  if (!pending.stopped && !pending.err && pending.content) speakReply(pending.content);
 }
 // Streaming can deliver hundreds of pieces a second; repaint once a frame.
 function paint(i) {
@@ -3299,15 +3300,16 @@ addEventListener('drop', e => {
 });
 
 // ---------------------------------------------------------------- voice
-// The mic in the chat box uses the browser's own speech-to-text. Words land
-// in the box as you talk; Enter still sends, so a wrong word can be fixed.
+// The mic in the chat box uses the browser's own speech-to-text when present,
+// or records audio and transcribes via Groq Whisper (/action ws_voice_stt).
 const SPEECH = window.SpeechRecognition || window.webkitSpeechRecognition;
-const VOICE = {rec: null};
+const CAN_REC = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+const VOICE = {rec: null, mediaRec: null, chunks: [], stream: null, speak: false, audio: null};
 const SPEECH_ERR = {
   'not-allowed': 'Allow the microphone for this page, then try again.',
   'service-not-allowed': 'This browser blocks speech input here.',
   'audio-capture': 'No microphone found.',
-  'network': 'This browser cannot reach its speech service. Talking works in Google Chrome or Edge.',
+  'network': 'This browser cannot reach its speech service. Falling back to Groq Whisper.',
   'no-speech': 'Did not hear anything.',
   'language-not-supported': 'Speech input does not support this language here.',
 };
@@ -3317,8 +3319,80 @@ function setMic(on) {
   b.setAttribute('aria-pressed', String(on));
   b.dataset.tip = on ? 'Listening · click to stop' : 'Talk';
 }
-function micStop() { if (VOICE.rec) VOICE.rec.stop(); }
+function stopSpeakAudio() {
+  if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
+  if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch {} }
+}
+async function speakReply(text) {
+  if (!VOICE.speak || !text) return;
+  stopSpeakAudio();
+  try {
+    const r = await post('/action', {action: 'ws_voice_tts', text});
+    if (r && r.ok && r.audio_b64) {
+      const a = new Audio('data:' + (r.mime || 'audio/mpeg') + ';base64,' + r.audio_b64);
+      VOICE.audio = a;
+      a.onended = () => { if (VOICE.audio === a) VOICE.audio = null; };
+      await a.play();
+      return;
+    }
+  } catch {}
+  if (window.speechSynthesis) {
+    const u = new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, ' ').slice(0, 600));
+    window.speechSynthesis.speak(u);
+  }
+}
+DO.speak = () => {
+  VOICE.speak = !VOICE.speak;
+  const b = $('#cspeak');
+  if (b) {
+    b.classList.toggle('on', VOICE.speak);
+    b.setAttribute('aria-pressed', String(VOICE.speak));
+    b.dataset.tip = VOICE.speak ? 'Speaking replies · click to mute' : 'Speak replies';
+  }
+  if (!VOICE.speak) stopSpeakAudio();
+};
+function micStop() {
+  if (VOICE.rec) VOICE.rec.stop();
+  if (VOICE.mediaRec && VOICE.mediaRec.state !== 'inactive') VOICE.mediaRec.stop();
+}
+async function micStartRec() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    const mr = new MediaRecorder(stream);
+    VOICE.stream = stream; VOICE.mediaRec = mr; VOICE.chunks = [];
+    mr.ondataavailable = e => { if (e.data && e.data.size) VOICE.chunks.push(e.data); };
+    mr.onstop = async () => {
+      setMic(false);
+      VOICE.mediaRec = null;
+      stream.getTracks().forEach(t => t.stop());
+      VOICE.stream = null;
+      const blob = new Blob(VOICE.chunks, {type: mr.mimeType || 'audio/webm'});
+      VOICE.chunks = [];
+      if (!blob.size) return;
+      const buf = await blob.arrayBuffer();
+      let bin = '';
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      const r = await post('/action', {action: 'ws_voice_stt', audio_b64: btoa(bin), mime: blob.type || 'audio/webm'});
+      if (r && r.ok && r.text) {
+        const ta = $('#wsq');
+        const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
+        ta.value = base + r.text;
+        grow(ta); syncSend(); ta.focus();
+      } else if (r && r.msg) toast(r.msg, true);
+    };
+    mr.start();
+    setMic(true);
+  } catch (e) {
+    toast('Could not start the mic: ' + (e.message || e), true);
+  }
+}
 function micStart() {
+  if (!SPEECH) {
+    if (CAN_REC) micStartRec();
+    else toast('Microphone recording is not supported in this browser.', true);
+    return;
+  }
   const ta = $('#wsq'), r = new SPEECH();
   const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
   let said = '';
@@ -3333,15 +3407,22 @@ function micStart() {
     ta.value = base + said + now;
     grow(ta); syncSend();
   };
-  r.onerror = e => { if (SPEECH_ERR[e.error]) toast(SPEECH_ERR[e.error], e.error !== 'no-speech'); };
+  r.onerror = e => {
+    if (e.error === 'network' && CAN_REC) {
+      VOICE.rec = null; setMic(false);
+      micStartRec();
+      return;
+    }
+    if (SPEECH_ERR[e.error]) toast(SPEECH_ERR[e.error], e.error !== 'no-speech');
+  };
   r.onend = () => { VOICE.rec = null; setMic(false); };
   try { r.start(); } catch (e) { toast('Could not start the mic: ' + (e.message || e), true); return; }
   VOICE.rec = r;
   setMic(true);
   ta.focus();
 }
-if (SPEECH) $('#cmic').hidden = false;
-DO.mic = () => { if (VOICE.rec) micStop(); else micStart(); };
+if (SPEECH || CAN_REC) $('#cmic').hidden = false;
+DO.mic = () => { if (VOICE.rec || (VOICE.mediaRec && VOICE.mediaRec.state === 'recording')) micStop(); else micStart(); };
 
 // ---------------------------------------------------------------- the opening
 // Plays once per browser session in full (about 2.5 s), as a short cut on a

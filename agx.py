@@ -1734,6 +1734,7 @@ COMMANDS = {
     "/remix": "edit a picture (FLUX Kontext keeps the scene): /remix [file|last] make it night",
     "/pc": "this computer: health meters · /pc lock · sleep · shot · vol 40 · bright 60 · mute · play · next",
     "/phone": "WhatsApp and Telegram: status · /phone link (shows the QR here) · /phone unlink",
+    "/voice": "voice assistant (Groq Whisper + fast LLM + TTS): /voice · /voice auto · /voice status",
     "/see": "ask about a picture: /see shot.png what is wrong here?",
     "/attach": "attach a picture to your next message",
     "/drop": "remove the attached picture",
@@ -2464,6 +2465,8 @@ def handle(be, s, line):
         cmd_pc(arg.split())
     elif cmd == "/phone":
         cmd_phone(arg.split())
+    elif cmd == "/voice":
+        cmd_voice(arg.split())
     elif cmd == "/crew":
         cmd_crew()
     elif cmd == "/web":
@@ -3179,8 +3182,59 @@ def main(argv):
         cmd_telegram(sub)
     elif cmd in ("whatsapp", "wa"):
         cmd_whatsapp(sub)
+    elif cmd == "voice":
+        cmd_voice(sub)
     else:
         one_shot(be, args.model, " ".join(rest))
+
+
+def cmd_voice(words):
+    """agx voice | /voice: talk to AGX using Groq Whisper STT + fast LLM + TTS."""
+    import voice
+    w = list(words or [])
+    if w and w[0] == "status":
+        st = voice.status()
+        con.print(f"  STT:      {st['stt'] or '[warn]missing GROQ_API_KEY[/warn]'}")
+        con.print(f"  TTS:      {', '.join(st['tts']) or '[warn]none[/warn]'} (edge voice: {st['edge_voice']})")
+        con.print(f"  Recorder: {st['recorder'] or '[warn]none[/warn]'}")
+        con.print(f"  Player:   {st['player'] or '[warn]none[/warn]'}")
+        return
+    if w and w[0] == "say":
+        text = " ".join(w[1:]).strip()
+        if not text:
+            die("usage: agx voice say <text>")
+        voice.speak(text)
+        return
+    auto_vad = False
+    once = False
+    quiet = False
+    tts_engine = "auto"
+    tts_voice = ""
+    i = 0
+    while i < len(w):
+        arg = w[i]
+        if arg in ("--auto", "auto", "--vad", "vad"):
+            auto_vad = True
+        elif arg == "--once":
+            once = True
+        elif arg == "--quiet":
+            quiet = True
+        elif arg == "--tts" and i + 1 < len(w):
+            i += 1
+            tts_engine = w[i]
+        elif arg == "--voice" and i + 1 < len(w):
+            i += 1
+            tts_voice = w[i]
+        elif arg in ("-h", "--help", "help"):
+            con.print("  agx voice [--auto] [--once] [--tts edge|groq|espeak] [--voice <name>]")
+            con.print("  agx voice status | say <text>")
+            return
+        i += 1
+    try:
+        voice.run_loop(auto_vad=auto_vad, tts_engine=tts_engine, voice=tts_voice,
+                       once=once, quiet=quiet)
+    except Exception as e:
+        die(str(e))
 
 
 if __name__ == "__main__":

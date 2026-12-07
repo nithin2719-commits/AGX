@@ -1394,6 +1394,41 @@ def phone_do(body):
     return {"ok": False, "msg": f"unknown op {op!r}"}
 
 
+def voice_status(_body):
+    import voice
+    return {"ok": True, **voice.status()}
+
+
+def voice_stt(body):
+    import base64, voice
+    raw_b64 = (body.get("audio_b64") or "").strip()
+    if not raw_b64:
+        return {"ok": False, "msg": "missing audio_b64"}
+    mime = (body.get("mime") or "audio/webm").split(";")[0].strip()
+    ext = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg",
+           "audio/mp4": "mp4", "audio/webm": "webm"}.get(mime, "webm")
+    try:
+        audio = base64.b64decode(raw_b64)
+        text = voice.transcribe(audio, filename=f"audio.{ext}", content_type=mime)
+        return {"ok": True, "text": text}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+
+def voice_tts(body):
+    import base64, voice
+    text = (body.get("text") or "").strip()
+    if not text:
+        return {"ok": False, "msg": "missing text"}
+    try:
+        data, ctype, _ext = voice.synthesize(
+            text, engine=body.get("engine") or "auto", voice=body.get("voice") or ""
+        )
+        return {"ok": True, "audio_b64": base64.b64encode(data).decode(), "mime": ctype}
+    except Exception as e:
+        return {"ok": False, "msg": str(e)}
+
+
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
            "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
@@ -1407,4 +1442,5 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_phone": phone_state, "ws_phone_do": phone_do,
            "ws_computer": computer_state, "ws_computer_do": computer_do,
            "ws_space": space_state, "ws_space_clean": space_clean, "ws_wall": wall_state,
-           "ws_pdf_text": pdf_text, "ws_weather": weather}
+           "ws_pdf_text": pdf_text, "ws_weather": weather,
+           "ws_voice_status": voice_status, "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts}
