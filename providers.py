@@ -265,12 +265,14 @@ PROVIDERS = {
         # read-only plan agent in an empty folder, never by calling Zen directly.
         "cli": True,
         "tiers": {
-            "big": [r"^nemotron-3-ultra-free$", r"^big-pickle$", r"^step-\d.*-free$",
+            "big": [r"^nemotron-3-ultra-free$", r"^nemotron-3\.5-super-vl-free$",
+                    r"^deepseek-v4\.\d+-flash-free$", r"^flint-\d+b-free$",
+                    r"^big-pickle$", r"^step-\d.*-free$",
                     r"^longcat-.*-free$", r"^muse-spark.*-free$", r"^mimo-.*-free$"],
-            "small": [r"^nemotron-3\.5-lightning-free$", r"^space-bunny-free$",
-                      r"^mimo-.*-flash-free$", r"^cat-jam-free$"],
-            "vision": [r"^mimo-.*-free$", r"^step-\d.*-free$", r"^space-bunny-free$",
-                       r"^muse-spark.*-free$"],
+            "small": [r"^nemotron-3\.5-lightning-free$", r"^hy4-flash-free$",
+                      r"^space-bunny-free$", r"^mimo-.*-flash-free$", r"^cat-jam-free$"],
+            "vision": [r"^nemotron-3\.5-super-vl-free$", r"^mimo-.*-free$",
+                       r"^step-\d.*-free$", r"^space-bunny-free$", r"^muse-spark.*-free$"],
         },
     },
     "ollama": {

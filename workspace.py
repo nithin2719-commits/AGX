@@ -191,7 +191,7 @@ WEB_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "sear
              "todo", "mcp", "computer")
 ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing waiting for the page's answer
 ASK_SECONDS = 600
-WEB_STEPS = 24               # tool steps per message: a browser task takes a dozen
+WEB_STEPS = 36               # tool steps per message: complex coding/browser tasks need headroom
 PROJECT_TOOLS = ("list_files", "read_file", "search_files", "find_files", "project_note")
 
 

@@ -61,8 +61,11 @@ SKILL_DIRS = [os.path.join(BASE, "skills"), os.path.expanduser("~/.agx/skills")]
 TOOL_MODELS = [
     ("groq", r"^openai/gpt-oss-120b$"), ("cerebras", r"^gpt-oss-120b$"),      # only with their keys: fastest
     ("nvidia", r"^nvidia/nemotron-3-ultra-"), ("nvidia", r"^nvidia/nemotron-3\.5-super-vl-"),
+    ("nvidia", r"^mistralai/mistral-large-4"),
     ("nvidia", r"^nvidia/nemotron-3\.5-lightning-"), ("nvidia", r"^nvidia/nemotron-3-super-"),
     ("nvidia", r"^nvidia/nemotron-3-nano-omni-"),
+    ("groq", r"^qwen/qwen3\.8-27b$"), ("groq", r"^openai/gpt-oss-20b$"),
+    ("openrouter", r"nemotron-3\.5-super-vl.*:free$"), ("openrouter", r"^scaledown/toolcall:free$"),
     ("ovh", r"^gpt-oss-120b$"), ("ovh", r"Mistral-Small-3"), ("nvidia", r"^openai/gpt-oss-20b$"),
     ("openrouter", r"nemotron-3-ultra.*:free$"), ("ovh", r"Meta-Llama-3_3-70B"),
     ("openrouter", r"^cohere/north-mini-code:free$"),
@@ -1134,6 +1137,9 @@ def system_prompt(cwd=None, tools=()):
         f"Today is {time.strftime('%A %d %B %Y')}, local time {time.strftime('%H:%M')}.",
         "You are not limited to your training data: you have tools, and you should use them whenever they "
         "help instead of saying you cannot browse, read files or run code.",
+        "Work like an autonomous senior engineer: inspect before answering or editing (search and read real files, "
+        "never guess contents or paths), batch independent read-only tool calls together, verify edits by running "
+        "tests or checks, and if a tool fails, diagnose and try another approach instead of giving up.",
     ]
     if "web_search" in tools:
         lines.append(f"- web_search ({search_backend()}) and read_url for anything current or factual you are "
@@ -1235,7 +1241,7 @@ def tool_models(quick=False):
     return out
 
 
-def _stream_tools(prov, model, messages, tools, idle=60):
+def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18):
     """Stream one turn with tools. Yields ('delta', text) as the answer
     arrives and finally ('calls', [...]) if the model asked for tools."""
     payload = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto",
@@ -1243,9 +1249,18 @@ def _stream_tools(prov, model, messages, tools, idle=60):
     req = providers._request(providers.PROVIDERS[prov]["url"] + "/chat/completions", payload,
                              providers.key_for(prov), True)
     calls = {}
+    raised_idle = False
     try:
-        with urllib.request.urlopen(req, timeout=idle) as r:
+        with urllib.request.urlopen(req, timeout=first_token_timeout) as r:
             for raw in r:
+                if not raised_idle:
+                    raised_idle = True
+                    try:
+                        sock = getattr(getattr(r, "fp", None), "raw", None)
+                        if sock and hasattr(sock, "_sock") and sock._sock:
+                            sock._sock.settimeout(idle)
+                    except Exception:
+                        pass
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
                     continue
@@ -1815,16 +1830,33 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         convo.append({"role": "assistant", "content": None, "tool_calls": [
             {"id": c["id"] or f"call_{i}", "type": "function",
              "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for i, c in enumerate(calls)]})
+        parsed = []
         for i, c in enumerate(calls):
             try:
                 args = json.loads(c["arguments"] or "{}")
             except ValueError:
                 args = {}
+            parsed.append((i, c, args))
             yield "tool", {"name": c["name"], "args": args}
+
+        slug = rec["slug"] if rec else None
+        parallel_safe = {"read_file", "search_files", "find_files", "list_files", "web_search", "read_url", "search_chats"}
+
+        def _exec_one(name, args):
             try:
-                result = run_tool(c["name"], args, approve, cwd, rec["slug"] if rec else None, ctx)
+                return run_tool(name, args, approve, cwd, slug, ctx)
             except Exception as e:
-                result = {"error": f"{type(e).__name__}: {str(e)[:160]}"}
+                return {"error": f"{type(e).__name__}: {str(e)[:160]}"}
+
+        if len(parsed) > 1 and all(c["name"] in parallel_safe for _, c, _ in parsed):
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(4, len(parsed))) as pool:
+                futs = [pool.submit(_exec_one, c["name"], args) for _, c, args in parsed]
+                results = [f.result() for f in futs]
+        else:
+            results = [_exec_one(c["name"], args) for _, c, args in parsed]
+
+        for (i, c, args), result in zip(parsed, results):
             yield "tool_done", {"name": c["name"], "args": args, "summary": summary(c["name"], args, result),
                                 "result": result, "error": result.get("error", "")}
             convo.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}",
