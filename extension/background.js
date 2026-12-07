@@ -233,9 +233,11 @@ const attachedTabs = new Set();
 chrome.debugger.onDetach.addListener(src => { if (src && src.tabId) attachedTabs.delete(src.tabId); });
 
 async function ensureDebugger(tabId) {
-  if (attachedTabs.has(tabId)) return;
+  if (attachedTabs.has(tabId)) return false;
   await chrome.debugger.attach({tabId}, '1.3');
   attachedTabs.add(tabId);
+  await new Promise(r => setTimeout(r, 120));
+  return true;
 }
 
 async function cdpMouse(tabId, type, x, y, extra = {}) {
@@ -430,8 +432,11 @@ async function runCmd(cmd) {
     return {image_data_url: dataUrl, url: tab.url, title: tab.title, via: 'chrome-extension'};
   }
   let extra = {};
+  const isInternal = u => /^(chrome|chrome-extension|devtools|about|edge):/i.test(u || '');
   if (['click', 'hover', 'type'].includes(act) && tab) {
+    if (isInternal(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
     await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
+    try { await ensureDebugger(tab.id); } catch {}
     const locRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageLocate, args: [cmd]});
     const loc = locRes && locRes[0] && locRes[0].result;
     if (loc && loc.error) return loc;
@@ -453,12 +458,24 @@ async function runCmd(cmd) {
       }
     }
   } else if (['scroll', 'select', 'check'].includes(act) && tab) {
+    if (isInternal(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
     const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
     const r0 = res && res[0] && res[0].result;
     if (r0 && r0.error) return r0;
     await new Promise(r => setTimeout(r, 350));
   }
   if (!tab) return {error: 'no active tab'};
+  if (isInternal(tab.url)) {
+    return {
+      url: tab.url,
+      title: tab.title,
+      scroll: '0 of 0 px',
+      elements: '(browser internal page — open a website with open)',
+      text: '',
+      via: 'chrome-extension',
+      ...extra,
+    };
+  }
   const snapRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageSnapshot, args: [120]});
   const s = (snapRes && snapRes[0] && snapRes[0].result) || {};
   if (act === 'find') {
