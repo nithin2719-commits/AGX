@@ -154,14 +154,17 @@ TOOLS = {
     "browser": _fn("browser", "Use a real web browser (Chromium) like a person: for pages that need JavaScript, "
                    "signing-in the user already did, searching inside sites, clicking through, filling in search "
                    "boxes and ordinary web forms. Every result shows the page's text and a numbered list of what "
-                   "can be clicked or typed into; act on those numbers (ref). Actions: open (url, new_tab), click "
-                   "(ref), type (ref, text, submit), select (ref, option), check (ref, on), press (key), hover "
-                   "(ref), scroll (direction up/down/top/bottom, amount), read (offset: more of the page text), "
+                   "can be clicked or typed into; act on those numbers (ref) or (x, y) coordinates. Actions: show "
+                   "(open visible window on screen so user can watch the cursor), hide, open (url, new_tab), click "
+                   "(ref or x, y), type (ref, text, submit), select (ref, option), check (ref, on), press (key), hover "
+                   "(ref or x, y), scroll (direction up/down/top/bottom, amount), read (offset: more of the page text), "
                    "find (text), back, forward, reload, tabs, tab (tab number), close_tab, screenshot (full), "
-                   "wait (seconds or text). The user approves clicking and typing once per site. Numbers change "
-                   "when the page changes: use the latest list.",
+                   "wait (seconds or text). Call show first if the user wants to watch or control the browser on screen. "
+                   "The user approves clicking and typing once per site. Numbers change when the page changes: use the latest list.",
                    {"action": {"type": "string", "enum": list(browser_mod.ACTIONS) if browser_mod else []},
                     "url": {"type": "string"}, "ref": {"type": "integer", "description": "element number"},
+                    "x": {"type": "number", "description": "optional viewport X coordinate for click/hover"},
+                    "y": {"type": "number", "description": "optional viewport Y coordinate for click/hover"},
                     "text": {"type": "string"}, "submit": {"type": "boolean", "description": "press Enter after typing"},
                     "option": {"type": "string"}, "key": {"type": "string"}, "on": {"type": "boolean"},
                     "direction": {"type": "string"}, "amount": {"type": "integer"},
@@ -1417,7 +1420,7 @@ def make_skill(name, description, instructions):
 
 
 BROWSE_ARGS = ("action", "ref", "url", "text", "key", "direction", "amount", "option", "submit", "new_tab", "offset",
-               "tab", "full", "seconds", "on")
+               "tab", "full", "seconds", "on", "x", "y")
 
 
 def browse(args, approve=None):

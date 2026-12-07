@@ -46,7 +46,7 @@ MAX_ELEMENTS = 150
 VIEWPORT = {"width": 1280, "height": 860}
 
 READ_ACTIONS = ("open", "read", "scroll", "back", "forward", "reload", "tabs", "tab", "close_tab", "screenshot",
-                "wait", "find")
+                "wait", "find", "show", "hide")
 ACT_ACTIONS = ("click", "type", "select", "press", "hover", "check")
 ACTIONS = READ_ACTIONS + ACT_ACTIONS
 
@@ -499,6 +499,18 @@ class _Worker:
         self.port = None
 
     def connect(self, show=None):
+        cdp_url = os.environ.get("AGX_BROWSER_CDP", "").strip()
+        if cdp_url:
+            if not self.cdp or not self.cdp.is_connected():
+                if not self.pw:
+                    from playwright.sync_api import sync_playwright
+                    self.pw = sync_playwright().start()
+                self.cdp = self.pw.chromium.connect_over_cdp(cdp_url, timeout=TIMEOUT)
+                self.port = 0
+                ctx = self.cdp.contexts[0] if self.cdp.contexts else self.cdp.new_context()
+                pages = [p for p in ctx.pages if not p.is_closed()]
+                self.page = pages[-1] if pages else ctx.new_page()
+            return
         r = _run()
         if show is not None and (not r or bool(r.get("show")) != bool(show)):
             urls = self._urls() if self.cdp else []
@@ -707,13 +719,69 @@ def _guard(w, action):
         raise BrowserError("this is a test, quiz or graded form: AGX reads it but does not click or type in it")
 
 
-def _click(w, ref):
+_CURSOR_JS = """(x, y, doClick) => {
+  let c = document.getElementById('__agx_cursor');
+  if (!c) {
+    c = document.createElement('div');
+    c.id = '__agx_cursor';
+    c.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:22px;height:22px;'
+      + 'margin:-3px 0 0 -3px;transition:left 180ms cubic-bezier(.22,1,.36,1),top 180ms cubic-bezier(.22,1,.36,1);';
+    c.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24">'
+      + '<path d="M4 2l14 10-6.2 1.4L15 20l-2.6 1.2-3.2-6.6L4 18z" fill="#38bdf8" stroke="#0f172a" stroke-width="1.6"/></svg>';
+    document.documentElement.appendChild(c);
+  }
+  c.style.left = x + 'px';
+  c.style.top = y + 'px';
+  if (doClick) {
+    const r = document.createElement('div');
+    r.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;width:28px;height:28px;'
+      + 'border-radius:50%;border:2px solid #38bdf8;left:' + (x - 14) + 'px;top:' + (y - 14) + 'px;'
+      + 'transform:scale(.4);opacity:1;transition:transform 320ms ease-out,opacity 320ms ease-out;';
+    document.documentElement.appendChild(r);
+    requestAnimationFrame(() => { r.style.transform = 'scale(1.6)'; r.style.opacity = '0'; });
+    setTimeout(() => r.remove(), 360);
+  }
+}"""
+
+
+def _move_cursor(page, x, y, click=False):
+    try:
+        page.evaluate(_CURSOR_JS, [x, y, click])
+    except Exception:
+        pass
+    try:
+        page.mouse.move(x, y, steps=8)
+    except Exception:
+        pass
+
+
+def _el_center(el):
+    try:
+        el.scroll_into_view_if_needed(timeout=3000)
+        box = el.bounding_box()
+        if box and box["width"] > 0 and box["height"] > 0:
+            return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    except Exception:
+        pass
+    return None
+
+
+def _click(w, ref=None, x=None, y=None):
     _guard(w, "click")
-    ref, el = _el(w, ref)
-    said = _words(w, ref)
     page = w.cur()
     pages_before = len(w.ctx().pages)
-    _act(el.click, ref, timeout=8000)
+    if ref is None and x is not None and y is not None:
+        cx, cy = float(x), float(y)
+        _move_cursor(page, cx, cy, click=True)
+        page.mouse.click(cx, cy)
+        said = f"({int(cx)}, {int(cy)})"
+    else:
+        ref, el = _el(w, ref)
+        said = _words(w, ref)
+        pos = _el_center(el)
+        if pos:
+            _move_cursor(page, pos[0], pos[1], click=True)
+        _act(el.click, ref, timeout=8000)
     _settle(page)
     pages = [p for p in w.ctx().pages if not p.is_closed()]
     if len(pages) > pages_before:                 # it opened a new tab: follow it
@@ -730,16 +798,19 @@ def _type(w, ref, text, submit=False, clear=True):
     if info.get("password") or (el.get_attribute("type") or "").lower() == "password":
         raise BrowserError("AGX does not type passwords: the user signs in themselves in the shown browser "
                            "(agx browser show), and the sign-in is kept")
+    pos = _el_center(el)
+    if pos:
+        _move_cursor(w.cur(), pos[0], pos[1], click=True)
     if clear:
         try:
             el.fill(text, timeout=8000)
         except Exception:
             _act(el.click, ref, timeout=5000)
             w.cur().keyboard.press("Control+A")
-            w.cur().keyboard.type(text, delay=10)
+            w.cur().keyboard.type(text, delay=12)
     else:
         _act(el.click, ref, timeout=5000)
-        w.cur().keyboard.type(text, delay=10)
+        w.cur().keyboard.type(text, delay=12)
     if submit:
         el.press("Enter")
         _settle(w.cur())
@@ -766,12 +837,21 @@ def _check(w, ref, on=True):
     return _view(w, note=f"{'ticked' if on else 'unticked'} {said}")
 
 
-def _hover(w, ref):
+def _hover(w, ref=None, x=None, y=None):
     _guard(w, "hover")
-    ref, el = _el(w, ref)
-    said = _words(w, ref)
-    _act(el.hover, ref, timeout=5000)
-    w.cur().wait_for_timeout(500)
+    page = w.cur()
+    if ref is None and x is not None and y is not None:
+        cx, cy = float(x), float(y)
+        _move_cursor(page, cx, cy, click=False)
+        said = f"({int(cx)}, {int(cy)})"
+    else:
+        ref, el = _el(w, ref)
+        said = _words(w, ref)
+        pos = _el_center(el)
+        if pos:
+            _move_cursor(page, pos[0], pos[1], click=False)
+        _act(el.hover, ref, timeout=5000)
+    page.wait_for_timeout(500)
     return _view(w, note=f"pointed at {said}")
 
 
@@ -886,7 +966,7 @@ def _shot(w, full=False):
 
 # ------------------------------------------------------------------ the tool
 def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=None, option=None, submit=None,
-        new_tab=None, offset=None, tab=None, full=None, seconds=None, on=None):
+        new_tab=None, offset=None, tab=None, full=None, seconds=None, on=None, x=None, y=None):
     """One browser action; returns what the page looks like afterwards (or an
     {"error"})."""
     action = (action or "").strip().lower()
@@ -907,12 +987,14 @@ def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=
         "close_tab": lambda: w.call(_close_tab),
         "screenshot": lambda: w.call(_shot, bool(full)),
         "wait": lambda: w.call(_wait, seconds, text),
-        "click": lambda: w.call(_click, ref),
+        "show": lambda: (w.connect(True), w.call(_view, "browser is now visible on screen"))[1],
+        "hide": lambda: (w.connect(False), w.call(_view, "browser is now hidden"))[1],
+        "click": lambda: w.call(_click, ref, x, y),
         "type": lambda: w.call(_type, ref, text or "", bool(submit), True),
         "select": lambda: w.call(_select, ref, option or text or ""),
         "check": lambda: w.call(_check, ref, True if on is None else bool(on)),
         "press": lambda: w.call(_press, key or text or ""),
-        "hover": lambda: w.call(_hover, ref),
+        "hover": lambda: w.call(_hover, ref, x, y),
     }
     try:
         return table[action]()
