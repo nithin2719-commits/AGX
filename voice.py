@@ -38,7 +38,13 @@ import providers
 
 GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_TTS_URL = "https://api.groq.com/openai/v1/audio/speech"
-DEFAULT_STT_MODEL = "whisper-large-v3-turbo"
+DEFAULT_STT_MODEL = os.environ.get("AGX_STT_MODEL", "whisper-large-v3")
+DEFAULT_STT_FALLBACK_MODEL = "whisper-large-v3-turbo"
+DEFAULT_STT_LANGUAGE = os.environ.get("AGX_STT_LANG", "en")
+DEFAULT_STT_PROMPT = (
+    "AGX personal AI assistant voice conversation. Terms: AGX, Hyprland, Ollama, "
+    "VRAM, RTX 3070 Ti, Groq, Git, Python, TypeScript, Arch Linux, Command Center."
+)
 DEFAULT_EDGE_VOICE = os.environ.get("AGX_VOICE_EDGE", "en-US-AriaNeural")
 DEFAULT_GROQ_VOICE = os.environ.get("AGX_VOICE_GROQ", "autumn")
 DEFAULT_PIPER_VOICE = os.environ.get("AGX_VOICE_PIPER", "")
@@ -47,7 +53,7 @@ WAKE_WORDS = tuple(w.strip().lower() for w in os.environ.get("AGX_WAKE_WORDS", "
 ACTIVATION_MODES = ("push_to_talk", "wake_word", "continuous", "text_fallback")
 
 VOICE_SYSTEM = (
-    "You are AGX in voice mode. Reply in concise, natural spoken sentences "
+    "You are AGX in live voice mode. Reply in concise, natural spoken sentences "
     "(1 to 3 sentences unless the user asks for detail). Do not use markdown "
     "tables, bullet symbols, or code fences unless specifically asked for code."
 )
@@ -62,6 +68,8 @@ def voice_config():
         "activation_mode": "push_to_talk",
         "voice": DEFAULT_EDGE_VOICE,
         "tts_engine": "auto",
+        "stt_model": DEFAULT_STT_MODEL,
+        "stt_language": DEFAULT_STT_LANGUAGE,
         "spoken_notifications": False,
         "offline_fallback": True,
     }
@@ -79,7 +87,7 @@ def set_voice_config(updates):
     cfg = voice_config()
     if "activation_mode" in updates and updates["activation_mode"] in ACTIVATION_MODES:
         cfg["activation_mode"] = updates["activation_mode"]
-    for k in ("voice", "tts_engine", "spoken_notifications", "offline_fallback"):
+    for k in ("voice", "tts_engine", "stt_model", "stt_language", "spoken_notifications", "offline_fallback"):
         if k in updates:
             cfg[k] = updates[k]
     os.makedirs(providers.STATE, exist_ok=True)
@@ -94,6 +102,8 @@ def available_voices():
         "groq": ["autumn", "diana", "hannah", "austin", "daniel", "troy"],
         "kokoro": ["af_heart", "af_bella", "am_adam", "bf_emma"],
         "offline": ["espeak-ng"] if _which("espeak-ng", "espeak") else [],
+        "stt_models": ["whisper-large-v3", "whisper-large-v3-turbo", "faster-whisper"],
+        "languages": ["en", "auto"],
     }
 
 
@@ -522,7 +532,7 @@ def _stt_whisper_cli(audio_bytes, language="", filename="audio.wav"):
             pass
 
 
-def _multipart_audio_stt(url, api_key, model, audio_bytes, filename, content_type, language=""):
+def _multipart_audio_stt(url, api_key, model, audio_bytes, filename, content_type, language="", prompt=""):
     boundary = uuid.uuid4().hex
     parts = [
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n".encode(),
@@ -531,6 +541,10 @@ def _multipart_audio_stt(url, api_key, model, audio_bytes, filename, content_typ
     if language:
         parts.append(
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{language}\r\n".encode()
+        )
+    if prompt:
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{prompt}\r\n".encode()
         )
     parts.append(
         (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
@@ -662,41 +676,54 @@ def _is_silent_wav(audio_bytes):
 
 
 def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
-               model=DEFAULT_STT_MODEL, language="", engine="auto"):
-    """Transcribe audio bytes via local Whisper/LocalAI/Wyoming or Groq Whisper (`whisper-large-v3-turbo`)."""
+               model=None, language=None, engine="auto", prompt=DEFAULT_STT_PROMPT):
+    """Transcribe audio via local Whisper/LocalAI/Wyoming or Groq Whisper (`whisper-large-v3` -> `whisper-large-v3-turbo`)."""
     if not audio_bytes or _is_silent_wav(audio_bytes):
         return ""
+    cfg = voice_config()
+    stt_mod = str(model or cfg.get("stt_model") or DEFAULT_STT_MODEL)
+    raw_lang = cfg.get("stt_language", DEFAULT_STT_LANGUAGE) if language is None else language
+    lang = "" if str(raw_lang or "").strip().lower() in ("", "auto") else str(raw_lang).strip()
     eng = (engine or "auto").lower()
     if eng == "faster-whisper" or (eng in ("auto", "local") and _has_faster_whisper()):
         try:
-            return _clean_stt_text(_stt_faster_whisper(audio_bytes, language=language, filename=filename))
+            return _clean_stt_text(_stt_faster_whisper(audio_bytes, language=lang, filename=filename))
         except Exception:
             if eng in ("faster-whisper", "local") and not providers.key_for("groq"):
                 raise
     if eng == "whisper.cpp" or (eng in ("auto", "local") and _whisper_cli_bin() and os.environ.get("AGX_WHISPER_CPP_MODEL")):
         try:
-            return _clean_stt_text(_stt_whisper_cli(audio_bytes, language=language, filename=filename))
+            return _clean_stt_text(_stt_whisper_cli(audio_bytes, language=lang, filename=filename))
         except Exception:
             if eng == "whisper.cpp":
                 raise
     if eng == "wyoming" or (eng in ("auto", "local") and _wyoming_url("stt")):
         try:
-            return _clean_stt_text(_stt_wyoming(audio_bytes, language=language))
+            return _clean_stt_text(_stt_wyoming(audio_bytes, language=lang))
         except Exception:
             if eng == "wyoming":
                 raise
     key = providers.key_for("groq")
     if eng in ("auto", "groq") and key:
-        try:
-            return _clean_stt_text(_multipart_audio_stt(GROQ_STT_URL, key, model, audio_bytes, filename, content_type, language))
-        except RuntimeError as e:
-            raise RuntimeError(f"Groq {e}" if str(e).startswith("STT HTTP") else str(e)) from e
+        models_try = [stt_mod]
+        if stt_mod != DEFAULT_STT_FALLBACK_MODEL:
+            models_try.append(DEFAULT_STT_FALLBACK_MODEL)
+        last_err = None
+        for gm in models_try:
+            try:
+                return _clean_stt_text(
+                    _multipart_audio_stt(GROQ_STT_URL, key, gm, audio_bytes, filename, content_type, lang, prompt=prompt)
+                )
+            except RuntimeError as e:
+                last_err = e
+                continue
+        raise RuntimeError(f"Groq {last_err}" if str(last_err).startswith("STT HTTP") else str(last_err)) from last_err
     if eng == "localai" or (eng in ("auto", "local") and providers.localai_up()):
-        return _clean_stt_text(_stt_localai(audio_bytes, filename=filename, content_type=content_type, language=language))
+        return _clean_stt_text(_stt_localai(audio_bytes, filename=filename, content_type=content_type, language=lang))
     raise RuntimeError("No STT backend ready (install faster-whisper, start LocalAI/Wyoming, or set GROQ_API_KEY).")
 
 
-def transcribe_file(path, model=DEFAULT_STT_MODEL, language="", engine="auto"):
+def transcribe_file(path, model=None, language=None, engine="auto"):
     """Read an audio file from disk and transcribe it."""
     with open(path, "rb") as f:
         data = f.read()

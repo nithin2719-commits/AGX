@@ -63,13 +63,14 @@ class VoiceUnitTests(unittest.TestCase):
             return _FakeResp(json.dumps({"text": "hello agx"}).encode())
 
         with patch.object(providers, "key_for", return_value="gsk_test_123"), \
+             patch.object(voice, "_has_faster_whisper", return_value=False), \
              patch("urllib.request.urlopen", side_effect=fake_urlopen):
             out = voice.transcribe(b"RIFFdemo", filename="clip.wav", content_type="audio/wav")
 
         self.assertEqual(out, "hello agx")
         self.assertEqual(captured["url"], voice.GROQ_STT_URL)
         self.assertEqual(captured["auth"], "Bearer gsk_test_123")
-        self.assertIn(b"whisper-large-v3-turbo", captured["body"])
+        self.assertIn(b"whisper-large-v3", captured["body"])
         self.assertIn(b"RIFFdemo", captured["body"])
 
     def test_synthesize_fallback_chain(self):
@@ -115,7 +116,27 @@ class VoiceUnitTests(unittest.TestCase):
         self.assertEqual(voice._clean_stt_text("Thanks for watching."), "")
         self.assertEqual(voice._clean_stt_text("Check GPU status."), "Check GPU status.")
 
+    def test_whisper_large_v3_primary_and_turbo_fallback(self):
+        calls = []
+
+        def fake_stt(url, key, mod, audio_bytes, filename, ctype, lang="", prompt=""):
+            calls.append((mod, lang, bool(prompt)))
+            if mod == "whisper-large-v3":
+                raise RuntimeError("STT HTTP 503: busy")
+            return "fallback recognized text"
+
+        with patch.object(providers, "key_for", side_effect=lambda p: "gsk_test" if p == "groq" else ""), \
+             patch.object(voice, "_has_faster_whisper", return_value=False), \
+             patch.object(voice, "_multipart_audio_stt", side_effect=fake_stt):
+            out = voice.transcribe(b"RIFFdemo", filename="clip.wav", content_type="audio/wav")
+        self.assertEqual(out, "fallback recognized text")
+        self.assertEqual(calls[0][0], "whisper-large-v3")
+        self.assertEqual(calls[1][0], "whisper-large-v3-turbo")
+        self.assertEqual(calls[0][1], "en")
+        self.assertTrue(calls[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

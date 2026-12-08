@@ -320,6 +320,9 @@ def chat_stream(body):
         yield {"error": str(e)}
         return
     import agent
+    if body.get("voice_mode"):
+        import voice as _voice_mod
+        msgs.insert(1, {"role": "system", "content": _voice_mod.VOICE_SYSTEM})
     skill = str(body.get("skill") or "")
     sk = agent.skills().get(skill) if skill else None
     if sk:
@@ -1447,7 +1450,12 @@ def voice_stt(body):
            "audio/mp4": "mp4", "audio/webm": "webm"}.get(mime, "webm")
     try:
         audio = base64.b64decode(raw_b64)
-        text = voice.transcribe(audio, filename=f"audio.{ext}", content_type=mime)
+        kw = {}
+        if body.get("model"):
+            kw["model"] = str(body["model"])
+        if body.get("language"):
+            kw["language"] = str(body["language"])
+        text = voice.transcribe(audio, filename=f"audio.{ext}", content_type=mime, **kw)
         return {"ok": True, "text": text}
     except Exception as e:
         return {"ok": False, "msg": str(e)}

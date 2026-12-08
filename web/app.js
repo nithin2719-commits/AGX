@@ -1407,12 +1407,12 @@ async function wsSend() {
   };
   const project = WS.project || undefined;
   let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project,
-    sites: WS.sites, mode: WS.perm});
+    sites: WS.sites, mode: WS.perm, voice_mode: VOICE.live});
   if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
     _voiceStreamReset();
     renderWsMsg(at);
     got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project,
-      sites: WS.sites, mode: WS.perm});
+      sites: WS.sites, mode: WS.perm, voice_mode: VOICE.live});
   }
   if (WS.stopped) {
     pending.stopped = true;
@@ -1987,7 +1987,7 @@ function kItems() {
     act('Draw a picture', 'the chat box in image mode', 'wand', () => DO.newImage()),
     act('Attach a file', 'pictures, code, text or PDFs', 'plus', inChat(() => DO.pickImage())),
     act('Talk instead of typing', CAN_REC ? 'dictate into chat box' : 'needs microphone access', 'mic', inChat(() => DO.mic())),
-    act('Live Voice mode', 'hands-free ChatGPT-style conversation', 'pulse', inChat(() => DO.liveVoice())),
+    act('Live Voice mode', 'hands-free AGX live voice conversation', 'pulse', inChat(() => DO.liveVoice())),
     act('Take a screenshot', 'of the desktop, into the chat', 'camera', inChat(() => DO.qaShot({}))),
     act('Lock the screen', 'this computer', 'lock', () => DO.qaLock()),
     act('Run the crew', 'one auto cycle now, asks first', 'pulse', () => DO.qaCrew()),
@@ -3630,24 +3630,38 @@ function _blobToB64(blob) {
 function _encodeWav16k(chunks, srcRate) {
   let total = 0;
   for (const c of chunks) total += c.length;
-  const ratio = Math.max(1, (srcRate || 48000) / 16000);
+  const mono = new Float32Array(total);
+  let off = 0, sum = 0;
+  for (const c of chunks) {
+    mono.set(c, off);
+    for (let i = 0; i < c.length; i++) sum += c[i];
+    off += c.length;
+  }
+  const mean = total ? (sum / total) : 0;
+  let peak = 0;
+  for (let i = 0; i < total; i++) {
+    const s = mono[i] - mean;
+    mono[i] = s;
+    const a = Math.abs(s);
+    if (a > peak) peak = a;
+  }
+  const gain = peak > 0.005 ? Math.min(18.0, 0.65 / peak) : 1.0;
+  const ratio = Math.max(1.0, (srcRate || 48000) / 16000);
   const outLen = Math.max(1, Math.floor(total / ratio));
   const buf = new ArrayBuffer(44 + outLen * 2);
   const dv = new DataView(buf);
-  const wStr = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+  const wStr = (p, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(p + i, s.charCodeAt(i)); };
   wStr(0, 'RIFF'); dv.setUint32(4, 36 + outLen * 2, true); wStr(8, 'WAVEfmt ');
   dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
   dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
   wStr(36, 'data'); dv.setUint32(40, outLen * 2, true);
-  let ci = 0, fi = 0, pos = 0, acc = 0, cnt = 0;
   for (let o = 0; o < outLen; o++) {
-    const nextPos = (o + 1) * ratio;
-    acc = 0; cnt = 0;
-    while (pos < nextPos && ci < chunks.length) {
-      acc += chunks[ci][fi]; cnt++; pos++;
-      if (++fi >= chunks[ci].length) { ci++; fi = 0; }
-    }
-    const v = Math.max(-1, Math.min(1, cnt ? acc / cnt : 0));
+    const pos = o * ratio;
+    const i0 = Math.min(total - 1, Math.floor(pos));
+    const i1 = Math.min(total - 1, i0 + 1);
+    const frac = pos - i0;
+    const sample = (mono[i0] * (1 - frac) + mono[i1] * frac) * gain;
+    const v = Math.max(-1, Math.min(1, sample));
     dv.setInt16(44 + o * 2, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
   }
   return new Blob([buf], {type: 'audio/wav'});
@@ -4716,6 +4730,12 @@ function osRender() {
           ${['push_to_talk', 'wake_word', 'continuous', 'text_fallback'].map(m => `<option value="${m}" ${vc.activation_mode === m ? 'selected' : ''}>${m}</option>`).join('')}
         </select>
         <select class="os-sel" id="os-vc-voice">${vopts.map(v => `<option value="${esc(v)}" ${vc.voice === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
+        <select class="os-sel" id="os-vc-stt">
+          ${((d.voices && d.voices.stt_models) || ['whisper-large-v3', 'whisper-large-v3-turbo']).map(m => `<option value="${esc(m)}" ${(vc.stt_model || 'whisper-large-v3') === m ? 'selected' : ''}>STT: ${esc(m)}</option>`).join('')}
+        </select>
+        <select class="os-sel" id="os-vc-lang">
+          ${((d.voices && d.voices.languages) || ['en', 'auto']).map(l => `<option value="${esc(l)}" ${(vc.stt_language || 'en') === l ? 'selected' : ''}>Lang: ${esc(l)}</option>`).join('')}
+        </select>
         <button class="btn sm" data-os="vcSave">Save Voice Config</button>
       </div>
     </section>
@@ -4857,7 +4877,7 @@ $('#osbody').addEventListener('click', async e => {
     toast(j.ok ? 'Custom endpoint registered' : (j.error || 'Failed'), !j.ok); osLoad(); return;
   }
   if (act === 'vcSave') {
-    await post({action: 'ws_os_voice', op: 'set', activation_mode: $('#os-vc-mode').value, voice: $('#os-vc-voice').value});
+    await post({action: 'ws_os_voice', op: 'set', activation_mode: $('#os-vc-mode').value, voice: $('#os-vc-voice').value, stt_model: $('#os-vc-stt').value, stt_language: $('#os-vc-lang').value});
     toast('Voice config saved'); osLoad(); return;
   }
   if (act === 'mcpToggle') {
