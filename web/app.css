@@ -2148,3 +2148,7 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 .mcp-meta small{font-size:11.5px;color:var(--mute)}
 .as-crews{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 .crew-chip{font-size:12px;padding:5px 10px;border-radius:999px;background:var(--s1);border:1px solid var(--line);color:var(--fg-2)}
+#cmic.on{color:#00f5d4;box-shadow:0 0 0 2px rgb(0 245 212 / .35);animation:hud-pulse 1.4s ease-in-out infinite}
+#cspeak.speaking{color:var(--agy);box-shadow:0 0 0 2px rgb(108 198 255 / .38);animation:hud-pulse 1.2s ease-in-out infinite}
+@keyframes hud-pulse{50%{box-shadow:0 0 0 5px rgb(108 198 255 / .1)}}
+@media (prefers-reduced-motion:reduce){#cmic.on,#cspeak.speaking{animation:none}}

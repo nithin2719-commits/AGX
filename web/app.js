@@ -3428,23 +3428,30 @@ function setMic(on) {
 function stopSpeakAudio() {
   if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
   if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch {} }
+  const b = $('#cspeak');
+  if (b) b.classList.remove('speaking');
 }
 async function speakReply(text) {
   if (!VOICE.speak || !text) return;
   stopSpeakAudio();
+  const b = $('#cspeak');
+  if (b) b.classList.add('speaking');
   try {
     const r = await post('/action', {action: 'ws_voice_tts', text});
     if (r && r.ok && r.audio_b64) {
       const a = new Audio('data:' + (r.mime || 'audio/mpeg') + ';base64,' + r.audio_b64);
       VOICE.audio = a;
-      a.onended = () => { if (VOICE.audio === a) VOICE.audio = null; };
+      a.onended = () => { if (VOICE.audio === a) { VOICE.audio = null; if (b) b.classList.remove('speaking'); } };
       await a.play();
       return;
     }
   } catch {}
   if (window.speechSynthesis) {
     const u = new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, ' ').slice(0, 600));
+    u.onend = () => { if (b) b.classList.remove('speaking'); };
     window.speechSynthesis.speak(u);
+  } else if (b) {
+    b.classList.remove('speaking');
   }
 }
 DO.speak = () => {
@@ -3528,7 +3535,14 @@ function micStart() {
   ta.focus();
 }
 if (SPEECH || CAN_REC) $('#cmic').hidden = false;
-DO.mic = () => { if (VOICE.rec || (VOICE.mediaRec && VOICE.mediaRec.state === 'recording')) micStop(); else micStart(); };
+DO.mic = () => {
+  if (VOICE.rec || (VOICE.mediaRec && VOICE.mediaRec.state === 'recording')) { micStop(); return; }
+  if (VOICE.audio || (window.speechSynthesis && window.speechSynthesis.speaking)) {
+    stopSpeakAudio();
+    post('/action', {action: 'ws_voice_barge'}).catch(() => {});
+  }
+  micStart();
+};
 
 // ---------------------------------------------------------------- the opening
 // Plays once per browser session in full (about 2.5 s), as a short cut on a

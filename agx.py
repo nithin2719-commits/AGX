@@ -3203,20 +3203,24 @@ def main(argv):
         cmd_whatsapp(sub)
     elif cmd == "voice":
         cmd_voice(sub)
+    elif cmd == "hud":
+        import hud
+        print(json.dumps(hud.snapshot(), indent=2))
     else:
         one_shot(be, args.model, " ".join(rest))
 
 
 def cmd_voice(words):
-    """agx voice | /voice: talk to AGX using Groq Whisper STT + fast LLM + TTS."""
+    """agx voice | /voice: talk to AGX using local/Groq STT + tool agent + streaming TTS."""
     import voice
     w = list(words or [])
     if w and w[0] == "status":
         st = voice.status()
-        con.print(f"  STT:      {st['stt'] or '[warn]missing GROQ_API_KEY[/warn]'}")
+        con.print(f"  STT:      {', '.join(st.get('stt_engines') or []) or '[warn]no STT backend (faster-whisper / LocalAI / GROQ_API_KEY)[/warn]'}")
         con.print(f"  TTS:      {', '.join(st['tts']) or '[warn]none[/warn]'} (edge voice: {st['edge_voice']})")
-        con.print(f"  Recorder: {st['recorder'] or '[warn]none[/warn]'}")
-        con.print(f"  Player:   {st['player'] or '[warn]none[/warn]'}")
+        con.print(f"  VAD/Wake: {st.get('vad')} · wake={st.get('wake_word')} ({', '.join(st.get('wake_words') or [])})")
+        con.print(f"  Recorder: {st['recorder'] or '[warn]none[/warn]'} · Player: {st['player'] or '[warn]none[/warn]'}")
+        con.print(f"  HUD:      {st.get('hud_state', 'idle')}")
         return
     if w and w[0] == "say":
         text = " ".join(w[1:]).strip()
@@ -3227,6 +3231,8 @@ def cmd_voice(words):
     auto_vad = False
     once = False
     quiet = False
+    wake = False
+    duplex = True
     tts_engine = "auto"
     tts_voice = ""
     i = 0
@@ -3234,6 +3240,11 @@ def cmd_voice(words):
         arg = w[i]
         if arg in ("--auto", "auto", "--vad", "vad"):
             auto_vad = True
+        elif arg in ("--wake", "wake"):
+            wake = True
+            auto_vad = True
+        elif arg == "--no-duplex":
+            duplex = False
         elif arg == "--once":
             once = True
         elif arg == "--quiet":
@@ -3245,13 +3256,13 @@ def cmd_voice(words):
             i += 1
             tts_voice = w[i]
         elif arg in ("-h", "--help", "help"):
-            con.print("  agx voice [--auto] [--once] [--tts edge|groq|espeak] [--voice <name>]")
+            con.print("  agx voice [--auto] [--wake] [--no-duplex] [--once] [--tts auto|kokoro|piper|localai|edge|groq|espeak] [--voice <name>]")
             con.print("  agx voice status | say <text>")
             return
         i += 1
     try:
         voice.run_loop(auto_vad=auto_vad, tts_engine=tts_engine, voice=tts_voice,
-                       once=once, quiet=quiet)
+                       once=once, quiet=quiet, wake=wake, duplex=duplex)
     except Exception as e:
         die(str(e))
 

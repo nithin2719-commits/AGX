@@ -1467,6 +1467,51 @@ def voice_tts(body):
         return {"ok": False, "msg": str(e)}
 
 
+def voice_barge(_body):
+    import voice
+    return {"ok": True, "stopped": bool(voice.stop_speaking()), "epoch": voice.current_epoch()}
+
+
+def voice_turn(body):
+    """Process one voice turn (text or audio_b64) -> AGX agent/LLM -> optional TTS audio."""
+    import base64, hud, voice
+    text = (body.get("text") or "").strip()
+    transcript = text
+    try:
+        if not text and body.get("audio_b64"):
+            hud.set_voice_state("listening")
+            mime = (body.get("mime") or "audio/webm").split(";")[0].strip()
+            ext = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg",
+                   "audio/mp4": "mp4", "audio/webm": "webm"}.get(mime, "webm")
+            audio = base64.b64decode(str(body["audio_b64"]))
+            transcript = voice.transcribe(audio, filename=f"audio.{ext}", content_type=mime)
+        if not transcript:
+            hud.set_voice_state("idle")
+            return {"ok": False, "msg": "empty speech input"}
+        hud.set_voice_state("thinking", detail=transcript[:60])
+        history = body.get("history") or []
+        reply, prov, model = voice.ask_fast(history, transcript, use_tools=bool(body.get("tools", True)))
+        out = {"ok": True, "transcript": transcript, "text": reply, "provider": prov, "model": model}
+        if body.get("speak", True) and reply:
+            hud.set_voice_state("speaking", detail=reply[:60])
+            data, ctype, _ext = voice.synthesize(reply, engine=body.get("engine") or "auto",
+                                                 voice=body.get("voice") or "")
+            if data:
+                out["audio_b64"] = base64.b64encode(data).decode()
+                out["mime"] = ctype
+        hud.set_voice_state("idle")
+        out["hud"] = hud.get_voice_state()
+        return out
+    except Exception as e:
+        hud.set_voice_state("error", detail=str(e)[:80])
+        return {"ok": False, "msg": str(e)}
+
+
+def hud_state(_body):
+    import hud
+    return hud.snapshot()
+
+
 def mcp_catalog(body):
     import mcpclient
     return {"ok": True, "catalog": mcpclient.catalog(body.get("cwd") or None), "installed": mcpclient.load()}
@@ -1553,5 +1598,6 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_space": space_state, "ws_space_clean": space_clean, "ws_wall": wall_state,
            "ws_pdf_text": pdf_text, "ws_file_analyze": file_analyze, "ws_weather": weather,
            "ws_voice_status": voice_status, "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts,
+           "ws_voice_barge": voice_barge, "ws_voice_turn": voice_turn, "ws_hud_state": hud_state,
            "ws_mcp_catalog": mcp_catalog, "ws_mcp_install": mcp_install, "ws_mcp_remove": mcp_remove,
            "ws_trends": trends_watch, "ws_crew_status": crew_status, "ws_goal": goal_run}

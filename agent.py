@@ -1757,9 +1757,15 @@ def computer(args, approve=None):
 
         def _match_client(target):
             t = target.lower()
+            try:
+                import hud
+                aliases = hud.expand_app_aliases(target)
+            except Exception:
+                aliases = [t] if t else []
             for w in clients:
-                if t and (w.get("address", "").lower() == t or t in (w.get("title") or "").lower()
-                          or t in (w.get("class") or "").lower()):
+                cls = (w.get("class") or "").lower()
+                title = (w.get("title") or "").lower()
+                if t and (w.get("address", "").lower() == t or t in title or any(a in cls for a in aliases)):
                     return w
             return None if target else next((w for w in clients if w.get("focusHistoryID") == 0), clients[0] if clients else None)
 
