@@ -10,6 +10,9 @@ import importlib.util
 import json
 import os
 import re
+import time
+
+import providers
 
 CREW_PRESETS = {
     "research_build_review": [
@@ -33,6 +36,14 @@ CREW_PRESETS = {
          "task": "Inspect files/artifacts for: {goal}. Identify format, protections, or protocol without guessing."},
         {"role": "Exploit Analyst", "goal": "Form 2-3 evidence-backed attack paths and select the sharpest check",
          "task": "Based on evidence below, derive concrete exploit/solve steps for: {goal}.\n\nEvidence:\n{context}"},
+    ],
+    "debate": [
+        {"role": "Proposer", "goal": "Propose the strongest direct architecture or solution with clear trade-offs",
+         "task": "Propose a complete technical approach for: {goal}."},
+        {"role": "Critic", "goal": "Challenge weak assumptions, failure modes, and blind spots",
+         "task": "Critique and stress-test the proposal below for: {goal}.\n\nProposal:\n{context}"},
+        {"role": "Judge", "goal": "Synthesize the decisive final plan incorporating valid critiques",
+         "task": "Reconcile the proposal and critique below into a final verified plan for: {goal}.\n\nDebate:\n{context}"},
     ],
 }
 
@@ -163,3 +174,118 @@ def run_goal(goal, cwd=None, project=None, approve=None, max_phases=3, runner=No
         "phases": phases,
         "answer": phases[-1]["answer"] if phases else "",
     }
+
+
+def _graph_state_file(graph_id):
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(graph_id or "")).strip("_.") or "graph"
+    d = os.path.join(providers.STATE, "graphs")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f"{safe}.json")
+
+
+def run_graph(goal, nodes, edges=None, graph_id=None, cwd=None, project=None, runner=None):
+    """LangGraph-style checkpointed multi-node workflow with conditional routing and resume.
+
+    Saves per-node state after every step under ``~/.agx/state/graphs/<graph_id>.json``
+    so interrupted runs can resume from the next incomplete node.
+    """
+    node_list = []
+    node_map = {}
+    if isinstance(nodes, dict):
+        for nid, spec in nodes.items():
+            row = dict(spec) if isinstance(spec, dict) else {"role": str(nid), "task": str(spec)}
+            row["id"] = str(nid)
+            node_list.append(row)
+            node_map[row["id"]] = row
+    else:
+        for i, spec in enumerate(nodes or []):
+            row = dict(spec) if isinstance(spec, dict) else {"role": str(spec), "task": f"{spec}: {{goal}}"}
+            nid = str(row.get("id") or f"n{i+1}")
+            row["id"] = nid
+            node_list.append(row)
+            node_map[nid] = row
+    if not node_list:
+        return {"ok": False, "error": "empty graph nodes", "phases": []}
+
+    gid = graph_id or f"graph_{int(time.time() * 1000)}"
+    state_file = _graph_state_file(gid)
+    state = {"graph_id": gid, "goal": goal[:400], "done_nodes": [], "outputs": {}, "phases": [], "updated_at": time.time()}
+    if graph_id and os.path.isfile(state_file):
+        try:
+            saved = json.loads(open(state_file, encoding="utf-8").read())
+            if isinstance(saved, dict) and isinstance(saved.get("outputs"), dict):
+                state.update(saved)
+        except Exception:
+            pass
+
+    order = [n["id"] for n in node_list]
+    max_hops = len(order) * 3 + 4
+    cur = order[0]
+    hops = 0
+    while cur and cur in node_map and hops < max_hops:
+        hops += 1
+        node = node_map[cur]
+        if cur in state["done_nodes"] and cur in state["outputs"]:
+            out_text = state["outputs"][cur]
+        else:
+            prior = "\n\n".join(f"[{k}] {str(v)[:1800]}" for k, v in state["outputs"].items())
+            tmpl = node.get("task") or "{goal}\n\nContext:\n{context}"
+            prompt = (
+                f"Node: {node.get('role', cur)}\n"
+                + tmpl.replace("{goal}", goal).replace("{context}", prior or "(initial node)")
+            )
+            tools = tuple(node["tools"]) if node.get("tools") else None
+            max_steps = int(node.get("max_steps") or 8)
+            if runner is not None:
+                res = runner(prompt, tools=tools, max_steps=max_steps, cwd=cwd, project=project)
+            else:
+                res = _collect_agent_run(prompt, tools=tools or (), max_steps=max_steps, cwd=cwd, project=project)
+            out_text = (res.get("answer") or "").strip()
+            err = res.get("error") or ""
+            state["outputs"][cur] = out_text
+            if not err and cur not in state["done_nodes"]:
+                state["done_nodes"].append(cur)
+            state["phases"].append({
+                "node": cur,
+                "role": node.get("role", cur),
+                "answer": out_text[:4000],
+                "error": err,
+                "steps": list(res.get("steps") or [])[:20],
+            })
+            state["updated_at"] = time.time()
+            try:
+                tmp = f"{state_file}.tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(state, fh, indent=2)
+                os.replace(tmp, state_file)
+            except Exception:
+                pass
+            if err:
+                break
+
+        nxt = None
+        if callable(edges):
+            nxt = edges(cur, out_text, state)
+        elif isinstance(edges, dict):
+            nxt = edges.get(cur)
+        elif isinstance(node.get("next"), str):
+            nxt = node.get("next")
+        elif callable(node.get("next")):
+            nxt = node["next"](out_text, state)
+        else:
+            idx = order.index(cur)
+            nxt = order[idx + 1] if idx + 1 < len(order) else None
+        cur = None if not nxt or nxt == "END" else str(nxt)
+
+    last_err = state["phases"][-1].get("error") if state["phases"] else ""
+    last_ans = state["phases"][-1].get("answer", "") if state["phases"] else ""
+    return {
+        "ok": not last_err,
+        "graph_id": gid,
+        "state_file": state_file,
+        "done_nodes": list(state["done_nodes"]),
+        "outputs": dict(state["outputs"]),
+        "phases": state["phases"],
+        "answer": last_ans,
+    }
+

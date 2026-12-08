@@ -197,6 +197,71 @@ class TestKnowledgeAndTrendsAndCrews(unittest.TestCase):
         self.assertEqual(len(gl["phases"]), 2)
         self.assertEqual(calls, ["phase-1", "phase-2"])
 
+    def test_crews_debate_and_langgraph_checkpoint_resume(self):
+        enum_presets = agent.TOOLS["crew_run"]["function"]["parameters"]["properties"]["preset"]["enum"]
+        self.assertIn("debate", enum_presets)
+        roles_seen = []
+
+        def debate_runner(prompt, **kwargs):
+            roles_seen.append(kwargs.get("role"))
+            return {"text": f"{kwargs.get('role')} view", "steps": [], "model": "mock/test"}
+
+        db = crews.run_crew("compare caching", preset="debate", runner=debate_runner)
+        self.assertTrue(db["ok"])
+        self.assertEqual(roles_seen, ["Proposer", "Critic", "Judge"])
+
+        visited = []
+        fail_b = [True]
+
+        def graph_runner(prompt, **kwargs):
+            node_tag = prompt.splitlines()[0]
+            visited.append(node_tag)
+            if "BNode" in node_tag and fail_b[0]:
+                fail_b[0] = False
+                return {"answer": "", "error": "transient boom", "steps": []}
+            return {"answer": f"out:{node_tag}", "error": "", "steps": []}
+
+        nodes = [
+            {"id": "a", "role": "ANode", "task": "step A for {goal}"},
+            {"id": "b", "role": "BNode", "task": "step B for {goal}"},
+            {"id": "c", "role": "CNode", "task": "step C for {goal}"},
+        ]
+        r1 = crews.run_graph("deploy service", nodes, graph_id="g_resume_test", runner=graph_runner)
+        self.assertFalse(r1["ok"])
+        self.assertEqual(r1["done_nodes"], ["a"])
+        self.assertTrue(os.path.isfile(r1["state_file"]))
+
+        visited.clear()
+        r2 = crews.run_graph("deploy service", nodes, graph_id="g_resume_test", runner=graph_runner)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["done_nodes"], ["a", "b", "c"])
+        self.assertEqual(visited, ["Node: BNode", "Node: CNode"])
+
+    def test_run_command_bwrap_and_chroma_boost(self):
+        fake_proc = mock.MagicMock()
+        fake_proc.communicate.return_value = (b"sandboxed-ok\n", None)
+        fake_proc.returncode = 0
+        with mock.patch("agent.shutil.which", return_value="/usr/bin/bwrap"), \
+             mock.patch("agent.subprocess.Popen", return_value=fake_proc) as popen:
+            res = agent.run_command("echo hi", root=self.tmp, sandbox=True)
+        self.assertEqual(res["exit"], 0)
+        self.assertTrue(res.get("sandboxed"))
+        argv = popen.call_args[0][0]
+        self.assertEqual(argv[0], "bwrap")
+        self.assertIn("--unshare-net", argv)
+
+        proj = agent.create_project("demo-chroma", "chroma search")
+        with open(os.path.join(proj["files"], "notes.md"), "w", encoding="utf-8") as f:
+            f.write("# Telemetry\nArc reactor telemetry loop.\n")
+        knowledge.index_files(project="demo-chroma")
+        with mock.patch("knowledge._chroma_query", return_value=[
+            {"path": "notes.md", "heading": "Telemetry", "chunk": 0, "score": 1.25, "snippet": "Arc reactor telemetry loop."}
+        ]):
+            res = knowledge.search("telemetry loop", project="demo-chroma", auto_index=False)
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(res["hits"][0]["score"], 1.25)
+
 
 if __name__ == "__main__":
     unittest.main()
+

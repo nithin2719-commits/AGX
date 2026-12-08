@@ -172,6 +172,105 @@ class TestPipecatVoicePipeline(unittest.TestCase):
         self.assertEqual(res["provider"], "groq")
         self.assertEqual(base64.b64decode(res["audio_b64"]), b"WAV")
 
+    def test_wyoming_tcp_loopback_stt_and_tts(self):
+        import io
+        import wave
+
+        seen = []
+
+        def serve(srv_sock):
+            while True:
+                try:
+                    conn, _ = srv_sock.accept()
+                except OSError:
+                    break
+                with conn:
+                    rx = bytearray()
+                    mode = None
+                    while True:
+                        ev = voice._wyoming_recv(conn, rx)
+                        if not ev:
+                            break
+                        et = ev.get("type")
+                        seen.append(et)
+                        if et == "transcribe":
+                            mode = "stt"
+                        elif et == "synthesize":
+                            mode = "tts"
+                            # Send audio-start, audio-chunk, and audio-stop back-to-back to test framing
+                            pcm = struct.pack("<4h", 100, -100, 200, -200)
+                            p1 = (json.dumps({"type": "audio-start", "data": {"rate": 16000, "width": 2, "channels": 1}}) + "\n").encode()
+                            p2 = (json.dumps({"type": "audio-chunk", "payload_length": len(pcm)}) + "\n").encode() + pcm
+                            p3 = (json.dumps({"type": "audio-stop"}) + "\n").encode()
+                            conn.sendall(p1 + p2 + p3)
+                            break
+                        elif et == "audio-stop" and mode == "stt":
+                            conn.sendall((json.dumps({"type": "transcript", "data": {"text": "open terminal"}}) + "\n").encode())
+                            break
+
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        port = srv.getsockname()[1]
+        th = threading.Thread(target=serve, args=(srv,), daemon=True)
+        th.start()
+        try:
+            wbuf = io.BytesIO()
+            with wave.open(wbuf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(struct.pack("<8h", *([500] * 8)))
+            with mock.patch.dict(os.environ, {
+                "AGX_WYOMING_STT": f"127.0.0.1:{port}",
+                "AGX_WYOMING_TTS": f"tcp://127.0.0.1:{port}",
+            }):
+                text = voice.transcribe(wbuf.getvalue(), engine="wyoming")
+                self.assertEqual(text, "open terminal")
+                audio, mime, ext = voice.synthesize("hello world", engine="wyoming")
+                self.assertTrue(audio.startswith(b"RIFF"))
+                self.assertEqual(mime, "audio/wav")
+                self.assertEqual(ext, "wav")
+        finally:
+            srv.close()
+        self.assertIn("transcribe", seen)
+        self.assertIn("synthesize", seen)
+
+    def test_silero_openwakeword_and_hud_api(self):
+        import http.server
+        import urllib.request
+        import dashboard
+
+        pcm = struct.pack("<1024h", *([0] * 1024))
+        with mock.patch.object(voice, "_silero_vad_prob", return_value=0.91):
+            v = voice.detect_vad(pcm)
+            self.assertTrue(v.speaking)
+            self.assertGreater(v.prob, 0.9)
+        with mock.patch.object(voice, "_silero_vad_prob", return_value=None):
+            v2 = voice.detect_vad(pcm)
+            self.assertFalse(v2.speaking)
+
+        det = voice.OpenWakeWordDetector(threshold=0.5)
+        with mock.patch.object(det, "available", return_value=False):
+            self.assertEqual(det.predict(pcm), ("", 0.0))
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.H)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/hud", timeout=3) as r:
+                self.assertEqual(r.status, 200)
+                data = json.loads(r.read().decode("utf-8"))
+            self.assertTrue(data["ok"])
+            self.assertIn("voice", data)
+            self.assertIn("hyprland", data)
+            self.assertIn("runtimes", data)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
+

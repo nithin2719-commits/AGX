@@ -2234,7 +2234,7 @@ async function rcSend() {
 // ---------------------------------------------------------------- computer (#/computer)
 // Live readings of this machine (polled while the page is open) and a few
 // fixed controls. A slider being dragged is never overwritten by a poll.
-const PC = {d: null, gen: 0, drag: null, shotAt: 0};
+const PC = {d: null, hud: null, gen: 0, drag: null, shotAt: 0};
 const SEGS = 28;
 const gb = n => n >= 1e12 ? (n / 1e12).toFixed(1) + ' TB' : n >= 1e9 ? (n / 1e9).toFixed(n >= 1e11 ? 0 : 1) + ' GB' : Math.round(n / 1e6) + ' MB';
 const dur = s => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
@@ -2246,6 +2246,33 @@ function meter(key, label, icon, pct, value, note, level) {
   return `<div class="pm${level ? ' ' + level : ''}" data-k="${key}"><span class="pm-k">${ic(icon)}${label}</span>
     <span class="pm-bar" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct == null ? 0 : pct}">${segs}</span>
     <span class="pm-v"><b>${esc(value)}</b>${note ? `<small>${esc(note)}</small>` : ''}</span></div>`;
+}
+function pcHudRender() {
+  const el = $('#pchud'), h = PC.hud;
+  if (!el || !h) return;
+  const v = h.voice || {}, hy = h.hyprland || {}, rt = h.runtimes || {};
+  const st = v.state || 'idle';
+  const win = hy.window ? `${hy.window.class || 'win'}: ${hy.window.title || ''}` : `${hy.windows || 0} windows`;
+  const chips = [
+    ['Ext', !!h.chrome_ext],
+    ['bwrap', !!rt.bwrap],
+    ['uv', !!rt.uv],
+    ['docker', !!rt.docker],
+    ['Hyprland', !!hy.active],
+  ].map(([k, on]) => `<span class="pc-hud-chip${on ? ' on' : ''}">${esc(k)}: ${on ? 'on' : 'off'}</span>`).join('');
+  const traces = (h.traces || []).slice(0, 3).map(t =>
+    `<div>${esc(t.kind || 'trace')} · ${esc(t.name || t.detail || '')}${t.ms ? ` (${Math.round(t.ms)} ms)` : ''}</div>`
+  ).join('');
+  setHTML(el, `<div class="pc-hud-top">
+      <span class="pc-orb ${esc(st)}" aria-hidden="true"></span>
+      <div class="pc-hud-title">JARVIS HUD · ${esc(st)}<small>${esc(v.detail || win)}</small></div>
+      <div class="pc-hud-acts">
+        <button class="btn sm" data-do="hudTalk">Talk</button>
+        <button class="btn sm" data-do="hudBarge">Stop</button>
+      </div>
+    </div>
+    <div class="pc-hud-chips">${chips}</div>
+    ${traces ? `<div class="pc-hud-traces">${traces}</div>` : ''}`);
 }
 function pcRender() {
   const d = PC.d;
@@ -2287,11 +2314,17 @@ function pcRender() {
     $('img', shot).src = '/shot.png?t=' + d.shot;
     setText($('#pcshotat'), 'Screenshot · ' + new Date(d.shot * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
   }
+  pcHudRender();
 }
 function slideFill(el) { el.style.setProperty('--p', ((el.value - el.min) / (el.max - el.min) * 100) + '%'); }
 async function pcFetch() {
-  const j = await post({action: 'ws_computer'}).catch(() => null);
+  const [j, h] = await Promise.all([
+    post({action: 'ws_computer'}).catch(() => null),
+    post({action: 'ws_hud_state'}).catch(() => null),
+  ]);
+  if (h && h.ok) PC.hud = h;
   if (j && j.ok) { PC.d = j; pcRender(); }
+  else if (h && h.ok) pcHudRender();
 }
 async function pcLoad() {
   const gen = ++PC.gen;
@@ -2488,6 +2521,12 @@ const DO = {
     t.disabled = false;
     if (!j.ok) toast(j.msg || 'That did not work', true);
     else if (j.msg) toast(j.msg);
+    pcFetch();
+  },
+  hudTalk: () => { go('#/'); setTimeout(() => DO.mic(), 60); },
+  hudBarge: async () => {
+    stopSpeakAudio();
+    await post({action: 'ws_voice_barge'}).catch(() => {});
     pcFetch();
   },
   spScan: () => spLoad(true),
@@ -3366,7 +3405,7 @@ async function addFiles(list) {
         if (!TEXT_EXT.test(f.name) && !/^text\//.test(f.type) && buf.subarray(0, 8192).includes(0)) {
           let bin = '';
           for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
-          const r = await post('/action', {action: 'ws_file_analyze', name: f.name, data: btoa(bin)});
+          const r = await post({action: 'ws_file_analyze', name: f.name, data: btoa(bin)});
           if (!r || !r.ok) throw new Error((r && r.msg) || 'could not analyze file');
           text = r.text;
         } else {
@@ -3437,7 +3476,7 @@ async function speakReply(text) {
   const b = $('#cspeak');
   if (b) b.classList.add('speaking');
   try {
-    const r = await post('/action', {action: 'ws_voice_tts', text});
+    const r = await post({action: 'ws_voice_tts', text});
     if (r && r.ok && r.audio_b64) {
       const a = new Audio('data:' + (r.mime || 'audio/mpeg') + ';base64,' + r.audio_b64);
       VOICE.audio = a;
@@ -3486,7 +3525,7 @@ async function micStartRec() {
       let bin = '';
       const bytes = new Uint8Array(buf);
       for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      const r = await post('/action', {action: 'ws_voice_stt', audio_b64: btoa(bin), mime: blob.type || 'audio/webm'});
+      const r = await post({action: 'ws_voice_stt', audio_b64: btoa(bin), mime: blob.type || 'audio/webm'});
       if (r && r.ok && r.text) {
         const ta = $('#wsq');
         const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
@@ -3539,7 +3578,7 @@ DO.mic = () => {
   if (VOICE.rec || (VOICE.mediaRec && VOICE.mediaRec.state === 'recording')) { micStop(); return; }
   if (VOICE.audio || (window.speechSynthesis && window.speechSynthesis.speaking)) {
     stopSpeakAudio();
-    post('/action', {action: 'ws_voice_barge'}).catch(() => {});
+    post({action: 'ws_voice_barge'}).catch(() => {});
   }
   micStart();
 };

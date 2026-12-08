@@ -22,6 +22,7 @@ import os
 import queue
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -203,6 +204,8 @@ def status():
         tts_chain.append("kokoro")
     if _piper_ready():
         tts_chain.append("piper")
+    if _wyoming_url("tts"):
+        tts_chain.append("wyoming")
     if has_lai_tts:
         tts_chain.append("localai")
     if edge:
@@ -274,11 +277,71 @@ def pcm_rms(pcm_bytes):
     return math.sqrt(sum((x - mean) ** 2 for x in samples) / n)
 
 
+_SILERO_MODEL = None
+_SILERO_LOCK = threading.Lock()
+
+
+def _silero_vad_prob(pcm_bytes, rate=16000):
+    """Run Silero VAD probability when silero_vad + torch are installed; else None."""
+    global _SILERO_MODEL
+    if not _has_silero_vad() or len(pcm_bytes) < 512:
+        return None
+    try:
+        import torch  # type: ignore
+        with _SILERO_LOCK:
+            if _SILERO_MODEL is None:
+                from silero_vad import load_silero_vad  # type: ignore
+                _SILERO_MODEL = load_silero_vad(onnx=True)
+        n = len(pcm_bytes) // 2
+        floats = [x / 32768.0 for x in struct.unpack(f"<{n}h", pcm_bytes[: n * 2])]
+        win = 512 if rate >= 16000 else 256
+        tensor = torch.tensor(floats[-win:], dtype=torch.float32)
+        return float(_SILERO_MODEL(tensor, rate).item())
+    except Exception:
+        return None
+
+
 def detect_vad(pcm_bytes, rate=16000, threshold=450.0):
-    """Return VADFrame(speaking, rms, prob) using DC-removed RMS or Silero VAD if installed."""
+    """Return VADFrame(speaking, rms, prob) using Silero VAD when available or DC-removed RMS."""
     rms = pcm_rms(pcm_bytes)
+    prob = _silero_vad_prob(pcm_bytes, rate=rate)
+    if prob is not None:
+        return VADFrame(speaking=(prob >= 0.5), rms=rms, prob=prob)
     prob = min(1.0, rms / max(threshold * 2.0, 1.0))
     return VADFrame(speaking=(rms >= threshold), rms=rms, prob=prob)
+
+
+class OpenWakeWordDetector:
+    """Wrapper around openwakeword.model.Model with graceful fallback if unavailable."""
+
+    def __init__(self, threshold=0.5):
+        self.threshold = float(threshold)
+        self._model = None
+
+    def available(self):
+        return _has_openwakeword()
+
+    def predict(self, pcm_bytes):
+        """Return (wake_name, score) for a 16kHz s16le PCM chunk, or ('', 0.0)."""
+        if not self.available() or len(pcm_bytes) < 1280:
+            return "", 0.0
+        try:
+            import numpy as np  # type: ignore
+            if self._model is None:
+                from openwakeword.model import Model  # type: ignore
+                self._model = Model()
+            arr = np.frombuffer(pcm_bytes, dtype=np.int16)
+            scores = self._model.predict(arr) or {}
+            best_k, best_v = "", 0.0
+            for k, v in scores.items():
+                val = float(v)
+                if val > best_v:
+                    best_k, best_v = str(k), val
+            if best_v >= self.threshold:
+                return best_k, best_v
+        except Exception:
+            pass
+        return "", 0.0
 
 
 def _record_cmd(out_path, rate=16000):
@@ -437,6 +500,82 @@ def _multipart_audio_stt(url, api_key, model, audio_bytes, filename, content_typ
         raise RuntimeError(f"STT HTTP {e.code}: {msg}") from e
 
 
+def _parse_host_port(spec, default_port=10300):
+    s = re.sub(r"^(?:tcp|wyoming)://", "", (spec or "").strip())
+    if ":" in s:
+        h, _, p = s.rpartition(":")
+        return h or "127.0.0.1", int(p)
+    return s or "127.0.0.1", default_port
+
+
+def _wyoming_send(sock, ev_type, data=None, payload=b""):
+    header = {"type": ev_type}
+    if data:
+        header["data"] = data
+    if payload:
+        header["payload_length"] = len(payload)
+    line = (json.dumps(header, ensure_ascii=False) + "\n").encode("utf-8")
+    sock.sendall(line + payload)
+
+
+def _wyoming_recv(sock, buf=None):
+    if buf is None:
+        buf = bytearray()
+    while b"\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            return None
+        buf.extend(chunk)
+    nl = buf.index(b"\n")
+    hdr = json.loads(bytes(buf[:nl]).decode("utf-8", "replace"))
+    dlen = int(hdr.get("data_length") or 0)
+    plen = int(hdr.get("payload_length") or 0)
+    need = dlen + plen
+    head_end = nl + 1
+    while len(buf) - head_end < need:
+        chunk = sock.recv(max(4096, need - (len(buf) - head_end)))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    rest = bytes(buf[head_end:head_end + need])
+    del buf[:head_end + len(rest)]
+    if dlen and not hdr.get("data"):
+        try:
+            hdr["data"] = json.loads(rest[:dlen].decode("utf-8", "replace"))
+        except ValueError:
+            pass
+    hdr["payload"] = rest[dlen:dlen + plen] if plen else b""
+    return hdr
+
+
+def _stt_wyoming(audio_bytes, language=""):
+    addr = _wyoming_url("stt")
+    if not addr:
+        raise RuntimeError("AGX_WYOMING_STT is not set")
+    pcm, rate, width, chans = audio_bytes, 16000, 2, 1
+    if audio_bytes.startswith(b"RIFF"):
+        with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+            rate, width, chans = wf.getframerate(), wf.getsampwidth(), wf.getnchannels()
+            pcm = wf.readframes(wf.getnframes())
+    host, port = _parse_host_port(addr, 10300)
+    rx = bytearray()
+    with socket.create_connection((host, port), timeout=15) as sock:
+        _wyoming_send(sock, "transcribe", {"language": language} if language else {})
+        _wyoming_send(sock, "audio-start", {"rate": rate, "width": width, "channels": chans})
+        for off in range(0, len(pcm), 4096):
+            _wyoming_send(sock, "audio-chunk", {"rate": rate, "width": width, "channels": chans}, pcm[off:off + 4096])
+        _wyoming_send(sock, "audio-stop")
+        while True:
+            ev = _wyoming_recv(sock, rx)
+            if not ev:
+                break
+            if ev.get("type") == "transcript":
+                return ((ev.get("data") or {}).get("text") or "").strip()
+            if ev.get("type") == "error":
+                raise RuntimeError((ev.get("data") or {}).get("text") or "Wyoming STT error")
+    return ""
+
+
 def _stt_localai(audio_bytes, filename="audio.wav", content_type="audio/wav", language=""):
     m = next((mid for mid in providers.localai_models(include_audio=True)
               if re.search(r"whisper|stt|transcri", mid, re.I)), "whisper-1")
@@ -446,7 +585,7 @@ def _stt_localai(audio_bytes, filename="audio.wav", content_type="audio/wav", la
 
 def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
                model=DEFAULT_STT_MODEL, language="", engine="auto"):
-    """Transcribe audio bytes via local Whisper/LocalAI or Groq Whisper (`whisper-large-v3-turbo`)."""
+    """Transcribe audio bytes via local Whisper/LocalAI/Wyoming or Groq Whisper (`whisper-large-v3-turbo`)."""
     if not audio_bytes:
         return ""
     eng = (engine or "auto").lower()
@@ -462,6 +601,12 @@ def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
         except Exception:
             if eng == "whisper.cpp":
                 raise
+    if eng == "wyoming" or (eng in ("auto", "local") and _wyoming_url("stt")):
+        try:
+            return _stt_wyoming(audio_bytes, language=language)
+        except Exception:
+            if eng == "wyoming":
+                raise
     key = providers.key_for("groq")
     if eng in ("auto", "groq") and key:
         try:
@@ -470,7 +615,7 @@ def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
             raise RuntimeError(f"Groq {e}" if str(e).startswith("STT HTTP") else str(e)) from e
     if eng == "localai" or (eng in ("auto", "local") and providers.localai_up()):
         return _stt_localai(audio_bytes, filename=filename, content_type=content_type, language=language)
-    raise RuntimeError("No STT backend ready (install faster-whisper, start LocalAI, or set GROQ_API_KEY).")
+    raise RuntimeError("No STT backend ready (install faster-whisper, start LocalAI/Wyoming, or set GROQ_API_KEY).")
 
 
 def transcribe_file(path, model=DEFAULT_STT_MODEL, language="", engine="auto"):
@@ -624,6 +769,45 @@ def _tts_localai_bytes(text, voice="alloy"):
         return r.read(), "audio/wav", "wav"
 
 
+def _tts_wyoming_bytes(text, voice=""):
+    """Synthesize WAV bytes over Wyoming TCP protocol (`synthesize` -> audio-chunk* -> audio-stop)."""
+    addr = _wyoming_url("tts")
+    if not addr:
+        raise RuntimeError("AGX_WYOMING_TTS is not set")
+    host, port = _parse_host_port(addr, 10200)
+    data = {"text": text}
+    if voice:
+        data["voice"] = {"name": voice}
+    rate, width, chans = 22050, 2, 1
+    chunks = []
+    rx = bytearray()
+    with socket.create_connection((host, port), timeout=15) as sock:
+        _wyoming_send(sock, "synthesize", data)
+        while True:
+            ev = _wyoming_recv(sock, rx)
+            if not ev:
+                break
+            et = ev.get("type")
+            ed = ev.get("data") or {}
+            if et == "audio-start":
+                rate = int(ed.get("rate") or rate)
+                width = int(ed.get("width") or width)
+                chans = int(ed.get("channels") or chans)
+            elif et == "audio-chunk":
+                chunks.append(ev.get("payload") or b"")
+            elif et == "audio-stop":
+                break
+            elif et == "error":
+                raise RuntimeError(ed.get("text") or "Wyoming TTS error")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(chans)
+        wf.setsampwidth(width)
+        wf.setframerate(rate)
+        wf.writeframes(b"".join(chunks))
+    return buf.getvalue(), "audio/wav", "wav"
+
+
 def synthesize(text, engine="auto", voice=""):
     """Synthesize speech audio. Returns (bytes, content_type, ext)."""
     spoken = clean_for_speech(text)
@@ -638,6 +822,8 @@ def synthesize(text, engine="auto", voice=""):
             order.append("kokoro")
         if _piper_ready():
             order.append("piper")
+        if _wyoming_url("tts"):
+            order.append("wyoming")
         if os.environ.get("AGX_LOCALAI_TTS") == "1" and providers.localai_up():
             order.append("localai")
         order.extend(["edge", "groq", "espeak"])
@@ -649,6 +835,8 @@ def synthesize(text, engine="auto", voice=""):
                 return _tts_kokoro_bytes(spoken, voice or DEFAULT_KOKORO_VOICE)
             if eng == "piper":
                 return _tts_piper_bytes(spoken, voice or DEFAULT_PIPER_VOICE)
+            if eng == "wyoming":
+                return _tts_wyoming_bytes(spoken, voice)
             if eng == "localai":
                 return _tts_localai_bytes(spoken, voice or "alloy")
             if eng in ("edge", "edge-tts"):

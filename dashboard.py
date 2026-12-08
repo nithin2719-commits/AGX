@@ -902,6 +902,9 @@ class H(http.server.BaseHTTPRequestHandler):
                                    "settings": settings(), "who": who(), "cycle": last_cycle(),
                                    "ext_connected": browser.ext_connected()}).encode(),
                        "application/json")
+        elif u.path == "/api/hud":
+            import hud
+            self._send(json.dumps(hud.snapshot()).encode(), "application/json")
         elif u.path == "/graph":
             # Serve a project's graphify visualisation so the GRAPH button has
             # somewhere to lead. Without this the graph is built and never seen.

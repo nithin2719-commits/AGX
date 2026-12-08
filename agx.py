@@ -3204,8 +3204,17 @@ def main(argv):
     elif cmd == "voice":
         cmd_voice(sub)
     elif cmd == "hud":
-        import hud
-        print(json.dumps(hud.snapshot(), indent=2))
+        if any(a in ("--gui", "--window", "-g") for a in sub):
+            import subprocess
+            venv_py = os.path.join(HERE, ".venv", "bin", "python")
+            py = venv_py if os.path.isfile(venv_py) else sys.executable
+            subprocess.Popen([py, os.path.join(HERE, "scripts", "agx_hud_win.py")],
+                             start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("AGX JARVIS HUD launched.")
+        else:
+            import hud
+            print(json.dumps(hud.snapshot(), indent=2))
     else:
         one_shot(be, args.model, " ".join(rest))
 

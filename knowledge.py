@@ -6,6 +6,7 @@ SQLite FTS5 and `fileanalyze.py` so every file format (Markdown, source code, PD
 DOCX, CSV, HTML) inside an AGX project or workspace folder is indexed locally with
 zero cloud dependency.
 """
+import importlib.util
 import json
 import math
 import os
@@ -284,4 +285,106 @@ def search(query, project=None, root=None, top_k=6, auto_index=True):
             "snippet": r["content"][:900],
         })
     scored.sort(key=lambda x: x["score"], reverse=True)
+    chroma_hits = _chroma_query(query, db_file, top_k=top_k)
+    if chroma_hits:
+        by_key = {(h["path"], h["chunk"]): h for h in scored}
+        for ch in chroma_hits:
+            k = (ch["path"], ch["chunk"])
+            if k in by_key:
+                by_key[k]["score"] = round(by_key[k]["score"] + ch["score"], 4)
+            else:
+                scored.append(ch)
+        scored.sort(key=lambda x: x["score"], reverse=True)
     return {"ok": True, "query": query, "hits": scored[:top_k]}
+
+
+def _chroma_dir(db_file):
+    return os.path.join(os.path.dirname(db_file), "chroma")
+
+
+def _chroma_client(db_file):
+    if importlib.util.find_spec("chromadb") is None:
+        return None
+    import chromadb
+    os.makedirs(_chroma_dir(db_file), exist_ok=True)
+    return chromadb.PersistentClient(path=_chroma_dir(db_file))
+
+
+def _chroma_query(query, db_file, top_k=6, embed_fn=None):
+    """Best-effort semantic boost via ChromaDB using LocalAI embeddings (zero external downloads offline)."""
+    if importlib.util.find_spec("chromadb") is None:
+        return []
+    if embed_fn is None:
+        try:
+            import providers
+            if not providers.localai_up():
+                return []
+            embed_fn = providers.localai_embeddings
+        except Exception:
+            return []
+    try:
+        vecs = embed_fn([query])
+        if not vecs or not vecs[0]:
+            return []
+        client = _chroma_client(db_file)
+        if client is None:
+            return []
+        col = client.get_or_create_collection("agx_kb")
+        if col.count() <= 0:
+            return []
+        res = col.query(query_embeddings=[vecs[0]], n_results=max(1, min(top_k, col.count())))
+        docs = (res.get("documents") or [[]])[0]
+        metas = (res.get("metadatas") or [[]])[0]
+        dists = (res.get("distances") or [[]])[0]
+        out = []
+        for idx, doc in enumerate(docs):
+            meta = metas[idx] if idx < len(metas) and isinstance(metas[idx], dict) else {}
+            dist = float(dists[idx]) if idx < len(dists) and dists[idx] is not None else 1.0
+            sim = round(max(0.05, 1.5 / (1.0 + max(0.0, dist))), 4)
+            out.append({
+                "path": meta.get("path", ""),
+                "heading": meta.get("heading", ""),
+                "chunk": int(meta.get("chunk", 0)),
+                "score": sim,
+                "snippet": (doc or "")[:900],
+            })
+        return [h for h in out if h["path"]]
+    except Exception:
+        return []
+
+
+def chroma_sync(project=None, root=None, embed_fn=None, limit=256):
+    """Sync indexed SQLite chunks into ChromaDB using LocalAI (or custom) embeddings."""
+    if importlib.util.find_spec("chromadb") is None:
+        return {"ok": False, "error": "chromadb not installed", "synced": 0}
+    if embed_fn is None:
+        import providers
+        if not providers.localai_up():
+            return {"ok": False, "error": "LocalAI offline", "synced": 0}
+        embed_fn = providers.localai_embeddings
+    db_file, _ = _db_path(project=project, root=root)
+    if not os.path.isfile(db_file):
+        return {"ok": False, "error": "knowledge index empty", "synced": 0}
+    conn = _open(db_file)
+    try:
+        rows = conn.execute(
+            "SELECT path, chunk_idx, heading, content FROM chunks LIMIT ?", (max(1, int(limit)),)
+        ).fetchall()
+    finally:
+        conn.close()
+    if not rows:
+        return {"ok": True, "synced": 0}
+    texts = [f"{r['path']}\n{r['heading'] or ''}\n{r['content']}"[:3500] for r in rows]
+    vecs = embed_fn(texts)
+    if not vecs or len(vecs) != len(rows):
+        return {"ok": False, "error": "embedding mismatch", "synced": 0}
+    client = _chroma_client(db_file)
+    col = client.get_or_create_collection("agx_kb")
+    col.upsert(
+        ids=[f"{r['path']}::{r['chunk_idx']}" for r in rows],
+        embeddings=vecs,
+        documents=[r["content"][:2000] for r in rows],
+        metadatas=[{"path": r["path"], "heading": r["heading"] or "", "chunk": int(r["chunk_idx"])} for r in rows],
+    )
+    return {"ok": True, "synced": len(rows), "chroma_dir": _chroma_dir(db_file)}
+

@@ -122,25 +122,143 @@ async function ensureWindowVisible(tab, opts = {}) {
   return (await chrome.tabs.get(tab.id).catch(() => tab)) || tab;
 }
 
-function injectBarInPage(autoMode) {
-  if (!document.documentElement) return;
-  let bar = document.getElementById('__agx_session_bar');
-  if (!bar) {
-    bar = document.createElement('div');
-    bar.id = '__agx_session_bar';
-    document.documentElement.appendChild(bar);
+function installAgxVisuals(autoMode, label = '', busy = false) {
+  if (!document.documentElement) return null;
+  const host = document.head || document.documentElement;
+  if (!document.getElementById('__agx_style')) {
+    const st = document.createElement('style');
+    st.id = '__agx_style';
+    st.textContent = `
+      @keyframes __agx_shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+      @keyframes __agx_pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.75)}}
+      @keyframes __agx_ripple{0%{transform:translate(-50%,-50%) scale(.3);opacity:.95}100%{transform:translate(-50%,-50%) scale(2.15);opacity:0}}
+    `;
+    host.appendChild(st);
   }
-  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;width:100vw;height:3px;pointer-events:none;z-index:2147483647;'
-    + 'background:linear-gradient(90deg,#38bdf8,#2563eb,#38bdf8);box-shadow:0 0 12px rgba(56,189,248,.9);';
-  let pill = bar.querySelector('span');
-  if (!pill) {
-    pill = document.createElement('span');
-    bar.appendChild(pill);
-  }
-  pill.textContent = autoMode ? 'AGX · AUTO' : 'AGX';
-  pill.style.cssText = 'position:fixed;top:3px;right:12px;font:600 10px/1.3 system-ui,sans-serif;'
-    + 'padding:1px 7px;border-bottom-left-radius:6px;border-bottom-right-radius:6px;'
-    + 'background:#2563eb;color:#fff;box-shadow:0 2px 6px rgba(37,99,235,.45);letter-spacing:.04em;';
+
+  const clear = () => {
+    for (const id of ['__agx_badges', '__agx_session_bar', '__agx_cursor', '__agx_target_ring']) {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    }
+    delete window.__agxCursorPt;
+  };
+
+  const setBar = (auto = true, txt = '', working = false) => {
+    let bar = document.getElementById('__agx_session_bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = '__agx_session_bar';
+      document.documentElement.appendChild(bar);
+    }
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;width:100vw;height:3px;pointer-events:none;z-index:2147483647;'
+      + (working
+        ? 'background:linear-gradient(90deg,#0284c7,#38bdf8,#93c5fd,#38bdf8,#0284c7);background-size:200% 100%;animation:__agx_shimmer 1.1s linear infinite;box-shadow:0 0 14px rgba(56,189,248,.95),0 1px 8px rgba(37,99,235,.65);'
+        : 'background:linear-gradient(90deg,#2563eb,#38bdf8,#2563eb);box-shadow:0 0 10px rgba(56,189,248,.8);');
+
+    let pill = document.getElementById('__agx_pill');
+    if (!pill) {
+      pill = document.createElement('span');
+      pill.id = '__agx_pill';
+      bar.appendChild(pill);
+    }
+    pill.style.cssText = 'position:fixed;top:3px;right:12px;display:inline-flex;align-items:center;gap:6px;'
+      + 'font:600 10.5px/1.3 system-ui,sans-serif;padding:3px 10px 4px;border-bottom-left-radius:8px;border-bottom-right-radius:8px;'
+      + 'background:rgba(7,12,24,.9);backdrop-filter:blur(8px);color:#e0f2fe;border:1px solid rgba(56,189,248,.52);border-top:0;'
+      + 'box-shadow:0 6px 16px rgba(2,6,23,.55),0 0 12px rgba(37,99,235,.35);letter-spacing:.03em;white-space:nowrap;';
+
+    let dot = pill.querySelector('i');
+    let msg = pill.querySelector('b');
+    if (!dot) {
+      dot = document.createElement('i');
+      msg = document.createElement('b');
+      msg.style.cssText = 'font-weight:600;';
+      pill.appendChild(dot);
+      pill.appendChild(msg);
+    }
+    dot.style.cssText = 'display:inline-block;width:6px;height:6px;border-radius:50%;'
+      + (working
+        ? 'background:#38bdf8;box-shadow:0 0 8px #38bdf8;animation:__agx_pulse 0.85s ease-in-out infinite;'
+        : 'background:#60a5fa;box-shadow:0 0 6px rgba(96,165,250,.7);');
+    const modeTag = auto ? 'AGX · AUTO' : 'AGX · MANUAL';
+    msg.textContent = txt ? `${modeTag} · ${txt}` : `${modeTag} · Active`;
+  };
+
+  const moveCursor = (x, y, opts = {}) => {
+    if (x == null || y == null || !document.documentElement) return;
+    const prev = window.__agxCursorPt || {x: Math.round(innerWidth * 0.5), y: Math.round(innerHeight * 0.34)};
+    let c = document.getElementById('__agx_cursor');
+    if (!c) {
+      c = document.createElement('div');
+      c.id = '__agx_cursor';
+      c.innerHTML = '<svg width="24" height="24" viewBox="0 0 24 24" style="display:block;filter:drop-shadow(0 2px 6px rgba(37,99,235,.75))">'
+        + '<path d="M3.5 2.5L19 12.2l-6.6 1.6 3.5 6.8-2.6 1.3-3.5-6.8-4.8 4.4z" fill="#38bdf8" stroke="#070b12" stroke-width="1.8" stroke-linejoin="round"/>'
+        + '<path d="M5.4 5.2l9.2 6-4.2 1.1" fill="none" stroke="#e0f2fe" stroke-width="1" opacity=".7"/></svg>'
+        + '<span id="__agx_cursor_tag" style="position:absolute;left:18px;top:17px;padding:2px 8px;border-radius:999px;'
+        + 'background:rgba(7,12,24,.92);border:1px solid rgba(56,189,248,.6);color:#bae6fd;'
+        + 'font:600 10px/1.2 system-ui,sans-serif;white-space:nowrap;box-shadow:0 4px 12px rgba(2,6,23,.65);letter-spacing:.02em;"></span>';
+      document.documentElement.appendChild(c);
+    }
+    const tag = c.querySelector('#__agx_cursor_tag');
+    if (tag) {
+      const lbl = (opts.label || (opts.click ? 'Click' : 'Move')).slice(0, 26);
+      tag.textContent = 'AGX · ' + lbl;
+    }
+    if (window.__agxCursorFade) clearTimeout(window.__agxCursorFade);
+    c.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;will-change:transform,opacity;'
+      + `opacity:1;transform:translate3d(${Math.round(prev.x)}px,${Math.round(prev.y)}px,0);`
+      + 'transition:transform 230ms cubic-bezier(.22,1,.36,1),opacity 320ms ease;';
+    c.getBoundingClientRect();
+    const go = () => {
+      c.style.transform = `translate3d(${Math.round(x)}px,${Math.round(y)}px,0)`;
+      window.__agxCursorPt = {x, y};
+    };
+    if (!document.hidden) requestAnimationFrame(go);
+    else setTimeout(go, 12);
+
+    if (opts.rect && opts.rect.width > 1 && opts.rect.height > 1) {
+      let box = document.getElementById('__agx_target_ring');
+      if (!box) {
+        box = document.createElement('div');
+        box.id = '__agx_target_ring';
+        document.documentElement.appendChild(box);
+      }
+      const r = opts.rect;
+      box.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border-radius:8px;'
+        + 'border:2px solid rgba(56,189,248,.92);background:rgba(56,189,248,.09);'
+        + 'box-shadow:0 0 0 3px rgba(56,189,248,.16),0 0 18px rgba(56,189,248,.45);opacity:1;transition:opacity 280ms ease;'
+        + `left:${Math.round(r.left - 3)}px;top:${Math.round(r.top - 3)}px;`
+        + `width:${Math.round(r.width + 6)}px;height:${Math.round(r.height + 6)}px;`;
+      if (window.__agxRingFade) clearTimeout(window.__agxRingFade);
+      window.__agxRingFade = setTimeout(() => {
+        const cur = document.getElementById('__agx_target_ring');
+        if (cur) cur.style.opacity = '0';
+      }, 950);
+    }
+
+    if (opts.click) {
+      [0, 90].forEach((delay, idx) => {
+        setTimeout(() => {
+          const w = document.createElement('div');
+          w.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border-radius:50%;'
+            + `width:28px;height:28px;left:${Math.round(x)}px;top:${Math.round(y)}px;`
+            + `border:${idx === 0 ? '2px solid #38bdf8' : '1.5px solid #93c5fd'};`
+            + 'animation:__agx_ripple 420ms cubic-bezier(.16,1,.3,1) forwards;';
+          document.documentElement.appendChild(w);
+          setTimeout(() => w.remove(), 460);
+        }, delay);
+      });
+    }
+
+    window.__agxCursorFade = setTimeout(() => {
+      const cur = document.getElementById('__agx_cursor');
+      if (cur) cur.style.opacity = '0.28';
+    }, 3400);
+  };
+
+  window.__agxUI = {setBar, moveCursor, clear};
+  setBar(autoMode, label, busy);
+
   if (!window.__agxResizeHook) {
     window.__agxResizeHook = true;
     const clearStale = () => {
@@ -154,13 +272,18 @@ function injectBarInPage(autoMode) {
       if (!document.hidden) clearStale();
     }, {passive: true});
   }
+  return true;
 }
 
 function clearBarInPage() {
-  const b = document.getElementById('__agx_badges');
-  if (b) b.remove();
-  const s = document.getElementById('__agx_session_bar');
-  if (s) s.remove();
+  if (window.__agxUI && typeof window.__agxUI.clear === 'function') {
+    window.__agxUI.clear();
+    return;
+  }
+  for (const id of ['__agx_badges', '__agx_session_bar', '__agx_cursor', '__agx_target_ring']) {
+    const el = document.getElementById(id);
+    if (el) el.remove();
+  }
 }
 
 async function pageSnapshot(maxN, autoMode = true) {
@@ -173,8 +296,6 @@ async function pageSnapshot(maxN, autoMode = true) {
   });
   const oldB = document.getElementById('__agx_badges');
   if (oldB) oldB.remove();
-  const oldBar = document.getElementById('__agx_session_bar');
-  if (oldBar) oldBar.remove();
   const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],'
     + '[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],'
     + '[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
@@ -203,7 +324,7 @@ async function pageSnapshot(maxN, autoMode = true) {
   };
   for (const el of document.querySelectorAll(sel)) {
     if (out.length >= maxN * 3) break;
-    if (el.closest('#__agx_session_bar,#__agx_badges,#__agx_cursor')) continue;
+    if (el.closest('#__agx_session_bar,#__agx_badges,#__agx_cursor,#__agx_target_ring')) continue;
     if (seen.has(el) || el.closest('[aria-hidden=true]') || (el.disabled && el.tagName !== 'A')) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) continue;
@@ -242,28 +363,7 @@ async function pageSnapshot(maxN, autoMode = true) {
   const mainText = main ? tidy(main.innerText) : '';
   const text = mainText.length > 400 ? mainText : tidy(document.body ? document.body.innerText : '');
   if (document.documentElement) {
-    let bar = document.getElementById('__agx_session_bar');
-    if (!bar) {
-      bar = document.createElement('div');
-      bar.id = '__agx_session_bar';
-      document.documentElement.appendChild(bar);
-    }
-    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;width:100vw;height:3px;pointer-events:none;z-index:2147483647;'
-      + 'background:linear-gradient(90deg,#38bdf8,#2563eb,#38bdf8);box-shadow:0 0 12px rgba(56,189,248,.9);';
-    let pill = bar.querySelector('span');
-    if (!pill) { pill = document.createElement('span'); bar.appendChild(pill); }
-    pill.textContent = autoMode ? 'AGX · AUTO' : 'AGX';
-    pill.style.cssText = 'position:fixed;top:3px;right:12px;font:600 10px/1.3 system-ui,sans-serif;'
-      + 'padding:1px 7px;border-bottom-left-radius:6px;border-bottom-right-radius:6px;'
-      + 'background:#2563eb;color:#fff;box-shadow:0 2px 6px rgba(37,99,235,.45);letter-spacing:.04em;';
-    if (!window.__agxResizeHook) {
-      window.__agxResizeHook = true;
-      window.addEventListener('resize', () => {
-        const stale = document.getElementById('__agx_badges');
-        if (stale) stale.remove();
-      }, {passive: true});
-    }
-
+    if (window.__agxUI) window.__agxUI.setBar(autoMode, '', false);
     const box = document.createElement('div');
     box.id = '__agx_badges';
     box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';
@@ -272,7 +372,7 @@ async function pageSnapshot(maxN, autoMode = true) {
       const b = document.createElement('span');
       b.textContent = String(n + 1);
       b.style.cssText = 'position:fixed;font:600 10px/1 monospace;padding:1px 4px;border-radius:3px;'
-        + 'background:#0284c7;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.45);'
+        + 'background:#0284c7;color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.5);'
         + 'left:' + Math.max(0, Math.round(i.rect.left)) + 'px;top:' + Math.max(0, Math.round(i.rect.top - 12)) + 'px;';
       box.appendChild(b);
     });
@@ -290,29 +390,9 @@ async function pageSnapshot(maxN, autoMode = true) {
 }
 
 function pageAct(cmd) {
-  const showCursor = (x, y, doClick) => {
-    let c = document.getElementById('__agx_cursor');
-    if (!c) {
-      c = document.createElement('div');
-      c.id = '__agx_cursor';
-      c.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:22px;height:22px;'
-        + 'margin:-3px 0 0 -3px;transition:left 180ms cubic-bezier(.22,1,.36,1),top 180ms cubic-bezier(.22,1,.36,1);';
-      c.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24">'
-        + '<path d="M4 2l14 10-6.2 1.4L15 20l-2.6 1.2-3.2-6.6L4 18z" fill="#38bdf8" stroke="#0f172a" stroke-width="1.6"/></svg>';
-      document.documentElement.appendChild(c);
-    }
-    c.style.left = x + 'px'; c.style.top = y + 'px';
-    if (doClick) {
-      const r = document.createElement('div');
-      r.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;width:28px;height:28px;'
-        + 'border-radius:50%;border:2px solid #38bdf8;left:' + (x - 14) + 'px;top:' + (y - 14) + 'px;'
-        + 'transform:scale(.4);opacity:1;transition:transform 320ms ease-out,opacity 320ms ease-out;';
-      document.documentElement.appendChild(r);
-      requestAnimationFrame(() => { r.style.transform = 'scale(1.6)'; r.style.opacity = '0'; });
-      setTimeout(() => r.remove(), 360);
-    }
+  const showCursor = (x, y, doClick, label, rect) => {
+    if (window.__agxUI) window.__agxUI.moveCursor(x, y, {click: doClick, label, rect});
   };
-
   const screenPt = (cx, cy) => ({
     screenX: Math.round((window.screenX || 0) + ((window.outerWidth - window.innerWidth) / 2) + cx),
     screenY: Math.round((window.screenY || 0) + (window.outerHeight - window.innerHeight) + cy),
@@ -321,6 +401,7 @@ function pageAct(cmd) {
   const act = cmd.action;
   if (act === 'scroll') {
     const d = cmd.direction || 'down', amt = cmd.amount || Math.round(innerHeight * 0.75);
+    showCursor(Math.round(innerWidth * 0.5), d === 'up' ? Math.round(innerHeight * 0.28) : Math.round(innerHeight * 0.72), false, 'Scroll ' + d);
     if (d === 'top') scrollTo(0, 0);
     else if (d === 'bottom') scrollTo(0, document.documentElement.scrollHeight);
     else scrollBy(0, d === 'up' ? -amt : amt);
@@ -328,16 +409,17 @@ function pageAct(cmd) {
   }
   if (act === 'click' || act === 'hover') {
     let el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
-    let cx = cmd.x, cy = cmd.y;
+    let cx = cmd.x, cy = cmd.y, rect = null;
     if (el) {
       el.scrollIntoView({block: 'center', inline: 'center'});
       const r = el.getBoundingClientRect();
+      rect = {left: r.left, top: r.top, width: r.width, height: r.height};
       cx = r.left + r.width / 2; cy = r.top + r.height / 2;
     } else if (cx != null && cy != null) {
       el = document.elementFromPoint(cx, cy);
     }
     if (cx == null || cy == null) return {error: 'element not found'};
-    showCursor(cx, cy, act === 'click');
+    showCursor(cx, cy, act === 'click', act === 'click' ? 'Click' : 'Hover', rect);
     if (el) {
       for (const evName of (act === 'click' ? ['mouseover', 'mousemove', 'mousedown', 'mouseup'] : ['mouseover', 'mousemove'])) {
         el.dispatchEvent(new MouseEvent(evName, {bubbles: true, cancelable: true, clientX: cx, clientY: cy, view: window}));
@@ -355,7 +437,7 @@ function pageAct(cmd) {
     el.scrollIntoView({block: 'center'});
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    showCursor(cx, cy, true);
+    showCursor(cx, cy, true, 'Type', {left: r.left, top: r.top, width: r.width, height: r.height});
     el.focus();
     const val = cmd.text || '';
     if (el.isContentEditable) {
@@ -381,7 +463,8 @@ function pageAct(cmd) {
     if (!el) return {error: 'element not found'};
     el.scrollIntoView({block: 'center'});
     const r = el.getBoundingClientRect();
-    showCursor(r.left + r.width / 2, r.top + r.height / 2, true);
+    showCursor(r.left + r.width / 2, r.top + r.height / 2, true, act === 'select' ? 'Select' : 'Toggle',
+               {left: r.left, top: r.top, width: r.width, height: r.height});
     if (act === 'select') {
       if (el.tagName !== 'SELECT') return {error: 'element is not a <select>'};
       const want = String(cmd.option || cmd.text || '').toLowerCase();
@@ -481,30 +564,8 @@ async function cdpType(tabId, x, y, text, submit) {
 }
 
 async function pageLocate(cmd) {
-  const showCursor = (x, y, doClick) => {
-    let c = document.getElementById('__agx_cursor');
-    if (!c) {
-      c = document.createElement('div');
-      c.id = '__agx_cursor';
-      c.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:22px;height:22px;'
-        + 'margin:-3px 0 0 -3px;transition:left 180ms cubic-bezier(.22,1,.36,1),top 180ms cubic-bezier(.22,1,.36,1);';
-      c.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24">'
-        + '<path d="M4 2l14 10-6.2 1.4L15 20l-2.6 1.2-3.2-6.6L4 18z" fill="#38bdf8" stroke="#0f172a" stroke-width="1.6"/></svg>';
-      document.documentElement.appendChild(c);
-    }
-    c.style.left = x + 'px'; c.style.top = y + 'px';
-    if (doClick) {
-      const r = document.createElement('div');
-      r.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;width:28px;height:28px;'
-        + 'border-radius:50%;border:2px solid #38bdf8;left:' + (x - 14) + 'px;top:' + (y - 14) + 'px;'
-        + 'transform:scale(.4);opacity:1;transition:transform 320ms ease-out,opacity 320ms ease-out;';
-      document.documentElement.appendChild(r);
-      requestAnimationFrame(() => { r.style.transform = 'scale(1.6)'; r.style.opacity = '0'; });
-      setTimeout(() => r.remove(), 360);
-    }
-  };
   let el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
-  let cx = cmd.x, cy = cmd.y;
+  let cx = cmd.x, cy = cmd.y, rect = null;
   if (el) {
     if (cmd.action === 'type' && (el.type || '').toLowerCase() === 'password') {
       return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
@@ -520,11 +581,13 @@ async function pageLocate(cmd) {
     const rects = el.getClientRects ? el.getClientRects() : null;
     const r = (rects && rects.length && rects[0].width > 1 && rects[0].height > 1)
       ? rects[0] : el.getBoundingClientRect();
+    rect = {left: r.left, top: r.top, width: r.width, height: r.height};
     cx = Math.round(r.left + r.width / 2);
     cy = Math.round(r.top + r.height / 2);
   }
   if (cx == null || cy == null) return {error: 'element not found'};
-  showCursor(cx, cy, cmd.action !== 'hover');
+  const lbl = cmd.action === 'type' ? 'Type' : (cmd.action === 'hover' ? 'Hover' : 'Click');
+  if (window.__agxUI) window.__agxUI.moveCursor(cx, cy, {click: cmd.action !== 'hover', label: lbl, rect});
   return {
     cx, cy,
     screenX: Math.round((window.screenX || 0) + ((window.outerWidth - window.innerWidth) / 2) + cx),
@@ -602,6 +665,12 @@ async function ensureTabGroup(tab, cfg) {
       await chrome.tabs.group({groupId: gid, tabIds: [tab.id]});
     }
     windowGroups.set(winId, gid);
+    // Keep only the current working tab inside the AGX group
+    const grpTabs = await chrome.tabs.query({groupId: gid}).catch(() => []);
+    const staleIds = grpTabs.filter(t => t.id !== tab.id).map(t => t.id);
+    if (staleIds.length && chrome.tabs.ungroup) {
+      await chrome.tabs.ungroup(staleIds).catch(() => {});
+    }
     await chrome.tabGroups.update(gid, {
       title: 'AGX',
       color: 'blue',
@@ -611,11 +680,24 @@ async function ensureTabGroup(tab, cfg) {
 }
 
 async function markSessionTab(tab, cfg) {
-  if (tab && tab.id != null) {
-    sessionTabs.add(tab.id);
-    await saveSessionTabs();
-    if (!isInternalUrl(tab.url)) await ensureTabGroup(tab, cfg);
+  if (!tab || tab.id == null) return;
+  const stale = [...sessionTabs].filter(tid => tid !== tab.id);
+  for (const tid of stale) {
+    sessionTabs.delete(tid);
+    await chrome.scripting.executeScript({target: {tabId: tid}, func: clearBarInPage}).catch(() => {});
   }
+  sessionTabs.add(tab.id);
+  await saveSessionTabs();
+  if (!isInternalUrl(tab.url)) await ensureTabGroup(tab, cfg);
+}
+
+async function ensurePageVisuals(tabId, cfg, label = '', busy = false) {
+  if (tabId == null) return;
+  await chrome.scripting.executeScript({
+    target: {tabId},
+    func: installAgxVisuals,
+    args: [!!(cfg && cfg.autoMode), label, !!busy],
+  }).catch(() => {});
 }
 
 async function syncSessionBar(tabId, clearBadgesFirst = false) {
@@ -633,11 +715,7 @@ async function syncSessionBar(tabId, clearBadgesFirst = false) {
       func: () => { const b = document.getElementById('__agx_badges'); if (b) b.remove(); },
     }).catch(() => {});
   }
-  await chrome.scripting.executeScript({
-    target: {tabId},
-    func: injectBarInPage,
-    args: [!!cfg.autoMode],
-  }).catch(() => {});
+  await ensurePageVisuals(tabId, cfg, '', false);
 }
 
 async function clearAllSessionBars() {
@@ -653,9 +731,31 @@ async function clearAllSessionBars() {
   await saveSessionTabs();
 }
 
+function stepLabel(cmd) {
+  const a = cmd && cmd.action;
+  if (a === 'read') return 'Reading page';
+  if (a === 'find') return 'Searching text';
+  if (a === 'click') return 'Clicking' + (cmd.ref ? ' [' + cmd.ref + ']' : '');
+  if (a === 'hover') return 'Hovering' + (cmd.ref ? ' [' + cmd.ref + ']' : '');
+  if (a === 'type') return 'Typing' + (cmd.ref ? ' [' + cmd.ref + ']' : '');
+  if (a === 'scroll') return 'Scrolling ' + (cmd.direction || 'down');
+  if (a === 'open') return 'Opening page';
+  if (a === 'press') return 'Key ' + (cmd.key || cmd.text || 'Enter');
+  if (a === 'select') return 'Selecting option';
+  if (a === 'check') return 'Toggling control';
+  if (a === 'screenshot') return 'Capturing view';
+  if (a === 'back' || a === 'forward' || a === 'reload') return 'Navigating';
+  return 'Working';
+}
+
 async function runCmd(cmd, cfg) {
   const act = cmd.action;
+  const lbl = stepLabel(cmd);
   let tab = await activeTab();
+  if (tab && !isInternalUrl(tab.url) && !['tabs', 'close_tab', 'wait', 'tab'].includes(act) && !(act === 'open' && cmd.new_tab)) {
+    await markSessionTab(tab, cfg);
+    await ensurePageVisuals(tab.id, cfg, lbl, true);
+  }
   if (act === 'show' && tab) {
     tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
   } else if (act === 'open') {
@@ -715,7 +815,7 @@ async function runCmd(cmd, cfg) {
   } else if (act === 'screenshot' && tab) {
     tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
     await markSessionTab(tab, cfg);
-    await syncSessionBar(tab.id, false);
+    await syncSessionBar(tab.id, true);
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {format: 'png'});
     return {image_data_url: dataUrl, url: tab.url, title: tab.title, via: 'chrome-extension'};
   }
@@ -724,6 +824,7 @@ async function runCmd(cmd, cfg) {
     if (isInternalUrl(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
     tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
     await markSessionTab(tab, cfg);
+    await ensurePageVisuals(tab.id, cfg, lbl, true);
     try { await ensureDebugger(tab.id); } catch {}
     const locRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageLocate, args: [cmd]});
     const loc = locRes && locRes[0] && locRes[0].result;
@@ -748,6 +849,8 @@ async function runCmd(cmd, cfg) {
   } else if (['scroll', 'select', 'check'].includes(act) && tab) {
     if (isInternalUrl(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
     tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
+    await markSessionTab(tab, cfg);
+    await ensurePageVisuals(tab.id, cfg, lbl, true);
     const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
     const r0 = res && res[0] && res[0].result;
     if (r0 && r0.error) return r0;
@@ -768,11 +871,13 @@ async function runCmd(cmd, cfg) {
       ...extra,
     };
   }
+  await ensurePageVisuals(tab.id, cfg, lbl, true);
   const snapRes = await withTimeout(chrome.scripting.executeScript({
     target: {tabId: tab.id},
     func: pageSnapshot,
     args: [120, !!(cfg && cfg.autoMode)],
   }), 6000, []);
+  await ensurePageVisuals(tab.id, cfg, '', false);
   const s = (snapRes && snapRes[0] && snapRes[0].result) || {};
   if (act === 'find') {
     const q = (cmd.text || '').toLowerCase();

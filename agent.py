@@ -207,7 +207,7 @@ TOOLS = {
     "crew_run": _fn("crew_run", "Run a sequential multi-specialist agent crew (Researcher -> Builder -> Reviewer, or custom roles) "
                     "passing structured handoffs cleanly to solve complex analysis/planning tasks.",
                     {"goal": {"type": "string", "description": "overall objective for the crew"},
-                     "preset": {"type": "string", "enum": ["research_build_review", "code_audit", "ctf_triage"]},
+                     "preset": {"type": "string", "enum": ["research_build_review", "code_audit", "ctf_triage", "debate"]},
                      "roles": {"type": "array", "items": {"type": "string"}, "description": "optional custom role names"}}, ["goal"]),
 }
 # Plan mode: look, never touch.
@@ -931,7 +931,7 @@ def is_safe_command(command):
     return bool(_SAFE_READONLY_RE.match(c))
 
 
-def run_command(command, root=None, timeout=120):
+def run_command(command, root=None, timeout=120, sandbox=False):
     """Run a shell command in `root`; output and exit code. Never interactive."""
     import signal
     root = root or os.getcwd()
@@ -941,8 +941,18 @@ def run_command(command, root=None, timeout=120):
     if is_dangerous_command(command):
         return {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
     timeout = max(1, min(int(timeout or 120), 600))
+    use_sandbox = bool(sandbox or os.environ.get("AGX_SANDBOX_CMDS") == "1") and bool(shutil.which("bwrap"))
+    if use_sandbox:
+        real_root = os.path.realpath(root)
+        argv = [
+            "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--tmpfs", "/tmp", "--bind", real_root, real_root, "--chdir", real_root,
+            "--unshare-net", "--die-with-parent", "bash", "-c", command,
+        ]
+    else:
+        argv = ["bash", "-c", command]
     t0 = time.time()
-    proc = subprocess.Popen(["bash", "-c", command], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    proc = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True,
                             env={**os.environ, "CI": "1", "GIT_PAGER": "cat", "PAGER": "cat", "TERM": "dumb"})
     try:
@@ -957,7 +967,8 @@ def run_command(command, root=None, timeout=120):
     if cut:                                        # the end usually holds the error
         text = text[:4000] + f"\n… {len(text) - 18000} characters left out …\n" + text[-14000:]
     res = {"command": command, "exit": code if code is not None else -9, "stdout": text, "stderr": "",
-           "seconds": round(time.time() - t0, 2), "stage": "command", "truncated": cut}
+           "seconds": round(time.time() - t0, 2), "stage": "command", "truncated": cut,
+           **({"sandboxed": True} if use_sandbox else {})}
     if code is None:
         res["error"] = f"stopped after {timeout} s"
     return res
