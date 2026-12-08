@@ -37,9 +37,19 @@ def _open(path=None):
             tags TEXT NOT NULL DEFAULT '[]',
             importance REAL NOT NULL DEFAULT 1.0,
             pinned INTEGER NOT NULL DEFAULT 0,
+            superseded_by INTEGER DEFAULT NULL,
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL,
             access_count INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS task_contexts (
+            session_id TEXT PRIMARY KEY,
+            project TEXT NOT NULL DEFAULT '',
+            run_id TEXT NOT NULL DEFAULT '',
+            goal TEXT NOT NULL DEFAULT '',
+            summary TEXT NOT NULL DEFAULT '',
+            state_json TEXT NOT NULL DEFAULT '{}',
+            updated_at REAL NOT NULL
         );
         CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
             content, subject, tags, content='memories', content_rowid='id'
@@ -60,6 +70,10 @@ def _open(path=None):
         END;
         """
     )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+    if "superseded_by" not in cols:
+        conn.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER DEFAULT NULL")
+        conn.commit()
     return conn
 
 
@@ -68,8 +82,19 @@ def _looks_secret(text):
     return redacted != (text or "")
 
 
-def add_memory(content, scope="note", subject="", tags=None, importance=1.0, pinned=False, db_path=None):
-    """Store a memory entry after automatic secret scrubbing."""
+_KV_RE = re.compile(r"^\s*([A-Za-z0-9_.\- ]{2,40}?)\s*(?:=|:|\bis\b|\buses?\b)\s*(.+)$", re.I)
+
+
+def _conflict_key(text):
+    m = _KV_RE.match(str(text or "").strip())
+    if not m:
+        return None, ""
+    return re.sub(r"\s+", " ", m.group(1).strip().lower()), m.group(2).strip()
+
+
+def add_memory(content, scope="note", subject="", tags=None, importance=1.0, pinned=False,
+               resolve_conflicts=True, db_path=None):
+    """Store a memory entry after secret scrubbing, automatically superseding conflicting facts if enabled."""
     raw = re.sub(r"\s+", " ", (content or "").strip())[:2000]
     if not raw:
         return {"ok": False, "error": "empty memory"}
@@ -82,31 +107,51 @@ def add_memory(content, scope="note", subject="", tags=None, importance=1.0, pin
     subj = security.redact_secrets(str(subject or "")[:120]).strip()
     tag_list = [re.sub(r"[^a-zA-Z0-9_.\-]", "", str(t)) for t in (tags or []) if str(t).strip()][:12]
     now = time.time()
+    superseded = []
     conn = _open(db_path)
     try:
         dup = conn.execute(
-            "SELECT id FROM memories WHERE scope = ? AND subject = ? AND content = ?",
+            "SELECT id FROM memories WHERE scope = ? AND subject = ? AND content = ? AND superseded_by IS NULL",
             (sc, subj, clean),
         ).fetchone()
         if dup:
-            return {"ok": True, "id": dup["id"], "duplicate": True}
+            return {"ok": True, "id": dup["id"], "duplicate": True, "superseded": []}
         cur = conn.execute(
             "INSERT INTO memories (scope, subject, content, tags, importance, pinned, created_at, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (sc, subj, clean, json.dumps(tag_list), max(0.1, min(float(importance), 5.0)), int(bool(pinned)), now, now),
         )
-        conn.commit()
         mid = cur.lastrowid
+        if resolve_conflicts:
+            ckey, cval = _conflict_key(clean)
+            if ckey:
+                prev_rows = conn.execute(
+                    "SELECT id, content FROM memories WHERE id != ? AND scope = ? AND subject = ? AND superseded_by IS NULL",
+                    (mid, sc, subj),
+                ).fetchall()
+                for pr in prev_rows:
+                    pkey, pval = _conflict_key(pr["content"])
+                    if pkey == ckey and pval.lower() != cval.lower():
+                        superseded.append(pr["id"])
+                        conn.execute(
+                            "UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ?",
+                            (mid, now, pr["id"]),
+                        )
+        conn.commit()
     finally:
         conn.close()
-    return {"ok": True, "id": mid, "scope": sc, "subject": subj, "content": clean}
+    if superseded:
+        security.audit_event("memory_conflict_resolved", {"scope": sc, "subject": subj, "new_id": mid, "superseded": superseded}, ok=True, actor="memory_os")
+    return {"ok": True, "id": mid, "scope": sc, "subject": subj, "content": clean, "superseded": superseded}
 
 
-def list_memories(scope=None, subject=None, limit=50, db_path=None):
+def list_memories(scope=None, subject=None, limit=50, include_superseded=False, db_path=None):
     """List memories filtered by scope and/or subject, pinned & newest first."""
     conn = _open(db_path)
     try:
         clauses, params = [], []
+        if not include_superseded:
+            clauses.append("superseded_by IS NULL")
         if scope:
             clauses.append("scope = ?")
             params.append(str(scope).lower())
@@ -115,7 +160,7 @@ def list_memories(scope=None, subject=None, limit=50, db_path=None):
             params.append(str(subject))
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         rows = conn.execute(
-            f"SELECT id, scope, subject, content, tags, importance, pinned, created_at, updated_at, access_count "
+            f"SELECT id, scope, subject, content, tags, importance, pinned, superseded_by, created_at, updated_at, access_count "
             f"FROM memories {where} ORDER BY pinned DESC, updated_at DESC LIMIT ?",
             (*params, max(1, min(int(limit or 50), 200))),
         ).fetchall()
@@ -137,6 +182,7 @@ def _row_dict(r):
         "tags": tags,
         "importance": r["importance"],
         "pinned": bool(r["pinned"]),
+        "superseded_by": r["superseded_by"] if "superseded_by" in r.keys() else None,
         "created_at": r["created_at"],
         "updated_at": r["updated_at"],
         "access_count": r["access_count"],
@@ -178,19 +224,23 @@ def delete_memory(mem_id, db_path=None):
     return {"ok": deleted, "id": int(mem_id)}
 
 
-def search_memory(query, scope=None, subject=None, limit=12, db_path=None):
+def search_memory(query, scope=None, subject=None, limit=12, include_superseded=False, db_path=None):
     """Hybrid FTS5 + token overlap search across scoped memories."""
     q = (query or "").strip()
     if not q:
-        return list_memories(scope=scope, subject=subject, limit=limit, db_path=db_path)
+        return list_memories(scope=scope, subject=subject, limit=limit,
+                             include_superseded=include_superseded, db_path=db_path)
     tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", q)][:10]
     if not tokens:
-        return list_memories(scope=scope, subject=subject, limit=limit, db_path=db_path)
+        return list_memories(scope=scope, subject=subject, limit=limit,
+                             include_superseded=include_superseded, db_path=db_path)
     fts_q = " OR ".join(f'"{t}"' for t in tokens)
     conn = _open(db_path)
     rows = []
     try:
         clauses, params = [], []
+        if not include_superseded:
+            clauses.append("m.superseded_by IS NULL")
         if scope:
             clauses.append("m.scope = ?")
             params.append(str(scope).lower())
@@ -210,6 +260,8 @@ def search_memory(query, scope=None, subject=None, limit=12, db_path=None):
             like = f"%{tokens[0]}%"
             sql = "SELECT *, 0.0 AS rank FROM memories WHERE content LIKE ?"
             lparams = [like]
+            if not include_superseded:
+                sql += " AND superseded_by IS NULL"
             if scope:
                 sql += " AND scope = ?"
                 lparams.append(str(scope).lower())
@@ -239,7 +291,29 @@ def search_memory(query, scope=None, subject=None, limit=12, db_path=None):
     return scored[:limit]
 
 
-def select_context(query, budget_chars=3200, project=None, agent_role=None, db_path=None):
+def compress_text(text, max_chars=200):
+    """Extractive context compressor preserving leading clauses under `max_chars`."""
+    raw = re.sub(r"\s+", " ", (text or "").strip())
+    if len(raw) <= max_chars:
+        return raw
+    if max_chars <= 24:
+        return raw[:max(1, max_chars)]
+    parts = re.split(r"(?<=[.;!?])\s+", raw)
+    out = []
+    used = 0
+    for s in parts:
+        if used + len(s) + (1 if out else 0) <= max_chars - 3:
+            out.append(s)
+            used += len(s) + (1 if len(out) > 1 else 0)
+        else:
+            break
+    if out:
+        return " ".join(out)
+    cut = raw[:max_chars - 3].rsplit(" ", 1)[0]
+    return (cut or raw[:max_chars - 3]) + "..."
+
+
+def select_context(query, budget_chars=3200, project=None, agent_role=None, compress=True, db_path=None):
     """Select the most relevant preferences, project, agent, and task memories inside `budget_chars`."""
     picks = []
     seen = set()
@@ -264,14 +338,22 @@ def select_context(query, budget_chars=3200, project=None, agent_role=None, db_p
     lines = []
     used = 0
     chosen = []
+    compressed_count = 0
     for m in picks:
-        tag = f"[{m['scope']}{':' + m['subject'] if m['subject'] else ''}] {m['content']}"
+        prefix = f"[{m['scope']}{':' + m['subject'] if m['subject'] else ''}] "
+        tag = f"{prefix}{m['content']}"
         if used + len(tag) + 1 > budget_chars:
-            break
+            rem = budget_chars - used - len(prefix) - 1
+            if compress and rem >= 48:
+                short = compress_text(m["content"], rem)
+                tag = f"{prefix}{short}"
+                compressed_count += 1
+            else:
+                continue
         lines.append(tag)
         chosen.append(m)
         used += len(tag) + 1
-    return {"text": "\n".join(lines), "items": chosen, "chars": used}
+    return {"text": "\n".join(lines), "items": chosen, "chars": used, "compressed_count": compressed_count}
 
 
 def summarize_memories(scope=None, subject=None, db_path=None):
@@ -292,3 +374,191 @@ def summarize_memories(scope=None, subject=None, db_path=None):
         "by_scope": {k: len(v) for k, v in grouped.items()},
         "markdown": "\n".join(lines) or "(no memories stored)",
     }
+
+
+# ------------------------------------------------------------------ project & cross-session task intelligence
+def _resolve_project_root(project, root=None):
+    if root and os.path.isdir(root):
+        return os.path.abspath(root)
+    if project and os.path.isdir(project):
+        return os.path.abspath(project)
+    try:
+        import projects as _proj_mod
+        loc = _proj_mod.locate(str(project or ""))
+        if loc and os.path.isdir(loc):
+            return os.path.abspath(loc)
+    except Exception:
+        pass
+    cand = os.path.join(BASE, str(project or "").strip())
+    if os.path.isdir(cand):
+        return os.path.abspath(cand)
+    return BASE if not project or project in ("agent-team", "agx") else ""
+
+
+def sync_project_context(project, root=None, max_files=60, db_path=None):
+    """Index repository structure and git state into scoped project memories (superseding prior snapshots)."""
+    import subprocess
+    proj = str(project or "workspace").strip() or "workspace"
+    proj_root = _resolve_project_root(proj, root)
+    if not proj_root or not os.path.isdir(proj_root):
+        return {"ok": False, "error": f"project root not found for '{proj}'"}
+
+    ignore = {".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache", "dist", "build", "state"}
+    files = []
+    ext_counts = {}
+    for cur, dirs, names in os.walk(proj_root):
+        dirs[:] = [d for d in sorted(dirs) if d not in ignore and not d.startswith(".")]
+        for fn in sorted(names):
+            if fn.startswith("."):
+                continue
+            rel = os.path.relpath(os.path.join(cur, fn), proj_root)
+            ext = os.path.splitext(fn)[1].lower() or "(noext)"
+            ext_counts[ext] = ext_counts.get(ext, 0) + 1
+            if len(files) < max_files:
+                files.append(rel)
+
+    top_exts = ", ".join(f"{k}:{v}" for k, v in sorted(ext_counts.items(), key=lambda x: (-x[1], x[0]))[:8])
+    stored = []
+    r1 = add_memory(
+        f"repo_root: {proj_root}; files({len(files)}+): {', '.join(files[:25])}",
+        scope="project", subject=proj, tags=["repo", "structure"], importance=2.0, pinned=False, db_path=db_path,
+    )
+    stored.append(r1)
+    if top_exts:
+        r2 = add_memory(
+            f"languages: {top_exts}",
+            scope="project", subject=proj, tags=["repo", "languages"], importance=1.5, db_path=db_path,
+        )
+        stored.append(r2)
+
+    try:
+        br = subprocess.run(["git", "-C", proj_root, "rev-parse", "--abbrev-ref", "HEAD"],
+                            capture_output=True, text=True, timeout=4).stdout.strip()
+        log = subprocess.run(["git", "-C", proj_root, "log", "-n", "4", "--oneline"],
+                             capture_output=True, text=True, timeout=4).stdout.strip()
+        if br or log:
+            commits = " | ".join(log.splitlines()[:4])
+            r3 = add_memory(
+                f"git_state: branch {br or 'unknown'}; recent: {commits[:400]}",
+                scope="project", subject=proj, tags=["git"], importance=1.8, db_path=db_path,
+            )
+            stored.append(r3)
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "project": proj,
+        "root": proj_root,
+        "files_indexed": len(files),
+        "ext_counts": ext_counts,
+        "memories_updated": len(stored),
+    }
+
+
+def save_task_context(session_id, project="", goal="", summary="", next_steps=None,
+                      artifacts=None, run_id="", db_path=None):
+    """Persist cross-session task checkpoint and store a retrieval memory for later continuation."""
+    sid = re.sub(r"[^a-zA-Z0-9_.\-]", "_", str(session_id or f"sess_{int(time.time())}"))[:64]
+    clean_goal = security.redact_secrets((goal or "")[:500])
+    clean_summary = security.redact_secrets((summary or "")[:1200])
+    payload = security.redact_obj({
+        "next_steps": list(next_steps or [])[:12],
+        "artifacts": list(artifacts or [])[:20],
+    })
+    now = time.time()
+    conn = _open(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO task_contexts (session_id, project, run_id, goal, summary, state_json, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(session_id) DO UPDATE SET project=excluded.project, run_id=excluded.run_id, "
+            "goal=excluded.goal, summary=excluded.summary, state_json=excluded.state_json, updated_at=excluded.updated_at",
+            (sid, str(project or ""), str(run_id or ""), clean_goal, clean_summary, json.dumps(payload), now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    if clean_goal or clean_summary:
+        add_memory(
+            f"session_{sid}: goal={clean_goal}; summary={clean_summary[:400]}",
+            scope="task", subject=str(project or sid), tags=["session", "continuation"],
+            importance=2.2, db_path=db_path,
+        )
+    return {"ok": True, "session_id": sid, "project": str(project or ""), "run_id": str(run_id or "")}
+
+
+def resume_task_context(session_id=None, project=None, db_path=None):
+    """Retrieve exact or latest project task checkpoint plus relevant task memories."""
+    conn = _open(db_path)
+    try:
+        row = None
+        if session_id:
+            row = conn.execute("SELECT * FROM task_contexts WHERE session_id = ?", (str(session_id),)).fetchone()
+        elif project:
+            row = conn.execute(
+                "SELECT * FROM task_contexts WHERE project = ? ORDER BY updated_at DESC LIMIT 1",
+                (str(project),),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM task_contexts ORDER BY updated_at DESC LIMIT 1").fetchone()
+    finally:
+        conn.close()
+    ctx = None
+    if row:
+        try:
+            st = json.loads(row["state_json"] or "{}")
+        except ValueError:
+            st = {}
+        ctx = {
+            "session_id": row["session_id"],
+            "project": row["project"],
+            "run_id": row["run_id"],
+            "goal": row["goal"],
+            "summary": row["summary"],
+            "next_steps": st.get("next_steps") or [],
+            "artifacts": st.get("artifacts") or [],
+            "updated_at": row["updated_at"],
+        }
+    related = search_memory(
+        (ctx or {}).get("goal") or project or "",
+        scope="task",
+        subject=project or None,
+        limit=5,
+        db_path=db_path,
+    )
+    return {"ok": bool(ctx or related), "context": ctx, "related_memories": related}
+
+
+def list_task_contexts(project=None, limit=20, db_path=None):
+    conn = _open(db_path)
+    try:
+        if project:
+            rows = conn.execute(
+                "SELECT * FROM task_contexts WHERE project = ? ORDER BY updated_at DESC LIMIT ?",
+                (str(project), max(1, min(int(limit or 20), 100))),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM task_contexts ORDER BY updated_at DESC LIMIT ?",
+                (max(1, min(int(limit or 20), 100)),),
+            ).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for r in rows:
+        try:
+            st = json.loads(r["state_json"] or "{}")
+        except ValueError:
+            st = {}
+        out.append({
+            "session_id": r["session_id"],
+            "project": r["project"],
+            "run_id": r["run_id"],
+            "goal": r["goal"],
+            "summary": r["summary"],
+            "next_steps": st.get("next_steps") or [],
+            "updated_at": r["updated_at"],
+        })
+    return out
+

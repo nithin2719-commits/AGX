@@ -100,5 +100,66 @@ class TestAGX3PhaseAProvidersAndSecurity(unittest.TestCase):
             security.run_with_timeout(lambda: time.sleep(0.25), timeout_s=0.05)
 
 
+import memory_os  # noqa: E402
+
+
+class TestAGX3PhaseBMemory(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="agx3_p2_")
+        self.db = os.path.join(self.tmp.name, "mem.db")
+        self.old_env = os.environ.get("AGX_STATE_DIR")
+        os.environ["AGX_STATE_DIR"] = self.tmp.name
+
+    def tearDown(self):
+        if self.old_env is None:
+            os.environ.pop("AGX_STATE_DIR", None)
+        else:
+            os.environ["AGX_STATE_DIR"] = self.old_env
+        self.tmp.cleanup()
+
+    def test_conflict_resolution_and_active_search(self):
+        r1 = memory_os.add_memory("db_port: 5432 for analytics service", scope="project", subject="demo", db_path=self.db)
+        r2 = memory_os.add_memory("db_port: 5433 for analytics service", scope="project", subject="demo", db_path=self.db)
+        self.assertIn(r1["id"], r2["superseded"])
+        active = memory_os.list_memories(scope="project", subject="demo", db_path=self.db)
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["id"], r2["id"])
+        all_rows = memory_os.list_memories(scope="project", subject="demo", include_superseded=True, db_path=self.db)
+        self.assertEqual(len(all_rows), 2)
+
+    def test_context_compression_under_tight_budget(self):
+        memory_os.add_memory(
+            "Authentication middleware uses RS256 JWKS verification. Keys rotate every 24 hours. Fallback issuer cache is stored in SQLite.",
+            scope="project", subject="auth", importance=2.5, db_path=self.db,
+        )
+        ctx = memory_os.select_context("authentication keys", budget_chars=90, project="auth", compress=True, db_path=self.db)
+        self.assertEqual(len(ctx["items"]), 1)
+        self.assertGreaterEqual(ctx["compressed_count"], 1)
+        self.assertLessEqual(ctx["chars"], 91)
+
+    def test_sync_project_context_and_task_continuation(self):
+        proj = os.path.join(self.tmp.name, "myrepo")
+        os.makedirs(proj, exist_ok=True)
+        with open(os.path.join(proj, "app.py"), "w", encoding="utf-8") as f:
+            f.write("print('ok')\n")
+        res = memory_os.sync_project_context("myrepo", root=proj, db_path=self.db)
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(res["files_indexed"], 1)
+        # Re-syncing supersedes old snapshot instead of duplicating rows
+        res2 = memory_os.sync_project_context("myrepo", root=proj, db_path=self.db)
+        self.assertTrue(res2["ok"])
+
+        memory_os.save_task_context(
+            "sess_abc", project="myrepo", goal="Upgrade API auth",
+            summary="Added JWT validation", next_steps=["Run integration tests"],
+            run_id="run_42", db_path=self.db,
+        )
+        resumed = memory_os.resume_task_context(project="myrepo", db_path=self.db)
+        self.assertTrue(resumed["ok"])
+        self.assertEqual(resumed["context"]["session_id"], "sess_abc")
+        self.assertEqual(resumed["context"]["next_steps"], ["Run integration tests"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
