@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Floating stdlib-tkinter JARVIS Tactical HUD window for AGX (Arc Reactor + Hyprland + telemetry)."""
+"""Floating stdlib-tkinter AGX Tactical HUD window (Arc Indicator + Hyprland + telemetry)."""
 import argparse
 import json
 import math
@@ -43,7 +43,7 @@ def run_gui(url=None):
         ) from e
 
     win = tk.Tk()
-    win.title("AGX JARVIS HUD")
+    win.title("AGX Tactical HUD")
     win.configure(bg="#0b0e14")
     win.geometry("360x300")
     win.attributes("-topmost", True)
@@ -51,7 +51,7 @@ def run_gui(url=None):
     canvas = tk.Canvas(win, width=116, height=116, bg="#0b0e14", highlightthickness=0)
     canvas.pack(pady=(12, 4))
 
-    lbl_state = tk.Label(win, text="JARVIS · idle", fg="#e5e7eb", bg="#0b0e14", font=("Monospace", 12, "bold"))
+    lbl_state = tk.Label(win, text="AGX · idle", fg="#e5e7eb", bg="#0b0e14", font=("Monospace", 12, "bold"))
     lbl_state.pack()
     lbl_sys = tk.Label(win, text="", fg="#9ca3af", bg="#0b0e14", font=("Monospace", 9))
     lbl_sys.pack(pady=4)
@@ -84,7 +84,7 @@ def run_gui(url=None):
         hy = snap.get("hyprland") or {}
         rt = snap.get("runtimes") or {}
 
-        lbl_state.config(text=f"JARVIS · {st}", fg=color)
+        lbl_state.config(text=f"AGX · {st}", fg=color)
         lbl_sys.config(
             text=f"CPU {sy.get('cpu_pct', '?')}% · MEM {sy.get('mem_pct', '?')}% · DISK {sy.get('disk_pct', '?')}%"
         )
@@ -98,7 +98,6 @@ def run_gui(url=None):
         phase[0] = (phase[0] + 0.18) % (math.pi * 2)
         pulse = 4 * math.sin(phase[0])
         canvas.delete("all")
-        cx, cy = 58, 58
         canvas.create_oval(10 - pulse / 2, 10 - pulse / 2, 106 + pulse / 2, 106 + pulse / 2, outline=color, width=2)
         canvas.create_oval(24, 24, 92, 92, outline="#1f2937", width=4)
         ang = math.degrees(phase[0])
@@ -111,7 +110,7 @@ def run_gui(url=None):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="AGX JARVIS Tactical Desktop HUD")
+    ap = argparse.ArgumentParser(description="AGX Tactical Desktop HUD")
     ap.add_argument("--once", action="store_true", help="Print live HUD JSON once and exit")
     ap.add_argument("--url", default=None, help="Dashboard /api/hud URL")
     args = ap.parse_args(argv)

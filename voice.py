@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Duplex voice assistant pipeline for AGX (Pipecat/Jarvis-Linux inspired).
+"""Duplex voice assistant pipeline for AGX 2.0.
 
 Pipeline stages:
-  Mic / AudioFrame -> Silero/RMS VAD + Wake Word -> STT -> AGX Agent stream ->
+  Mic / AudioFrame -> Silero/RMS VAD + Wake Word -> STT -> AGX Agent / Supervisor ->
   Sentence Chunker -> StreamingSpeaker TTS (with barge-in) -> Live HUD state.
 
 Zero hard external dependencies at import time:
@@ -43,13 +43,57 @@ DEFAULT_EDGE_VOICE = os.environ.get("AGX_VOICE_EDGE", "en-US-AriaNeural")
 DEFAULT_GROQ_VOICE = os.environ.get("AGX_VOICE_GROQ", "autumn")
 DEFAULT_PIPER_VOICE = os.environ.get("AGX_VOICE_PIPER", "")
 DEFAULT_KOKORO_VOICE = os.environ.get("AGX_VOICE_KOKORO", "af_heart")
-WAKE_WORDS = tuple(w.strip().lower() for w in os.environ.get("AGX_WAKE_WORDS", "agx,hey agx,jarvis,computer").split(",") if w.strip())
+WAKE_WORDS = tuple(w.strip().lower() for w in os.environ.get("AGX_WAKE_WORDS", "agx,hey agx,computer").split(",") if w.strip())
+ACTIVATION_MODES = ("push_to_talk", "wake_word", "continuous", "text_fallback")
 
 VOICE_SYSTEM = (
     "You are AGX in voice mode. Reply in concise, natural spoken sentences "
     "(1 to 3 sentences unless the user asks for detail). Do not use markdown "
     "tables, bullet symbols, or code fences unless specifically asked for code."
 )
+
+
+def _voice_cfg_path():
+    return os.path.join(providers.STATE, "voice_config.json")
+
+
+def voice_config():
+    cfg = {
+        "activation_mode": "push_to_talk",
+        "voice": DEFAULT_EDGE_VOICE,
+        "tts_engine": "auto",
+        "spoken_notifications": False,
+        "offline_fallback": True,
+    }
+    try:
+        loaded = json.load(open(_voice_cfg_path(), encoding="utf-8"))
+        if isinstance(loaded, dict):
+            cfg.update(loaded)
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def set_voice_config(updates):
+    cfg = voice_config()
+    if "activation_mode" in updates and updates["activation_mode"] in ACTIVATION_MODES:
+        cfg["activation_mode"] = updates["activation_mode"]
+    for k in ("voice", "tts_engine", "spoken_notifications", "offline_fallback"):
+        if k in updates:
+            cfg[k] = updates[k]
+    os.makedirs(providers.STATE, exist_ok=True)
+    with open(_voice_cfg_path(), "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    return cfg
+
+
+def available_voices():
+    return {
+        "edge-tts": ["en-US-AriaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural", "en-IN-NeerjaNeural"],
+        "groq": ["autumn", "diana", "hannah", "austin", "daniel", "troy"],
+        "kokoro": ["af_heart", "af_bella", "am_adam", "bf_emma"],
+        "offline": ["espeak-ng"] if _which("espeak-ng", "espeak") else [],
+    }
 
 
 # ------------------------------------------------------------------ Pipecat-style duplex frames
@@ -1085,7 +1129,10 @@ def stream_fast(history, text, use_tools=True, quick=True):
         except Exception:
             pass
 
-    fast_order = ["groq", "cerebras", "nvidia", "openrouter", "gemini", "opencode", "ollama", "localai"]
+    offline = providers.is_offline() if hasattr(providers, "is_offline") else False
+    fast_order = ["ollama", "localai"] if offline else [
+        "groq", "cerebras", "nvidia", "openrouter", "gemini", "opencode", "ollama", "localai"
+    ]
     for prov in fast_order:
         if not providers.ready(prov) or providers.cooling(prov):
             continue
@@ -1126,6 +1173,36 @@ def ask_fast(history, text, use_tools=True):
     except Exception:
         pass
     return reply, prov, model
+
+
+def notify_spoken(message, force=False):
+    """Speak a concise task notification when spoken_notifications are enabled or forced."""
+    cfg = voice_config()
+    if not force and not cfg.get("spoken_notifications"):
+        return False
+    msg = clean_for_speech(message)[:260]
+    if not msg:
+        return False
+    return speak(msg, engine=cfg.get("tts_engine") or "auto", voice=cfg.get("voice") or "")
+
+
+def voice_execute(text, history=None, approve=None, runner=None):
+    """Route a spoken request either through the Central Supervisor (complex workflows) or direct voice turn."""
+    raw = (text or "").strip()
+    if not raw:
+        return {"ok": False, "error": "empty voice command"}
+    try:
+        import supervisor
+        analysis = supervisor.analyze_request(raw)
+        if analysis["complexity"] == "complex" or any(w in raw.lower() for w in ("plan ", "workflow", "delegate", "audit ", "investigate ")):
+            res = supervisor.supervise(raw, approve=approve or _voice_approve, runner=runner, execute=True)
+            spoken = clean_for_speech(res.get("answer") or "Task completed.")[:600]
+            return {"ok": res.get("ok", False), "mode": "supervisor", "text": spoken,
+                    "run_id": res.get("run_id"), "steps": len(res.get("steps") or [])}
+    except Exception:
+        pass
+    reply, prov, model = ask_fast(list(history or []), raw, use_tools=True)
+    return {"ok": True, "mode": "agent", "text": reply, "provider": prov, "model": model}
 
 
 def run_loop(auto_vad=False, tts_engine="auto", voice="", once=False, quiet=False,

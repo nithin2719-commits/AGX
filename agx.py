@@ -3211,10 +3211,85 @@ def main(argv):
             subprocess.Popen([py, os.path.join(HERE, "scripts", "agx_hud_win.py")],
                              start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            print("AGX JARVIS HUD launched.")
+            print("AGX Tactical HUD launched.")
         else:
             import hud
             print(json.dumps(hud.snapshot(), indent=2))
+    elif cmd in ("plan", "supervise"):
+        import agent as _ag
+        import supervisor
+        goal_txt = " ".join(sub).strip()
+        if not goal_txt:
+            die(f"usage: agx {cmd} <goal>")
+        if cmd == "plan":
+            print(json.dumps(supervisor.build_plan(goal_txt, project=args.project), indent=2))
+        else:
+            res = supervisor.supervise(
+                goal_txt, project=args.project,
+                approve=lambda t, a: not _ag.is_dangerous_command((a or {}).get("command", "")),
+                execute=True,
+            )
+            print(json.dumps(res, indent=2))
+    elif cmd == "agents":
+        import agentsys
+        if sub[:1] == ["create"] and len(sub) >= 2:
+            print(json.dumps(agentsys.create_agent(sub[1], base_template=sub[2] if len(sub) > 2 else "research"), indent=2))
+        else:
+            print(json.dumps(agentsys.list_agents(), indent=2))
+    elif cmd in ("workflow", "workflows"):
+        import agent as _ag
+        import workflows
+        op = sub[0] if sub else "list"
+        if op == "templates":
+            print(json.dumps(workflows.list_templates(), indent=2))
+        elif op == "plan" and len(sub) > 1:
+            print(json.dumps(workflows.plan_from_nl(" ".join(sub[1:]), project=args.project), indent=2))
+        elif op == "run" and len(sub) > 1:
+            res = workflows.run_workflow(
+                sub[1], goal=" ".join(sub[2:]), project=args.project,
+                approve=lambda t, a: not _ag.is_dangerous_command((a or {}).get("command", "")),
+            )
+            print(json.dumps(res, indent=2))
+        elif op == "delete" and len(sub) > 1:
+            print(json.dumps(workflows.delete_workflow(sub[1]), indent=2))
+        else:
+            print(json.dumps({"templates": workflows.list_templates(), "saved": workflows.list_workflows()}, indent=2))
+    elif cmd == "workspace":
+        import workspaces_os
+        ws = (sub[0] if sub else "system").lower()
+        if ws == "dev":
+            print(json.dumps(workspaces_os.dev_overview(path=sub[1] if len(sub) > 1 else None, project=args.project), indent=2))
+        elif ws == "research":
+            print(json.dumps(workspaces_os.research_notes("list"), indent=2))
+        elif ws == "cyber":
+            print(json.dumps(workspaces_os.cyber_challenges("list"), indent=2))
+        elif ws == "personal":
+            print(json.dumps(workspaces_os.personal_overview(), indent=2))
+        else:
+            print(json.dumps(workspaces_os.system_overview(), indent=2))
+    elif cmd == "proactive":
+        import proactive
+        if sub[:1] == ["off"]:
+            print(json.dumps(proactive.set_config({"enabled": False}), indent=2))
+        elif sub[:1] == ["on"]:
+            print(json.dumps(proactive.set_config({"enabled": True}), indent=2))
+        else:
+            print(json.dumps(proactive.scan(), indent=2))
+    elif cmd == "audit":
+        import security
+        print(json.dumps(security.audit_log(limit=50), indent=2))
+    elif cmd == "usage":
+        import providers
+        print(json.dumps({"usage": providers.usage_summary(), "gpu": providers.gpu_stats(),
+                          "offline": providers.is_offline()}, indent=2))
+    elif cmd == "offline":
+        import providers
+        if sub[:1] == ["on"]:
+            print(json.dumps(providers.set_offline(True), indent=2))
+        elif sub[:1] == ["off"]:
+            print(json.dumps(providers.set_offline(False), indent=2))
+        else:
+            print(json.dumps({"offline_mode": providers.is_offline()}, indent=2))
     else:
         one_shot(be, args.model, " ".join(rest))
 

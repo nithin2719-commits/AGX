@@ -179,16 +179,19 @@ TOOLS = {
                     "(maximize/restore window by class/title or active), launch (open app), "
                     "cursor_pos (Hyprland cursor x,y), cursor_move (move real OS cursor to x, y), "
                     "type_text (type text into focused window), press_key (press key like Return/Tab/Escape), "
-                    "clipboard_get, clipboard_set (text), lock, volume (0-100), brightness (1-100), mute, "
+                    "clipboard_get, clipboard_set (text), switch_workspace (switch Hyprland workspace by number/name), "
+                    "search_local (search local files safely in home/projects), processes (top CPU/mem), "
+                    "services (systemd user services), lock, volume (0-100), brightness (1-100), mute, "
                     "play_pause, next, previous, and sleep, reboot, poweroff (confirmed first).",
                     {"action": {"type": "string", "enum": ["status", "screenshot", "windows", "focus", "minimize",
                                                            "maximize", "launch", "cursor_pos", "cursor_move",
                                                            "type_text", "press_key", "clipboard_get",
-                                                           "clipboard_set", "lock", "volume", "brightness",
+                                                           "clipboard_set", "switch_workspace", "search_local",
+                                                           "processes", "services", "lock", "volume", "brightness",
                                                            "mute", "play_pause", "next", "previous",
                                                            "sleep", "reboot", "poweroff"]},
                      "value": {"type": "integer", "description": "percent, for volume and brightness"},
-                     "text": {"type": "string", "description": "text for type_text/clipboard_set, or app/window/key target"},
+                     "text": {"type": "string", "description": "text/query/workspace target"},
                      "x": {"type": "integer", "description": "desktop X coordinate for cursor_move"},
                      "y": {"type": "integer", "description": "desktop Y coordinate for cursor_move"}}, ["action"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
@@ -613,7 +616,12 @@ def read_url(url):
     else:
         title = ""
     text = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text)).strip()
-    return {"url": url, "title": title, "text": text[:24000], "truncated": len(text) > 24000}
+    try:
+        import security
+        safe_txt = security.wrap_untrusted(text[:24000], source=url)
+    except Exception:
+        safe_txt = text[:24000]
+    return {"url": url, "title": title, "text": safe_txt[:24500], "truncated": len(text) > 24000}
 
 
 # ------------------------------------------------------------------ files
@@ -1212,11 +1220,21 @@ def remember(fact):
     fact = re.sub(r"\s+", " ", (fact or "").strip())[:400]
     if not fact:
         return {"error": "nothing to remember"}
+    try:
+        import security
+        fact = security.redact_secrets(fact)
+    except Exception:
+        pass
     if fact in [m.rsplit(" (", 1)[0] for m in memory()]:
         return {"ok": True, "note": "already remembered"}
     os.makedirs(STATE, exist_ok=True)
     with open(MEMORY, "a", encoding="utf-8") as f:
         f.write(f"- {fact} ({time.strftime('%Y-%m-%d')})\n")
+    try:
+        import memory_os
+        memory_os.add_memory(fact, scope="preference", subject="user", db_path=os.path.join(STATE, "memory_os.db"))
+    except Exception:
+        pass
     return {"ok": True}
 
 
@@ -1847,6 +1865,28 @@ def computer(args, approve=None):
         txt = str(args.get("text") or "")
         r = subprocess.run(["wl-copy"], input=txt, text=True, capture_output=True, timeout=3)
         return {"ok": r.returncode == 0, "copied": len(txt)}
+    if action == "switch_workspace":
+        ws = re.sub(r"[^a-zA-Z0-9_:\-]", "", str(args.get("text") or args.get("value") or "").strip())
+        if not ws:
+            return {"error": "switch_workspace requires workspace number or name"}
+        try:
+            import hud
+            ok = hud.hypr_dispatch("workspace", ws)
+            return {"ok": bool(ok), "workspace": ws}
+        except Exception:
+            r = subprocess.run(["hyprctl", "dispatch", "workspace", ws], capture_output=True, text=True, timeout=3)
+            return {"ok": r.returncode == 0, "workspace": ws}
+    if action == "search_local":
+        pat = str(args.get("text") or "*").strip()
+        home = os.path.expanduser("~")
+        return find_files(pat, root=home, limit=60)
+    if action in ("processes", "services"):
+        try:
+            import workspaces_os
+            ov = workspaces_os.system_overview()
+            return {"ok": True, action: ov.get(action, []), "gpu": ov.get("gpu")}
+        except Exception as e:
+            return {"error": str(e)}
     if action == "screenshot":
         import wabot
         path, err = wabot.desktop_screenshot()
@@ -1929,29 +1969,55 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
                             bool(args.get("ignore_case")))
     if name == "find_files":
         return find_files(args.get("pattern", ""), cwd)
+    def _audit(ev, res_obj, risk="medium"):
+        try:
+            import security
+            security.audit_event(ev, {"tool": name, "args": args, "ok": "error" not in (res_obj or {})},
+                                 ok="error" not in (res_obj or {}), actor="agent", risk=risk)
+        except Exception:
+            pass
+
     if name == "run_code":
         if not approve or not approve("run_code", args):
-            return {"error": "the user did not approve running this code"}
-        return run_code(args.get("language", ""), args.get("code", ""), args.get("stdin", ""))
+            out = {"error": "the user did not approve running this code"}
+            _audit("approval_denied", out, "high")
+            return out
+        out = run_code(args.get("language", ""), args.get("code", ""), args.get("stdin", ""))
+        _audit("tool_exec", out, "high")
+        return out
     if name == "edit_file":                       # check it first, so the user approves a real diff
         plan = edit_plan(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
                          bool(args.get("replace_all")))
         if "error" in plan:
             return plan
         if not approve or not approve(name, {**args, "diff": plan["diff"]}):
-            return {"error": "the user did not approve this edit"}
-        return _check(edit_file(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
-                                bool(args.get("replace_all"))), cwd)
+            out = {"error": "the user did not approve this edit"}
+            _audit("approval_denied", out, "medium")
+            return out
+        out = _check(edit_file(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
+                               bool(args.get("replace_all"))), cwd)
+        _audit("tool_write", out, "medium")
+        return out
     if name in ("write_file", "make_dir", "run_command"):
         if name == "run_command" and is_dangerous_command(args.get("command", "")):
-            return {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
+            out = {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
+            _audit("blocked_dangerous_command", out, "high")
+            return out
         if not approve or not approve(name, args):
-            return {"error": "the user did not approve this"}
+            out = {"error": "the user did not approve this"}
+            _audit("approval_denied", out, "high" if name == "run_command" else "medium")
+            return out
         if name == "write_file":
-            return _check(write_file(args.get("path", ""), args.get("content", ""), cwd), cwd)
+            out = _check(write_file(args.get("path", ""), args.get("content", ""), cwd), cwd)
+            _audit("tool_write", out, "medium")
+            return out
         if name == "run_command":
-            return run_command(args.get("command", ""), cwd, args.get("timeout") or 120)
-        return make_dir(args.get("path", ""), cwd)
+            out = run_command(args.get("command", ""), cwd, args.get("timeout") or 120)
+            _audit("tool_exec", out, "high")
+            return out
+        out = make_dir(args.get("path", ""), cwd)
+        _audit("tool_write", out, "low")
+        return out
     if name == "remember":
         return remember(args.get("fact", ""))
     if name == "use_skill":

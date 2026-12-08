@@ -114,7 +114,7 @@ class TestPipecatVoicePipeline(unittest.TestCase):
 
     def test_wake_word_matching(self):
         self.assertEqual(voice.match_wake_word("Hey AGX, open chrome"), ("hey agx", "open chrome"))
-        self.assertEqual(voice.match_wake_word("Jarvis check status"), ("jarvis", "check status"))
+        self.assertEqual(voice.match_wake_word("Computer check status"), ("computer", "check status"))
         self.assertEqual(voice.match_wake_word("plain regular question"), ("", "plain regular question"))
 
     def test_streaming_speaker_fifo_and_barge_in(self):

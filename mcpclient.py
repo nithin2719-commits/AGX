@@ -406,12 +406,80 @@ def run(fname, arguments, approve=None, table=None):
     if not read_only:
         shown = json.dumps(arguments or {}, ensure_ascii=False, indent=1)
         if not approve or not approve("mcp", {"server": srv, "tool": tool, "arguments": shown[:3000]}):
+            try:
+                import security
+                security.audit_event("mcp_denied", {"server": srv, "tool": tool}, ok=False, actor="mcp", risk="medium")
+            except Exception:
+                pass
             return {"error": f"the user did not approve {srv}'s {tool}"
                              + ("" if approve else " (nobody here can approve it)")}
     try:
-        return server(srv).call(tool, arguments)
+        out = server(srv).call(tool, arguments)
+        try:
+            import security
+            security.audit_event("mcp_call", {"server": srv, "tool": tool, "ok": "error" not in out}, ok="error" not in out, actor="mcp")
+        except Exception:
+            pass
+        return out
     except MCPError as e:
         return {"error": str(e)}
+
+
+def set_enabled(name, enabled=True):
+    """Enable or disable a configured MCP server without removing its configuration."""
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            servers = (json.load(f) or {}).get("mcpServers") or {}
+    except (OSError, ValueError):
+        servers = {}
+    if name not in servers:
+        return {"ok": False, "error": f"no such server: {name}"}
+    servers[name]["disabled"] = not bool(enabled)
+    _save(servers)
+    if not enabled:
+        close(name)
+    return {"ok": True, "name": name, "enabled": bool(enabled)}
+
+
+def inspect_servers(probe=False):
+    """Inspect all configured (enabled + disabled) MCP servers, tool counts, permissions, and health."""
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            raw = (json.load(f) or {}).get("mcpServers") or {}
+    except (OSError, ValueError):
+        raw = {}
+    rows = []
+    for name, spec in sorted(raw.items()):
+        if not isinstance(spec, dict) or not spec.get("command"):
+            continue
+        disabled = bool(spec.get("disabled"))
+        entry = {
+            "name": name,
+            "command": spec.get("command", ""),
+            "args": list(spec.get("args") or []),
+            "enabled": not disabled,
+            "trust": bool(spec.get("trust")),
+            "runtime_ready": bool(shutil.which(str(spec.get("command") or ""))),
+            "tools": [],
+            "error": "",
+            "healthy": False,
+        }
+        if not disabled and probe:
+            try:
+                srv = server(name)
+                entry["healthy"] = srv.alive()
+                entry["tools"] = [
+                    {
+                        "name": t["name"],
+                        "description": (t.get("description") or "")[:120],
+                        "read_only": bool((t.get("annotations") or {}).get("readOnlyHint")) or bool(spec.get("trust")),
+                    }
+                    for t in srv.tools
+                ]
+            except MCPError as e:
+                entry["error"] = str(e)[:180]
+        rows.append(entry)
+    return {"ok": True, "servers": rows}
 
 
 def describe(fname, args, result):

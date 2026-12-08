@@ -52,7 +52,8 @@ class TestLocalAIProvider(unittest.TestCase):
         def fake_stream(url, body, key, idle):
             seen.update(url=url, model=body["model"], idle=idle)
             return "hello from localai"
-        with mock.patch.object(providers, "_stream", side_effect=fake_stream):
+        with mock.patch.object(providers, "_stream", side_effect=fake_stream), \
+             mock.patch.object(providers, "record_usage"):
             out = providers.call("localai", "llama-3.2", [{"role": "user", "content": "hi"}])
         self.assertEqual(out, "hello from localai")
         self.assertTrue(seen["url"].endswith("/v1/chat/completions"))

@@ -116,11 +116,12 @@ function route() {
   else if (raw === '/crew') VIEW = 'crew';
   else if (raw === '/images') VIEW = 'images';
   else if (raw === '/api') VIEW = 'api';
+  else if (raw === '/os') VIEW = 'os';
   else {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'remote', 'phone', 'computer'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'remote', 'phone', 'computer', 'os'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
   const nav = VIEW === 'project' ? 'projects' : VIEW;
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
   closeMenu(); closeModal();
@@ -128,6 +129,7 @@ function route() {
   if (VIEW === 'chat') { wsRefresh(); if (deckOn()) { deckClock(); hudFetch(); } if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
   if (VIEW === 'images') loadGallery(true);
   if (VIEW === 'api') { renderApi(); wsRefresh(); }
+  if (VIEW === 'os') osLoad();
   if (VIEW === 'projects') { renderProjects(); loadProjects(); }
   if (VIEW === 'routines') { renderRoutines(); loadRoutines(); }
   if (VIEW === 'remote') rcLoad();
@@ -2014,6 +2016,7 @@ function kItems() {
     page('Phone', 'WhatsApp and Telegram', 'phone', '#/phone'),
     page('Remote', 'steer an agx terminal', 'term', '#/remote'),
     page('API & terminal', 'one endpoint for every model', 'code', '#/api'),
+    page('Command Center', 'supervisor, 12 specialist agents, workspaces & DAG workflows', 'chip', '#/os'),
   ];
   (PJ.list || []).forEach(p => out.push({g: 'Projects', k: p.name, sub: 'project', icon: 'folder', hash: '#/project/' + encodeURIComponent(p.slug)}));
   (RT.list || []).forEach(r => out.push({g: 'Routines', k: r.name, sub: 'routine · ' + r.schedule, icon: 'repeat', hash: '#/routines'}));
@@ -2265,7 +2268,7 @@ function pcHudRender() {
   ).join('');
   setHTML(el, `<div class="pc-hud-top">
       <span class="pc-orb ${esc(st)}" aria-hidden="true"></span>
-      <div class="pc-hud-title">JARVIS HUD · ${esc(st)}<small>${esc(v.detail || win)}</small></div>
+      <div class="pc-hud-title">AGX HUD · ${esc(st)}<small>${esc(v.detail || win)}</small></div>
       <div class="pc-hud-acts">
         <button class="btn sm" data-do="hudTalk">Talk</button>
         <button class="btn sm" data-do="hudBarge">Stop</button>
@@ -4038,6 +4041,357 @@ $('#hsound').addEventListener('error', e => { if (e.target.matches('.np-art')) e
 function gaugesArrive() {                     // with the CSS sweep of the arcs as the app arrives
   $$('#gauges .gauge').forEach((el, i) => { const s = $('.g-ring b span', el); if (s && el._n != null) countTo(s, 0, el._n, 1400, 400 + i * 50); });
 }
+
+// ---------------------------------------------------------------- AGX 2.0 Command Center (#/os)
+const OS = {d: null, tab: 'sup', ws: 'dev', plan: null, supRes: null, nlWf: null, cyberOut: '', devOut: '', resOut: '', memScope: ''};
+
+DO.osTab = btn => {
+  OS.tab = btn.dataset.tab || 'sup';
+  $$('#ostabs .os-tab').forEach(b => {
+    const on = b.dataset.tab === OS.tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  osRender();
+};
+DO.osRefresh = () => osLoad(true);
+
+async function osLoad(force) {
+  const j = await post({action: 'ws_os_overview'}).catch(() => null);
+  if (j && j.ok) { OS.d = j; osRender(); }
+  else if (!OS.d) setHTML($('#osbody'), '<p class="hint">Could not load Command Center data.</p>');
+}
+
+function _dagHtml(dag) {
+  const nodes = (dag && dag.nodes) || [];
+  if (!nodes.length) return '';
+  return `<div class="os-dag">${nodes.map(n =>
+    `<div class="os-node"><b>${esc(n.title || n.id)}</b><small>agent: ${esc(n.agent)} · layer ${esc((n.col || 0) + 1)}</small>${(n.depends_on && n.depends_on.length) ? `<small>after: ${esc(n.depends_on.join(', '))}</small>` : '<small>root / parallel</small>'}</div>`
+  ).join('')}</div>`;
+}
+
+function osRender() {
+  const d = OS.d;
+  const body = $('#osbody');
+  if (!body || !d) return;
+  const gpu = (d.providers && d.providers.gpu) || (d.workspaces && d.workspaces.system && d.workspaces.system.gpu);
+  const vramEl = $('#osvram');
+  if (vramEl) {
+    vramEl.hidden = false;
+    vramEl.textContent = (d.providers && d.providers.offline_mode ? 'OFFLINE · ' : '')
+      + (gpu ? `${gpu.vram_used_mb}/${gpu.vram_total_mb} MiB VRAM · ${gpu.temp_c}°C` : 'CPU mode');
+  }
+
+  if (OS.tab === 'sup') {
+    const ags = d.agents || [];
+    const runs = d.runs || [];
+    const planHtml = OS.plan ? `<div class="os-pills"><span class="os-pill ok">${esc(OS.plan.analysis.complexity)}</span>${(OS.plan.analysis.workspaces || []).map(w => `<span class="os-pill">${esc(w)}</span>`).join('')}</div>${_dagHtml({nodes: (OS.plan.steps || []).map((s, i) => ({...s, col: i}))})}` : '';
+    const resHtml = OS.supRes ? `<pre class="os-pre">${esc(OS.supRes.answer || OS.supRes.error || JSON.stringify(OS.supRes, null, 2))}</pre>` : '';
+    setHTML(body, `
+      <section class="os-card">
+        <h3>Central AI Supervisor</h3>
+        <div class="os-row">
+          <input class="os-in" id="os-sup-goal" placeholder="Describe a complex goal (plans dependencies, delegates specialists, runs safe tasks concurrently)…">
+          <button class="btn sm" data-os="supPlan">Build Plan</button>
+          <button class="btn primary sm" data-os="supRun">Execute (Auto)</button>
+        </div>
+        ${planHtml}${resHtml}
+      </section>
+      <section class="os-card">
+        <h3>Specialist Agents (${ags.length})</h3>
+        <div class="os-row">
+          <input class="os-in" id="os-ag-id" placeholder="New custom agent id (e.g. rust_sec)" style="max-width:220px">
+          <select class="os-sel" id="os-ag-base">${ags.filter(a => !a.custom).map(a => `<option value="${esc(a.id)}">${esc(a.title)}</option>`).join('')}</select>
+          <button class="btn sm" data-os="agCreate">Create Agent</button>
+        </div>
+        <div class="os-grid">${ags.map(a => `
+          <div class="os-ag">
+            <div class="os-ag-top"><span>${esc(a.title)}</span><span class="os-dot ${esc(a.state || 'idle')}" title="${esc(a.state || 'idle')}"></span></div>
+            <small class="hint">${esc(a.description)}</small>
+            <div class="os-pills">
+              <span class="os-pill">${esc(a.state || 'idle')}</span>
+              <span class="os-pill">${a.allow_write ? 'write' : 'ro'}</span>
+              ${a.allow_exec ? '<span class="os-pill warn">exec</span>' : ''}
+              <span class="os-pill">${a.runs || 0} runs${a.avg_ms ? ` · ${Math.round(a.avg_ms)}ms` : ''}</span>
+            </div>
+          </div>`).join('')}
+        </div>
+      </section>
+      ${runs.length ? `<section class="os-card"><h3>Recent Supervisor &amp; Workflow Runs</h3>${runs.map(r => `<div class="os-item"><div class="os-item-main"><b>${esc(r.goal || r.run_id)}</b><small>${esc(r.status)} · ${r.completed_steps}/${r.total_steps} steps</small></div>${r.status !== 'completed' ? `<button class="btn sm" data-os="supResume" data-id="${esc(r.run_id)}">Resume</button>` : ''}</div>`).join('')}</section>` : ''}`);
+    return;
+  }
+
+  if (OS.tab === 'ws') {
+    const dev = (d.workspaces && d.workspaces.dev) || {};
+    const resNotes = ((d.workspaces && d.workspaces.research) || {}).notes || [];
+    const chals = ((d.workspaces && d.workspaces.cyber) || {}).challenges || [];
+    const pers = (d.workspaces && d.workspaces.personal) || {};
+    const subTabs = [['dev', 'Development'], ['research', 'Research'], ['cyber', 'Cyber & Forensics'], ['personal', 'Personal']].map(
+      ([k, lbl]) => `<button class="btn sm ${OS.ws === k ? 'primary' : ''}" data-os="wsSub" data-ws="${k}">${lbl}</button>`
+    ).join('');
+    let inner = '';
+    if (OS.ws === 'dev') {
+      const g = dev.git || {};
+      inner = `<section class="os-card">
+        <h3>Development Workspace · ${esc(dev.root || '')}</h3>
+        <div class="os-pills">
+          <span class="os-pill ok">branch: ${esc(g.branch || 'n/a')}</span>
+          <span class="os-pill">${(g.dirty_files || []).length} dirty</span>
+          <span class="os-pill">${dev.files_count || 0} mapped files</span>
+        </div>
+        <div class="os-row">
+          <button class="btn sm" data-os="devTests">Run Sandboxed Tests (Approved)</button>
+          <a class="btn sm" href="#/computer">Open System HUD</a>
+        </div>
+        <pre class="os-pre">${esc(OS.devOut || (g.recent_commits || []).join('\n') + '\n\n' + (dev.repo_map_preview || ''))}</pre>
+      </section>`;
+    } else if (OS.ws === 'research') {
+      inner = `<section class="os-card">
+        <h3>Research Workspace (${resNotes.length} notes)</h3>
+        <div class="os-row">
+          <input class="os-in" id="os-res-url" placeholder="https://github.com/... or https://arxiv.org/... or topic title">
+          <button class="btn sm" data-os="resFetch">Inspect URL</button>
+          <button class="btn sm" data-os="resAdd">Save Note</button>
+          <button class="btn sm" data-os="resReport">Generate Report</button>
+        </div>
+        ${OS.resOut ? `<pre class="os-pre">${esc(OS.resOut)}</pre>` : ''}
+        ${resNotes.slice(0, 12).map(n => `<div class="os-item"><div class="os-item-main"><b>${esc(n.title)}</b><small>${esc(n.url || n.summary)}</small></div><button class="btn sm" data-os="resDel" data-id="${esc(n.id)}">Del</button></div>`).join('') || '<p class="hint">No research notes yet.</p>'}
+      </section>`;
+    } else if (OS.ws === 'cyber') {
+      inner = `<section class="os-card">
+        <h3>Cybersecurity &amp; Forensics Workbench (Authorized Scope)</h3>
+        <div class="os-row">
+          <input class="os-in" id="os-cy-val" placeholder="Paste string, hash, base64, hex, JWT, or local artifact path">
+          <select class="os-sel" id="os-cy-op"><option value="b64d">Base64 Decode</option><option value="b64e">Base64 Encode</option><option value="hexd">Hex Decode</option><option value="hexe">Hex Encode</option><option value="urld">URL Decode</option><option value="rot13">ROT13</option><option value="jwt">JWT Decode</option></select>
+          <button class="btn sm" data-os="cyHash">Hash / ID</button>
+          <button class="btn sm" data-os="cyEncode">Transform</button>
+          <button class="btn sm" data-os="cyInspect">Inspect File/PCAP</button>
+          <button class="btn sm" data-os="cyLogs">Analyze Logs</button>
+        </div>
+        ${OS.cyberOut ? `<pre class="os-pre">${esc(OS.cyberOut)}</pre>` : ''}
+        <div class="os-row">
+          <input class="os-in" id="os-ctf-name" placeholder="Add CTF challenge / case name">
+          <select class="os-sel" id="os-ctf-cat"><option>web</option><option>pwn</option><option>rev</option><option>crypto</option><option>forensics</option><option>osint</option><option>misc</option></select>
+          <button class="btn sm" data-os="ctfAdd">Add Case</button>
+        </div>
+        ${chals.map(c => `<div class="os-item"><div class="os-item-main"><b>[${esc(c.category)}] ${esc(c.name)}</b><small>${esc(c.status)}${c.notes ? ' · ' + esc(c.notes) : ''}</small></div><button class="btn sm" data-os="ctfSolve" data-id="${esc(c.id)}" data-st="${c.status === 'solved' ? 'open' : 'solved'}">${c.status === 'solved' ? 'Reopen' : 'Mark Solved'}</button></div>`).join('') || '<p class="hint">No CTF or forensics cases yet.</p>'}
+      </section>`;
+    } else {
+      const tasks = pers.tasks || [];
+      inner = `<section class="os-card">
+        <h3>Personal Workspace (${tasks.length} tasks)</h3>
+        <div class="os-row">
+          <input class="os-in" id="os-per-task" placeholder="Add a personal task or reminder…">
+          <button class="btn primary sm" data-os="perAdd">Add Task</button>
+        </div>
+        ${tasks.map(t => `<div class="os-item"><div class="os-item-main"><b>${t.status === 'done' ? '✓ ' : ''}${esc(t.title)}</b><small>${esc(t.status)}</small></div><div class="os-row"><button class="btn sm" data-os="perToggle" data-id="${esc(t.id)}">${t.status === 'done' ? 'Undo' : 'Done'}</button><button class="btn sm" data-os="perDel" data-id="${esc(t.id)}">Del</button></div></div>`).join('') || '<p class="hint">No personal tasks yet.</p>'}
+      </section>`;
+    }
+    setHTML(body, `<div class="os-row">${subTabs}</div>${inner}`);
+    return;
+  }
+
+  if (OS.tab === 'wf') {
+    const tpls = d.templates || [];
+    const saved = d.workflows || [];
+    const nl = OS.nlWf;
+    setHTML(body, `
+      <section class="os-card">
+        <h3>Natural-Language Workflow Builder</h3>
+        <div class="os-row">
+          <input class="os-in" id="os-wf-in" placeholder="e.g. Map codebase and run tests then write release notes">
+          <button class="btn sm" data-os="wfPlan">Generate DAG</button>
+          ${nl ? '<button class="btn sm" data-os="wfSave">Save Template</button><button class="btn primary sm" data-os="wfRunNl">Run Workflow</button>' : ''}
+        </div>
+        ${nl ? `<p class="hint">${esc(nl.description || '')}</p>${_dagHtml(nl.dag)}` : ''}
+      </section>
+      <section class="os-card">
+        <h3>Templates &amp; Saved Workflows</h3>
+        ${tpls.map(t => `<div class="os-item"><div class="os-item-main"><b>${esc(t.name)}</b><small>${esc(t.description)} · trigger: ${esc(t.trigger)}</small></div><button class="btn sm" data-os="wfRunId" data-id="${esc(t.id)}">Run</button></div>`).join('')}
+        ${saved.map(w => `<div class="os-item"><div class="os-item-main"><b>${esc(w.name)} (saved)</b><small>${(w.nodes || []).length} nodes</small></div><div class="os-row"><button class="btn sm" data-os="wfRunId" data-id="${esc(w.id)}">Run</button><button class="btn sm" data-os="wfDel" data-id="${esc(w.id)}">Del</button></div></div>`).join('')}
+      </section>`);
+    return;
+  }
+
+  if (OS.tab === 'mem') {
+    const mems = d.memories || [];
+    const pro = d.proactive || {};
+    const pcfg = d.proactive_config || {};
+    setHTML(body, `
+      <section class="os-card">
+        <h3>Proactive Intelligence <button class="btn sm" data-os="proToggle" data-on="${pcfg.enabled === false ? '1' : '0'}">${pcfg.enabled === false ? 'Enable' : 'Pause'} Monitor</button></h3>
+        ${(pro.suggestions || []).map(s => `<div class="os-item"><div class="os-item-main"><b><span class="os-pill ${esc(s.severity)}">${esc(s.kind)}</span> ${esc(s.title)}</b><small>${esc(s.detail)}${s.suggested_action ? ' · ' + esc(s.suggested_action) : ''}</small></div><button class="btn sm" data-os="proDismiss" data-id="${esc(s.id)}">Dismiss</button></div>`).join('') || '<p class="hint">No proactive alerts right now.</p>'}
+      </section>
+      <section class="os-card">
+        <h3>Scoped Contextual Memory (${mems.length} shown · secret-scrubbed)</h3>
+        <div class="os-row">
+          <input class="os-in" id="os-mem-q" placeholder="Search or add memory…">
+          <select class="os-sel" id="os-mem-sc"><option value="note">note</option><option value="preference">preference</option><option value="project">project</option><option value="agent">agent</option><option value="task">task</option></select>
+          <button class="btn sm" data-os="memSearch">Search</button>
+          <button class="btn primary sm" data-os="memAdd">Save Memory</button>
+        </div>
+        ${mems.map(m => `<div class="os-item"><div class="os-item-main"><b><span class="os-pill">${esc(m.scope)}${m.subject ? ':' + esc(m.subject) : ''}</span> ${esc(m.content)}</b><small>hits: ${m.access_count || 0}</small></div><button class="btn sm" data-os="memDel" data-id="${m.id}">Delete</button></div>`).join('') || '<p class="hint">No memories match.</p>'}
+      </section>`);
+    return;
+  }
+
+  const provs = d.providers || {};
+  const usage = (d.usage && d.usage.totals) || {};
+  const mcpRows = (d.mcp && d.mcp.servers) || [];
+  const vc = d.voice || {};
+  const vopts = (d.voices && (d.voices['edge-tts'] || []).concat(d.voices.groq || [])) || [];
+  const auditRows = d.audit || [];
+  setHTML(body, `
+    <section class="os-card">
+      <h3>AI Providers, Hardware VRAM &amp; Offline Mode
+        <button class="btn sm ${provs.offline_mode ? 'primary' : ''}" data-os="toggleOffline">${provs.offline_mode ? 'Offline Mode: ON' : 'Offline Mode: OFF'}</button>
+      </h3>
+      <div class="os-pills">
+        <span class="os-pill">Requests: ${usage.requests || 0}</span>
+        <span class="os-pill">Tokens in/out: ${usage.prompt_tokens || 0} / ${usage.completion_tokens || 0}</span>
+        <span class="os-pill">Errors: ${usage.errors || 0}</span>
+        <span class="os-pill">Tracked cost: $${Number(usage.cost_usd || 0).toFixed(4)}</span>
+      </div>
+      <div class="os-row">
+        <input class="os-in" id="os-cp-id" placeholder="id (e.g. vllm)" style="max-width:130px">
+        <input class="os-in" id="os-cp-url" placeholder="http://127.0.0.1:8000/v1">
+        <input class="os-in" id="os-cp-mod" placeholder="model id">
+        <button class="btn sm" data-os="cpAdd">Add Endpoint</button>
+      </div>
+    </section>
+    <section class="os-card">
+      <h3>Voice Interface Configuration</h3>
+      <div class="os-row">
+        <select class="os-sel" id="os-vc-mode">
+          ${['push_to_talk', 'wake_word', 'continuous', 'text_fallback'].map(m => `<option value="${m}" ${vc.activation_mode === m ? 'selected' : ''}>${m}</option>`).join('')}
+        </select>
+        <select class="os-sel" id="os-vc-voice">${vopts.map(v => `<option value="${esc(v)}" ${vc.voice === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
+        <button class="btn sm" data-os="vcSave">Save Voice Config</button>
+      </div>
+    </section>
+    <section class="os-card">
+      <h3>MCP Servers (${mcpRows.length})</h3>
+      ${mcpRows.map(s => `<div class="os-item"><div class="os-item-main"><b>${esc(s.name)} (${s.enabled ? 'enabled' : 'disabled'})</b><small>${esc(s.command)} ${(s.args || []).join(' ')}</small></div><button class="btn sm" data-os="mcpToggle" data-id="${esc(s.name)}" data-on="${s.enabled ? '0' : '1'}">${s.enabled ? 'Disable' : 'Enable'}</button></div>`).join('') || '<p class="hint">No custom MCP servers configured in ~/.agx/mcp.json yet.</p>'}
+    </section>
+    <section class="os-card">
+      <h3>Security Audit Log (latest ${auditRows.length})</h3>
+      <pre class="os-pre">${esc(auditRows.map(e => `${e.time} [${e.risk}] ${e.actor}:${e.event} ok=${e.ok} ${JSON.stringify(e.detail)}`).join('\n') || '(no audit events yet)')}</pre>
+    </section>`);
+}
+
+$('#osbody').addEventListener('click', async e => {
+  const b = e.target.closest('[data-os]');
+  if (!b) return;
+  const act = b.dataset.os;
+  if (act === 'wsSub') { OS.ws = b.dataset.ws || 'dev'; osRender(); return; }
+  if (act === 'supPlan' || act === 'supRun') {
+    const goal = ($('#os-sup-goal') && $('#os-sup-goal').value.trim()) || '';
+    if (!goal) return toast('Enter a goal first', true);
+    b.disabled = true;
+    const j = await post({action: 'ws_os_supervisor', op: act === 'supPlan' ? 'plan' : 'run', goal, auto: act === 'supRun'}).catch(() => null);
+    b.disabled = false;
+    if (act === 'supPlan' && j && j.plan) OS.plan = j.plan;
+    else if (j) { OS.supRes = j; if (j.plan) OS.plan = j.plan; osLoad(); }
+    osRender(); return;
+  }
+  if (act === 'supResume') {
+    const j = await post({action: 'ws_os_supervisor', op: 'resume', run_id: b.dataset.id, auto: true});
+    OS.supRes = j; osLoad(); return;
+  }
+  if (act === 'agCreate') {
+    const id = $('#os-ag-id').value.trim(), base = $('#os-ag-base').value;
+    if (!id) return toast('Enter an agent id', true);
+    const j = await post({action: 'ws_os_agents', op: 'create', id, base});
+    toast(j.ok ? 'Agent created' : (j.error || 'Failed'), !j.ok); osLoad(); return;
+  }
+  if (act === 'devTests') {
+    if (!confirm('Run detected repository test suite cleanly inside bwrap sandbox?')) return;
+    b.disabled = true;
+    const j = await post({action: 'ws_os_workspace', workspace: 'dev', op: 'tests', approved: true});
+    b.disabled = false;
+    OS.devOut = (j.command ? `$ ${j.command} (exit ${j.exit})\n\n` : '') + (j.stdout || j.error || '');
+    osRender(); return;
+  }
+  if (act === 'resFetch' || act === 'resAdd' || act === 'resReport' || act === 'resDel') {
+    const u = ($('#os-res-url') && $('#os-res-url').value.trim()) || '';
+    if (act === 'resFetch') {
+      const j = await post({action: 'ws_os_workspace', workspace: 'research', op: 'fetch', url: u});
+      OS.resOut = j.ok ? `${j.title}\n\n${j.excerpt}` : (j.error || 'Failed');
+      osRender(); return;
+    }
+    if (act === 'resReport') {
+      const notes = ((OS.d.workspaces && OS.d.workspaces.research) || {}).notes || [];
+      const j = await post({action: 'ws_os_workspace', workspace: 'research', op: 'report', title: u || 'AGX Research Digest', items: notes});
+      OS.resOut = j.markdown || j.error || ''; osRender(); return;
+    }
+    if (act === 'resAdd') {
+      await post({action: 'ws_os_workspace', workspace: 'research', op: 'add', title: u, url: /^https?:/.test(u) ? u : '', summary: OS.resOut.slice(0, 600)});
+      osLoad(); return;
+    }
+    if (act === 'resDel') { await post({action: 'ws_os_workspace', workspace: 'research', op: 'delete', id: b.dataset.id}); osLoad(); return; }
+  }
+  if (['cyHash', 'cyEncode', 'cyInspect', 'cyLogs'].includes(act)) {
+    const val = ($('#os-cy-val') && $('#os-cy-val').value) || '';
+    const op = act === 'cyHash' ? 'hash' : act === 'cyEncode' ? 'encode' : act === 'cyInspect' ? 'inspect' : 'logs';
+    const j = await post({action: 'ws_os_workspace', workspace: 'cyber', op, value: val, text: val, path: val, cipher: $('#os-cy-op').value});
+    OS.cyberOut = JSON.stringify(j, null, 2); osRender(); return;
+  }
+  if (act === 'ctfAdd') {
+    const name = $('#os-ctf-name').value.trim(); if (!name) return;
+    await post({action: 'ws_os_workspace', workspace: 'cyber', op: 'add', name, category: $('#os-ctf-cat').value});
+    osLoad(); return;
+  }
+  if (act === 'ctfSolve') { await post({action: 'ws_os_workspace', workspace: 'cyber', op: 'update', id: b.dataset.id, status: b.dataset.st}); osLoad(); return; }
+  if (act === 'perAdd') {
+    const title = $('#os-per-task').value.trim(); if (!title) return;
+    await post({action: 'ws_os_workspace', workspace: 'personal', op: 'add_task', title}); osLoad(); return;
+  }
+  if (act === 'perToggle' || act === 'perDel') {
+    await post({action: 'ws_os_workspace', workspace: 'personal', op: act === 'perToggle' ? 'toggle_task' : 'delete_task', id: b.dataset.id}); osLoad(); return;
+  }
+  if (act === 'wfPlan') {
+    const description = $('#os-wf-in').value.trim(); if (!description) return;
+    const j = await post({action: 'ws_os_workflows', op: 'nl', description});
+    if (j && j.workflow) OS.nlWf = j.workflow; osRender(); return;
+  }
+  if (act === 'wfSave' && OS.nlWf) { await post({action: 'ws_os_workflows', op: 'save', workflow: OS.nlWf}); toast('Workflow saved'); osLoad(); return; }
+  if (act === 'wfRunNl' && OS.nlWf) {
+    const j = await post({action: 'ws_os_workflows', op: 'run', workflow: OS.nlWf, auto: true});
+    toast(j.ok ? 'Workflow completed' : 'Workflow finished with errors', !j.ok); osLoad(); return;
+  }
+  if (act === 'wfRunId') {
+    const j = await post({action: 'ws_os_workflows', op: 'run', id: b.dataset.id, auto: true});
+    toast(j.ok ? 'Workflow completed' : (j.error || 'Workflow failed'), !j.ok); osLoad(); return;
+  }
+  if (act === 'wfDel') { await post({action: 'ws_os_workflows', op: 'delete', id: b.dataset.id}); osLoad(); return; }
+  if (act === 'proToggle') { await post({action: 'ws_os_proactive', op: 'config', enabled: b.dataset.on === '1'}); osLoad(); return; }
+  if (act === 'proDismiss') { await post({action: 'ws_os_proactive', op: 'dismiss', id: b.dataset.id}); osLoad(); return; }
+  if (act === 'memSearch') {
+    const j = await post({action: 'ws_os_memory', op: 'search', query: $('#os-mem-q').value.trim()});
+    if (j && j.items && OS.d) { OS.d.memories = j.items; osRender(); } return;
+  }
+  if (act === 'memAdd') {
+    const content = $('#os-mem-q').value.trim(); if (!content) return;
+    await post({action: 'ws_os_memory', op: 'add', content, scope: $('#os-mem-sc').value}); osLoad(); return;
+  }
+  if (act === 'memDel') { await post({action: 'ws_os_memory', op: 'delete', id: Number(b.dataset.id)}); osLoad(); return; }
+  if (act === 'toggleOffline') {
+    const on = !(OS.d && OS.d.providers && OS.d.providers.offline_mode);
+    await post({action: 'ws_os_providers', op: 'offline', on}); osLoad(); return;
+  }
+  if (act === 'cpAdd') {
+    const id = $('#os-cp-id').value.trim(), url = $('#os-cp-url').value.trim(), mod = $('#os-cp-mod').value.trim();
+    const j = await post({action: 'ws_os_providers', op: 'add_custom', id, url, models: mod ? [mod] : [], local: url.includes('127.0.0.1') || url.includes('localhost')});
+    toast(j.ok ? 'Custom endpoint registered' : (j.error || 'Failed'), !j.ok); osLoad(); return;
+  }
+  if (act === 'vcSave') {
+    await post({action: 'ws_os_voice', op: 'set', activation_mode: $('#os-vc-mode').value, voice: $('#os-vc-voice').value});
+    toast('Voice config saved'); osLoad(); return;
+  }
+  if (act === 'mcpToggle') {
+    await post({action: 'ws_os_mcp', op: 'toggle', name: b.dataset.id, enabled: b.dataset.on === '1'}); osLoad(); return;
+  }
+});
 
 (function start() {
   WHO = STORE.get('agx.who', '');

@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""AGX 2.0 Persistent Contextual Memory System (SQLite FTS5 + scopes + secret redaction)."""
+import json
+import os
+import re
+import sqlite3
+import time
+
+import security
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+SCOPES = ("preference", "project", "agent", "task", "conversation", "note")
+
+
+def _db_path():
+    state = os.environ.get("AGX_STATE_DIR")
+    if not state:
+        try:
+            import providers
+            state = providers.STATE
+        except Exception:
+            state = os.path.join(BASE, "state")
+    os.makedirs(state, exist_ok=True)
+    return os.path.join(state, "memory_os.db")
+
+
+def _open(path=None):
+    conn = sqlite3.connect(path or _db_path(), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS memories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scope TEXT NOT NULL,
+            subject TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL,
+            tags TEXT NOT NULL DEFAULT '[]',
+            importance REAL NOT NULL DEFAULT 1.0,
+            pinned INTEGER NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL,
+            access_count INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+            content, subject, tags, content='memories', content_rowid='id'
+        );
+        CREATE TRIGGER IF NOT EXISTS mem_ai AFTER INSERT ON memories BEGIN
+            INSERT INTO memories_fts(rowid, content, subject, tags)
+            VALUES (new.id, new.content, new.subject, new.tags);
+        END;
+        CREATE TRIGGER IF NOT EXISTS mem_ad AFTER DELETE ON memories BEGIN
+            INSERT INTO memories_fts(memories_fts, rowid, content, subject, tags)
+            VALUES ('delete', old.id, old.content, old.subject, old.tags);
+        END;
+        CREATE TRIGGER IF NOT EXISTS mem_au AFTER UPDATE ON memories BEGIN
+            INSERT INTO memories_fts(memories_fts, rowid, content, subject, tags)
+            VALUES ('delete', old.id, old.content, old.subject, old.tags);
+            INSERT INTO memories_fts(rowid, content, subject, tags)
+            VALUES (new.id, new.content, new.subject, new.tags);
+        END;
+        """
+    )
+    return conn
+
+
+def _looks_secret(text):
+    redacted = security.redact_secrets(text or "")
+    return redacted != (text or "")
+
+
+def add_memory(content, scope="note", subject="", tags=None, importance=1.0, pinned=False, db_path=None):
+    """Store a memory entry after automatic secret scrubbing."""
+    raw = re.sub(r"\s+", " ", (content or "").strip())[:2000]
+    if not raw:
+        return {"ok": False, "error": "empty memory"}
+    if _looks_secret(raw):
+        security.audit_event("memory_secret_scrubbed", {"scope": scope, "subject": subject}, ok=True, actor="memory_os", risk="medium")
+    clean = security.redact_secrets(raw)
+    sc = str(scope or "note").strip().lower()
+    if sc not in SCOPES:
+        sc = "note"
+    subj = security.redact_secrets(str(subject or "")[:120]).strip()
+    tag_list = [re.sub(r"[^a-zA-Z0-9_.\-]", "", str(t)) for t in (tags or []) if str(t).strip()][:12]
+    now = time.time()
+    conn = _open(db_path)
+    try:
+        dup = conn.execute(
+            "SELECT id FROM memories WHERE scope = ? AND subject = ? AND content = ?",
+            (sc, subj, clean),
+        ).fetchone()
+        if dup:
+            return {"ok": True, "id": dup["id"], "duplicate": True}
+        cur = conn.execute(
+            "INSERT INTO memories (scope, subject, content, tags, importance, pinned, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (sc, subj, clean, json.dumps(tag_list), max(0.1, min(float(importance), 5.0)), int(bool(pinned)), now, now),
+        )
+        conn.commit()
+        mid = cur.lastrowid
+    finally:
+        conn.close()
+    return {"ok": True, "id": mid, "scope": sc, "subject": subj, "content": clean}
+
+
+def list_memories(scope=None, subject=None, limit=50, db_path=None):
+    """List memories filtered by scope and/or subject, pinned & newest first."""
+    conn = _open(db_path)
+    try:
+        clauses, params = [], []
+        if scope:
+            clauses.append("scope = ?")
+            params.append(str(scope).lower())
+        if subject:
+            clauses.append("subject = ?")
+            params.append(str(subject))
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = conn.execute(
+            f"SELECT id, scope, subject, content, tags, importance, pinned, created_at, updated_at, access_count "
+            f"FROM memories {where} ORDER BY pinned DESC, updated_at DESC LIMIT ?",
+            (*params, max(1, min(int(limit or 50), 200))),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [_row_dict(r) for r in rows]
+
+
+def _row_dict(r):
+    try:
+        tags = json.loads(r["tags"] or "[]")
+    except ValueError:
+        tags = []
+    return {
+        "id": r["id"],
+        "scope": r["scope"],
+        "subject": r["subject"],
+        "content": r["content"],
+        "tags": tags,
+        "importance": r["importance"],
+        "pinned": bool(r["pinned"]),
+        "created_at": r["created_at"],
+        "updated_at": r["updated_at"],
+        "access_count": r["access_count"],
+    }
+
+
+def edit_memory(mem_id, content=None, scope=None, subject=None, tags=None, pinned=None, importance=None, db_path=None):
+    """Edit an existing memory record cleanly (re-applying secret scrubbing)."""
+    conn = _open(db_path)
+    try:
+        row = conn.execute("SELECT * FROM memories WHERE id = ?", (int(mem_id),)).fetchone()
+        if not row:
+            return {"ok": False, "error": "memory not found"}
+        new_content = security.redact_secrets(re.sub(r"\s+", " ", content.strip())[:2000]) if content is not None else row["content"]
+        new_scope = str(scope).lower() if scope in SCOPES else row["scope"]
+        new_subj = security.redact_secrets(str(subject)[:120]) if subject is not None else row["subject"]
+        new_tags = json.dumps([str(t)[:30] for t in tags[:12]]) if tags is not None else row["tags"]
+        new_pin = int(bool(pinned)) if pinned is not None else row["pinned"]
+        new_imp = max(0.1, min(float(importance), 5.0)) if importance is not None else row["importance"]
+        conn.execute(
+            "UPDATE memories SET content=?, scope=?, subject=?, tags=?, pinned=?, importance=?, updated_at=? WHERE id=?",
+            (new_content, new_scope, new_subj, new_tags, new_pin, new_imp, time.time(), int(mem_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "id": int(mem_id), "content": new_content}
+
+
+def delete_memory(mem_id, db_path=None):
+    """Delete a memory entry by ID."""
+    conn = _open(db_path)
+    try:
+        cur = conn.execute("DELETE FROM memories WHERE id = ?", (int(mem_id),))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    finally:
+        conn.close()
+    return {"ok": deleted, "id": int(mem_id)}
+
+
+def search_memory(query, scope=None, subject=None, limit=12, db_path=None):
+    """Hybrid FTS5 + token overlap search across scoped memories."""
+    q = (query or "").strip()
+    if not q:
+        return list_memories(scope=scope, subject=subject, limit=limit, db_path=db_path)
+    tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9_]{2,}", q)][:10]
+    if not tokens:
+        return list_memories(scope=scope, subject=subject, limit=limit, db_path=db_path)
+    fts_q = " OR ".join(f'"{t}"' for t in tokens)
+    conn = _open(db_path)
+    rows = []
+    try:
+        clauses, params = [], []
+        if scope:
+            clauses.append("m.scope = ?")
+            params.append(str(scope).lower())
+        if subject:
+            clauses.append("m.subject = ?")
+            params.append(str(subject))
+        extra = (" AND " + " AND ".join(clauses)) if clauses else ""
+        try:
+            rows = conn.execute(
+                f"SELECT m.*, bm25(memories_fts) AS rank FROM memories_fts JOIN memories m ON memories_fts.rowid = m.id "
+                f"WHERE memories_fts MATCH ?{extra} ORDER BY m.pinned DESC, rank LIMIT ?",
+                (fts_q, *params, max(limit * 3, 24)),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = []
+        if not rows:
+            like = f"%{tokens[0]}%"
+            sql = "SELECT *, 0.0 AS rank FROM memories WHERE content LIKE ?"
+            lparams = [like]
+            if scope:
+                sql += " AND scope = ?"
+                lparams.append(str(scope).lower())
+            if subject:
+                sql += " AND subject = ?"
+                lparams.append(str(subject))
+            sql += " ORDER BY pinned DESC, updated_at DESC LIMIT ?"
+            lparams.append(max(limit * 2, 20))
+            rows = conn.execute(sql, lparams).fetchall()
+        ids = [r["id"] for r in rows[:limit]]
+        if ids:
+            conn.executemany("UPDATE memories SET access_count = access_count + 1 WHERE id = ?", [(i,) for i in ids])
+            conn.commit()
+    finally:
+        conn.close()
+    now = time.time()
+    scored = []
+    for r in rows:
+        d = _row_dict(r)
+        text_low = f"{d['subject']} {d['content']}".lower()
+        overlap = sum(1 for t in tokens if t in text_low) / max(len(tokens), 1)
+        bm = max(0.0, -float(r["rank"] or 0.0)) if "rank" in r.keys() else 0.0
+        recency = 0.2 / (1.0 + max(0.0, (now - d["updated_at"]) / 86400.0))
+        d["score"] = round(bm * 0.4 + overlap * 2.0 + recency + (0.5 if d["pinned"] else 0.0) + d["importance"] * 0.1, 4)
+        scored.append(d)
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    return scored[:limit]
+
+
+def select_context(query, budget_chars=3200, project=None, agent_role=None, db_path=None):
+    """Select the most relevant preferences, project, agent, and task memories inside `budget_chars`."""
+    picks = []
+    seen = set()
+    for item in list_memories(scope="preference", limit=8, db_path=db_path):
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            picks.append(item)
+    if project:
+        for item in search_memory(query, scope="project", subject=project, limit=6, db_path=db_path):
+            if item["id"] not in seen:
+                seen.add(item["id"])
+                picks.append(item)
+    if agent_role:
+        for item in search_memory(query, scope="agent", subject=agent_role, limit=5, db_path=db_path):
+            if item["id"] not in seen:
+                seen.add(item["id"])
+                picks.append(item)
+    for item in search_memory(query, limit=10, db_path=db_path):
+        if item["id"] not in seen:
+            seen.add(item["id"])
+            picks.append(item)
+    lines = []
+    used = 0
+    chosen = []
+    for m in picks:
+        tag = f"[{m['scope']}{':' + m['subject'] if m['subject'] else ''}] {m['content']}"
+        if used + len(tag) + 1 > budget_chars:
+            break
+        lines.append(tag)
+        chosen.append(m)
+        used += len(tag) + 1
+    return {"text": "\n".join(lines), "items": chosen, "chars": used}
+
+
+def summarize_memories(scope=None, subject=None, db_path=None):
+    """Produce a concise grouped digest of stored memories without external network calls."""
+    items = list_memories(scope=scope, subject=subject, limit=100, db_path=db_path)
+    grouped = {}
+    for m in items:
+        grouped.setdefault(m["scope"], []).append(m)
+    lines = []
+    for sc, rows in grouped.items():
+        lines.append(f"## {sc.title()} ({len(rows)})")
+        for r in rows[:15]:
+            prefix = f"{r['subject']}: " if r["subject"] else ""
+            lines.append(f"- {prefix}{r['content'][:180]}")
+    return {
+        "ok": True,
+        "count": len(items),
+        "by_scope": {k: len(v) for k, v in grouped.items()},
+        "markdown": "\n".join(lines) or "(no memories stored)",
+    }

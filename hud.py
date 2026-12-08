@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Hyprland IPC, Circuit Breaker, and JARVIS HUD telemetry for AGX.
+"""Hyprland IPC, Circuit Breaker, and AGX Tactical HUD telemetry.
 
-Combines direct Hyprland UNIX socket IPC (<10 ms queries/dispatches, inspired by
-Jarvis-Linux `hypr_ipc.py`), fail-fast CircuitBreaker protection, live voice/HUD
-state broadcasting (/tmp/agx_voice_state*), and Linux telemetry (/proc, /sys, optional psutil).
+Combines direct Hyprland UNIX socket IPC (<10 ms queries/dispatches), fail-fast
+CircuitBreaker protection, live voice/HUD state broadcasting (/tmp/agx_voice_state*),
+and Linux hardware telemetry (/proc, /sys, optional psutil, GPU VRAM).
 """
 import json
 import os
@@ -345,7 +345,7 @@ def _sys_metrics():
 
 
 def snapshot():
-    """Full live JARVIS HUD snapshot (voice state, Hyprland window, system metrics, runtime availability)."""
+    """Full live AGX Tactical HUD snapshot (voice state, Hyprland window, GPU, system metrics, runtimes)."""
     win = None
     win_count = 0
     try:
@@ -365,10 +365,17 @@ def snapshot():
     except Exception:
         pass
 
+    gpu = None
+    try:
+        gpu = providers.gpu_stats()
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "voice": get_voice_state(),
         "system": _sys_metrics(),
+        "gpu": gpu,
         "hyprland": {
             "active": bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")),
             "window": win,

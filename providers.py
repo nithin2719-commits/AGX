@@ -723,6 +723,16 @@ def localai_embeddings(texts, model=""):
 # ------------------------------------------------------------------ catalog
 def ready(prov):
     cfg = PROVIDERS[prov]
+    if cfg.get("custom"):
+        if cfg.get("env") and not key_for(prov):
+            return False
+        if cfg.get("static"):
+            return True
+        try:
+            _http(cfg["url"] + "/models", key=key_for(prov), timeout=2)
+            return True
+        except ProviderError:
+            return False
     if cfg.get("openai_local"):
         return localai_up()
     if cfg.get("local"):
@@ -737,13 +747,16 @@ def ready(prov):
 def models(prov, refresh=False):
     """Model ids a provider serves for free right now (cached for six hours)."""
     cfg = PROVIDERS[prov]
-    if cfg.get("openai_local"):
+    if cfg.get("custom"):
+        if cfg.get("static"):
+            return list(cfg["static"])
+    elif cfg.get("openai_local"):
         return localai_models()
-    if cfg.get("local"):
+    elif cfg.get("local"):
         return list(ollama_models())
-    if cfg.get("cli"):
+    elif cfg.get("cli"):
         return [m.split("/", 1)[1] for m in opencode_models(refresh) if m.startswith("opencode/")]
-    if "static" in cfg:
+    elif "static" in cfg:
         return list(cfg["static"])
     cache = _load(f"models-{prov}.json", {})
     if not refresh and cache.get("t", 0) > time.time() - 6 * 3600 and cache.get("ids"):
@@ -774,7 +787,7 @@ def candidates(prov, tier, avail=None):
         except ProviderError:
             return []
     cfg = PROVIDERS[prov]
-    caps = ollama_models() if (cfg.get("local") and not cfg.get("openai_local")) else None
+    caps = ollama_models() if (cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom")) else None
     out = []
     for pat in cfg["tiers"][tier]:
         hits = [m for m in avail if re.search(pat, m, re.I)]
@@ -795,18 +808,25 @@ def resolve(prov, tier, avail=None):
 
 def pick(tier, exclude=(), fast=False):
     """(provider, model) for a tier: first ready provider that can serve it.
-    fast skips models known to start slowly while a quicker one is free."""
+    Honors offline mode (`is_offline()`), VRAM safety (`vram_budget_ok`), and fast latency."""
     forced_p = os.environ.get("ROUTER_PROVIDER", "").strip().lower()
     forced_m = os.environ.get("ROUTER_MODEL", "").strip()
     if forced_p in PROVIDERS and forced_m and forced_p not in exclude:
         return forced_p, forced_m
+    offline = is_offline()
     fallback = (None, None)
     for prov in ORDER[tier]:
         if prov in exclude or (forced_p and prov != forced_p):
             continue
+        if offline and not PROVIDERS[prov].get("local"):
+            continue
         if not ready(prov) or cooling(prov):
             continue
         for m in candidates(prov, tier):
+            if PROVIDERS[prov].get("local") and not vram_budget_ok(m):
+                if not fallback[0]:
+                    fallback = (prov, m)
+                continue
             if not (fast and slow(prov, m)):
                 return prov, m
             if not fallback[0]:
@@ -829,22 +849,26 @@ def recommend(task):
     spec = RECOMMEND.get(task)
     if not spec:
         return None, None, ""
+    offline = is_offline()
     tier = spec["tier"]
     order = spec.get("order") or ORDER[tier]
     for prov in order:
-        if prov not in PROVIDERS or not ready(prov) or cooling(prov):
+        if prov not in PROVIDERS or (offline and not PROVIDERS[prov].get("local")):
+            continue
+        if not ready(prov) or cooling(prov):
             continue
         try:
             avail = models(prov)
         except ProviderError:
             continue
         cfg = PROVIDERS[prov]
-        caps = ollama_models() if (cfg.get("local") and not cfg.get("openai_local")) else None
+        caps = ollama_models() if (cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom")) else None
         need = "vision" if tier == "vision" else "completion"
         for pat in spec["prefer"]:
             hits = [m for m in avail if re.search(pat, m, re.I)
                     and not resting(prov, m)
                     and (caps is None or need in caps.get(m, []))
+                    and (not cfg.get("local") or vram_budget_ok(m))
                     and (task == "reason" or not slow(prov, m))]
             if hits:
                 model = sorted(hits, key=natkey, reverse=True)[0]
@@ -886,31 +910,44 @@ def _ollama_chat(model, messages, temperature, timeout):
     return _text((r.get("message") or {}).get("content"))
 
 
+def _msg_chars(messages):
+    total = 0
+    for m in messages or []:
+        c = m.get("content")
+        total += len(c) if isinstance(c, str) else len(json.dumps(c or ""))
+    return total
+
+
 def call(prov, model, messages, temperature=0.2, timeout=None):
-    """One chat call. For cloud providers `timeout` is the longest wait for the
-    next piece of the streamed reply. A model that is not served (404) or never
-    starts answering (timeout, 5xx) rests, so the next pick skips it."""
+    """One chat call with usage/latency telemetry and intelligent failure cooling."""
     cfg = PROVIDERS[prov]
-    if cfg.get("local") and not cfg.get("openai_local"):
-        return _ollama_chat(model, messages, temperature, timeout or 900)
-    if cfg.get("cli"):
-        return _text("".join(call_stream(prov, model, messages, temperature, timeout)))
+    t0 = time.time()
+    p_toks = max(1, _msg_chars(messages) // 4)
     try:
-        t = timeout or (900 if cfg.get("openai_local") else 90)
-        return _stream(cfg["url"] + "/chat/completions",
-                       {"model": model, "messages": messages, "temperature": temperature},
-                       key_for(prov), t)
+        if cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom"):
+            out = _ollama_chat(model, messages, temperature, timeout or 900)
+        elif cfg.get("cli"):
+            out = _text("".join(call_stream(prov, model, messages, temperature, timeout)))
+        else:
+            t = timeout or (900 if (cfg.get("openai_local") or cfg.get("custom")) else 90)
+            out = _stream(cfg["url"] + "/chat/completions",
+                          {"model": model, "messages": messages, "temperature": temperature},
+                          key_for(prov), t)
+        if not cfg.get("cli"):
+            record_usage(prov, model, p_toks, max(1, len(out) // 4), cost_usd=0.0 if cfg.get("local") else None,
+                         latency_s=time.time() - t0, ok=True)
+        return out
     except RateLimited as e:
-        # "Provider returned error" is the model's own host limiting it, not
-        # this account: rest the model and let the provider's others answer.
+        record_usage(prov, model, p_toks, 0, latency_s=time.time() - t0, ok=False)
         if "Provider returned error" in str(e) or "HTTP 429 in stream" in str(e):
             rest_model(prov, model, BUSY_REST)
             raise ProviderError(f"model busy upstream: {str(e)[:160]}")
         raise
     except ProviderError as e:
+        record_usage(prov, model, p_toks, 0, latency_s=time.time() - t0, ok=False)
         s = str(e)
         if re.search(r"HTTP (404|410)\b", s) or (re.search(r"HTTP 403\b", s) and model in s):
-            rest_model(prov, model, DEAD_REST)      # listed but not served to us
+            rest_model(prov, model, DEAD_REST)
         elif re.search(r"timed out|HTTP 5\d\d\b", s):
             rest_model(prov, model, STUCK_REST)
         elif re.search(r"HTTP 429 in stream", s):
@@ -957,24 +994,35 @@ def _ollama_stream_iter(model, messages, temperature, timeout):
 
 
 def call_stream(prov, model, messages, temperature=0.2, timeout=None):
-    """Yield a reply token by token, resting the model on failure like call()."""
+    """Yield a reply token by token, resting the model on failure and recording usage."""
+    t0 = time.time()
+    p_toks = max(1, _msg_chars(messages) // 4)
+    out_chars = 0
     try:
         cfg = PROVIDERS[prov]
-        if cfg.get("local") and not cfg.get("openai_local"):
-            yield from _ollama_stream_iter(model, messages, temperature, timeout or 900)
+        if cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom"):
+            it = _ollama_stream_iter(model, messages, temperature, timeout or 900)
         elif cfg.get("cli"):
-            yield from _opencode_stream_iter(model, messages, max(timeout or 0, 240))
+            it = _opencode_stream_iter(model, messages, max(timeout or 0, 240))
         else:
-            t = timeout or (900 if cfg.get("openai_local") else 90)
-            yield from _stream_iter(cfg["url"] + "/chat/completions",
-                                    {"model": model, "messages": messages,
-                                     "temperature": temperature}, key_for(prov), t)
+            t = timeout or (900 if (cfg.get("openai_local") or cfg.get("custom")) else 90)
+            it = _stream_iter(cfg["url"] + "/chat/completions",
+                              {"model": model, "messages": messages,
+                               "temperature": temperature}, key_for(prov), t)
+        for piece in it:
+            out_chars += len(piece or "")
+            yield piece
+        record_usage(prov, model, p_toks, max(1, out_chars // 4),
+                     cost_usd=0.0 if cfg.get("local") else None,
+                     latency_s=time.time() - t0, ok=True)
     except RateLimited as e:
+        record_usage(prov, model, p_toks, max(0, out_chars // 4), latency_s=time.time() - t0, ok=False)
         if "Provider returned error" in str(e) or "HTTP 429 in stream" in str(e):
             rest_model(prov, model, BUSY_REST)
             raise ProviderError(f"model busy upstream: {str(e)[:160]}")
         raise
     except ProviderError as e:
+        record_usage(prov, model, p_toks, max(0, out_chars // 4), latency_s=time.time() - t0, ok=False)
         s = str(e)
         if re.search(r"HTTP (404|410)\b", s) or (re.search(r"HTTP 403\b", s) and model in s):
             rest_model(prov, model, DEAD_REST)
@@ -1293,14 +1341,302 @@ def opencode_config():
     return path
 
 
+# ------------------------------------------------------------------ hardware / profiles / custom / usage
+_GPU_CACHE = {"at": 0.0, "data": None}
+_USAGE_LOCK = threading.Lock()
+
+PROFILES = {
+    "balanced": {"label": "Balanced", "tier": "big", "task": "", "max_local_b": 14},
+    "fast": {"label": "Fast / Low-latency", "tier": "small", "task": "quick", "max_local_b": 9},
+    "coding": {"label": "Coding", "tier": "big", "task": "code", "max_local_b": 14},
+    "reasoning": {"label": "Reasoning", "tier": "big", "task": "reason", "max_local_b": 14},
+    "vision": {"label": "Vision", "tier": "vision", "task": "vision", "max_local_b": 12},
+    "local": {"label": "Local First", "tier": "big", "task": "cyber", "local_only": True, "max_local_b": 14},
+    "low_vram": {"label": "Low VRAM (<=8GB safe)", "tier": "small", "task": "quick", "local_only": True, "max_local_b": 8},
+}
+
+
+def gpu_stats(ttl=5.0):
+    """Inspect NVIDIA GPU VRAM/utilization/temp (RTX 3070 Ti 8GB aware) with TTL cache."""
+    now = time.time()
+    if now - _GPU_CACHE["at"] < ttl and _GPU_CACHE["data"] is not None:
+        return dict(_GPU_CACHE["data"])
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2,
+        )
+        if r.returncode != 0 or not r.stdout.strip():
+            return None
+        parts = [p.strip() for p in r.stdout.splitlines()[0].split(",")]
+        if len(parts) < 6:
+            return None
+        info = {
+            "name": parts[0],
+            "vram_total_mb": int(float(parts[1])),
+            "vram_used_mb": int(float(parts[2])),
+            "vram_free_mb": int(float(parts[3])),
+            "util_pct": int(float(parts[4])),
+            "temp_c": int(float(parts[5])),
+        }
+        _GPU_CACHE["at"] = now
+        _GPU_CACHE["data"] = info
+        return dict(info)
+    except Exception:
+        return None
+
+
+def ollama_loaded():
+    """Currently loaded Ollama models + VRAM footprint from /api/ps."""
+    try:
+        rows = _http(OLLAMA + "/api/ps", timeout=2).get("models") or []
+    except ProviderError:
+        return []
+    out = []
+    for m in rows:
+        out.append({
+            "name": re.sub(r":latest$", "", m.get("name") or m.get("model") or ""),
+            "vram_mb": round((m.get("size_vram") or 0) / (1024 * 1024)),
+            "size_mb": round((m.get("size") or 0) / (1024 * 1024)),
+        })
+    return out
+
+
+def _model_param_billions(model_name):
+    m = re.search(r"[:\-_](\d+(?:\.\d+)?)\s*b\b", str(model_name or "").lower())
+    if m:
+        return float(m.group(1))
+    m2 = re.search(r"(\d+)b\b", str(model_name or "").lower())
+    return float(m2.group(1)) if m2 else 0.0
+
+
+def vram_budget_ok(model_name, min_headroom_mb=768):
+    """Respect RTX 3070 Ti 8GB VRAM limits: avoid simultaneous heavy local model loads."""
+    b = _model_param_billions(model_name)
+    if b <= 0 or b <= 8.5:
+        return True
+    loaded = ollama_loaded()
+    clean = re.sub(r":latest$", "", str(model_name or ""))
+    if any(clean == m["name"] for m in loaded):
+        return True
+    gpu = gpu_stats()
+    if not gpu:
+        return len(loaded) == 0
+    est_need_mb = int(b * 680)
+    return gpu.get("vram_free_mb", 0) >= max(min_headroom_mb, est_need_mb)
+
+
+def is_offline():
+    """True when AGX is explicitly in offline-only mode."""
+    if os.environ.get("AGX_OFFLINE", "").strip() == "1":
+        return True
+    return bool(settings().get("offline_mode"))
+
+
+def set_offline(on):
+    """Enable/disable offline routing mode cleanly in settings.json."""
+    st = settings()
+    st["offline_mode"] = bool(on)
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, indent=2)
+    os.replace(tmp, SETTINGS)
+    return {"ok": True, "offline_mode": bool(on)}
+
+
+def _sync_custom_providers():
+    rows = _load("custom-providers.json", {})
+    if not isinstance(rows, dict):
+        return {}
+    for pid, spec in rows.items():
+        if not isinstance(spec, dict) or not spec.get("url"):
+            continue
+        is_loc = bool(spec.get("local"))
+        PROVIDERS[pid] = {
+            "label": spec.get("label") or pid,
+            "url": str(spec["url"]).rstrip("/"),
+            "env": spec.get("env") or "",
+            "prefix": spec.get("prefix") or "",
+            "signup": spec.get("signup") or "",
+            "blurb": spec.get("blurb") or "Custom OpenAI-compatible endpoint",
+            "local": is_loc,
+            "openai_local": is_loc,
+            "anon": bool(spec.get("anon")) or (not spec.get("env")),
+            "custom": True,
+            "static": list(spec.get("models") or []),
+            "tiers": spec.get("tiers") or {
+                "big": [r".*"],
+                "small": [r".*"],
+                "vision": [r"vl|vision|gpt-4o|gemma"] if not spec.get("models") else [r".*"],
+            },
+        }
+        for t in TIERS:
+            if pid not in ORDER[t]:
+                ORDER[t].insert(0 if is_loc else len(ORDER[t]), pid)
+    return rows
+
+
+_sync_custom_providers()
+
+
+def custom_providers():
+    """List user-registered custom OpenAI-compatible endpoints (without raw keys)."""
+    rows = _load("custom-providers.json", {})
+    return rows if isinstance(rows, dict) else {}
+
+
+def add_custom_provider(pid, label, url, env_name="", api_key="", models_list=None, local=False):
+    """Register a custom OpenAI-compatible endpoint safely (key written to config.env if supplied)."""
+    clean_id = re.sub(r"[^a-z0-9_\-]", "", str(pid or "").strip().lower())
+    clean_url = str(url or "").strip().rstrip("/")
+    if not clean_id or clean_id in PROVIDERS and not PROVIDERS[clean_id].get("custom"):
+        return {"ok": False, "error": "invalid or reserved provider id"}
+    if not clean_url.startswith(("http://", "https://")):
+        return {"ok": False, "error": "url must start with http:// or https://"}
+    env = re.sub(r"[^A-Z0-9_]", "", str(env_name or "").strip().upper())
+    if api_key and not env:
+        env = f"AGX_CUSTOM_{clean_id.upper()}_KEY"
+    if api_key and env:
+        os.environ[env] = str(api_key).strip()
+        try:
+            existing = open(CONFIG, encoding="utf-8").read().splitlines() if os.path.isfile(CONFIG) else []
+            kept = [l for l in existing if not re.match(rf"\s*(?:export\s+)?{re.escape(env)}=", l)]
+            kept.append(f"{env}={str(api_key).strip()}")
+            with open(CONFIG, "w", encoding="utf-8") as f:
+                f.write("\n".join(kept) + "\n")
+        except OSError:
+            pass
+    rows = custom_providers()
+    rows[clean_id] = {
+        "label": str(label or clean_id)[:60],
+        "url": clean_url,
+        "env": env,
+        "local": bool(local),
+        "anon": not bool(env),
+        "models": [str(m).strip() for m in (models_list or []) if str(m).strip()][:50],
+    }
+    _save("custom-providers.json", rows)
+    _sync_custom_providers()
+    return {"ok": True, "id": clean_id, "env": env}
+
+
+def remove_custom_provider(pid):
+    rows = custom_providers()
+    if pid not in rows:
+        return {"ok": False, "error": "custom provider not found"}
+    del rows[pid]
+    _save("custom-providers.json", rows)
+    if pid in PROVIDERS and PROVIDERS[pid].get("custom"):
+        del PROVIDERS[pid]
+        for t in TIERS:
+            if pid in ORDER[t]:
+                ORDER[t].remove(pid)
+    return {"ok": True, "id": pid}
+
+
+def profiles():
+    """Return available hardware/task model profiles plus per-agent overrides."""
+    return {
+        "profiles": PROFILES,
+        "agent_models": _load("agent-models.json", {}),
+        "offline_mode": is_offline(),
+        "gpu": gpu_stats(),
+    }
+
+
+def agent_model(role):
+    """Return optional per-agent configured (provider, model, profile)."""
+    key = re.sub(r"[^a-z0-9_\-]", "", str(role or "").lower())
+    cfg = (_load("agent-models.json", {}) or {}).get(key) or {}
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def set_agent_model(role, prov="", model="", profile=""):
+    key = re.sub(r"[^a-z0-9_\-]", "", str(role or "").lower())
+    if not key:
+        return {"ok": False, "error": "role required"}
+    d = _load("agent-models.json", {})
+    if not isinstance(d, dict):
+        d = {}
+    if not prov and not model and not profile:
+        d.pop(key, None)
+    else:
+        d[key] = {"provider": str(prov or ""), "model": str(model or ""), "profile": str(profile or "")}
+    _save("agent-models.json", d)
+    return {"ok": True, "role": key, "config": d.get(key)}
+
+
+def record_usage(prov, model, prompt_tokens=0, completion_tokens=0, cost_usd=None, latency_s=None, ok=True):
+    """Record token/latency/cost stats cleanly (keeps zero cost when free/unknown)."""
+    key = f"{prov}/{model}" if prov and model else (prov or "unknown")
+    with _USAGE_LOCK:
+        d = _load("usage.json", {"totals": {"requests": 0, "errors": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}, "by_model": {}})
+        tot = d.setdefault("totals", {"requests": 0, "errors": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0})
+        bm = d.setdefault("by_model", {}).setdefault(key, {"requests": 0, "errors": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0, "last_at": 0.0})
+        pt, ct = max(0, int(prompt_tokens or 0)), max(0, int(completion_tokens or 0))
+        tot["requests"] += 1
+        bm["requests"] += 1
+        if not ok:
+            tot["errors"] += 1
+            bm["errors"] += 1
+        tot["prompt_tokens"] += pt
+        tot["completion_tokens"] += ct
+        bm["prompt_tokens"] += pt
+        bm["completion_tokens"] += ct
+        if cost_usd is not None:
+            tot["cost_usd"] = round(float(tot.get("cost_usd", 0.0)) + float(cost_usd), 6)
+            bm["cost_usd"] = round(float(bm.get("cost_usd", 0.0)) + float(cost_usd), 6)
+        if latency_s is not None:
+            bm["last_latency_s"] = round(float(latency_s), 3)
+        bm["last_at"] = time.time()
+        try:
+            _save("usage.json", d)
+        except OSError:
+            pass
+    return {"ok": True}
+
+
+def usage_summary():
+    """Return tracked token, request, error, and reported cost statistics."""
+    d = _load("usage.json", {"totals": {"requests": 0, "errors": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}, "by_model": {}})
+    return d if isinstance(d, dict) else {"totals": {}, "by_model": {}}
+
+
+def test_connection(prov):
+    """Non-exiting provider health check returning structured status for CLI/UI."""
+    if prov not in PROVIDERS:
+        return {"ok": False, "provider": prov, "error": f"unknown provider: {prov}"}
+    if not ready(prov):
+        hint = (f"is {PROVIDERS[prov]['label'].split(' ')[0]} running?"
+                if PROVIDERS[prov].get("local") else f"{PROVIDERS[prov]['env']} is not set")
+        return {"ok": False, "provider": prov, "error": hint}
+    try:
+        avail = models(prov, refresh=True)
+    except ProviderError as e:
+        return {"ok": False, "provider": prov, "error": str(e)[:180]}
+    model = resolve(prov, "small", avail) or resolve(prov, "big", avail) or (avail[0] if avail else "")
+    if not model:
+        return {"ok": False, "provider": prov, "error": f"no usable model among {len(avail)} models"}
+    t0 = time.time()
+    try:
+        out = call(prov, model, [{"role": "user", "content": "Reply with OK"}])
+        dt = round(time.time() - t0, 2)
+        return {"ok": True, "provider": prov, "model": model, "latency_s": dt,
+                "count": len(avail), "sample": (out or "")[:60]}
+    except ProviderError as e:
+        return {"ok": False, "provider": prov, "model": model, "error": str(e)[:180]}
+
+
 # ------------------------------------------------------------------ status
 def status():
     rows = []
     for prov, cfg in PROVIDERS.items():
         r = {"id": prov, "label": cfg["label"], "env": cfg["env"],
              "signup": cfg["signup"], "blurb": cfg["blurb"],
-             "local": bool(cfg.get("local")), "ready": ready(prov),
-             "key": key_hint(prov), "cooling": cooling(prov), "models": {}, "error": ""}
+             "local": bool(cfg.get("local")), "custom": bool(cfg.get("custom")),
+             "ready": ready(prov), "key": key_hint(prov), "cooling": cooling(prov),
+             "models": {}, "error": ""}
         if r["ready"]:
             try:
                 avail = models(prov)
@@ -1309,7 +1645,7 @@ def status():
                     r["models"][t] = resolve(prov, t, avail) or ""
             except ProviderError as e:
                 r["error"] = str(e)[:160]
-        if cfg.get("local") and not cfg.get("openai_local"):
+        if cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom"):
             have = ollama_models() if r["ready"] else {}
             r["aliases"] = [a for a in ALIASES if a in have]
             r["missing_aliases"] = [a for a, s in ALIASES.items()
@@ -1327,12 +1663,19 @@ def status():
         oc.update(model=opencode_pick(), count=len(ids),
                   free=sum(1 for m in ids if m.startswith("opencode/")),
                   available=ids)
-    return {"providers": rows, "tiers": tiers, "opencode": oc}
+    return {
+        "providers": rows,
+        "tiers": tiers,
+        "opencode": oc,
+        "offline_mode": is_offline(),
+        "gpu": gpu_stats(),
+        "usage": usage_summary().get("totals", {}),
+    }
 
 
 def print_status():
     s = status()
-    print("Providers")
+    print(f"Providers{' [OFFLINE MODE]' if s.get('offline_mode') else ''}")
     for r in s["providers"]:
         mark = "ready " if r["ready"] else "  -   "
         extra = r["key"] or ("" if r["local"] else f"add {r['env']}  ({r['signup']})")
@@ -1348,6 +1691,9 @@ def print_status():
         if r.get("missing_aliases"):
             print(f"           run: providers.py ollama-setup  (creates "
                   f"{', '.join(r['missing_aliases'])})")
+    if s.get("gpu"):
+        g = s["gpu"]
+        print(f"\nGPU: {g['name']} · {g['vram_used_mb']}/{g['vram_total_mb']} MiB VRAM · {g['temp_c']}°C")
     print("\nTiers right now")
     for t, v in s["tiers"].items():
         print(f"  {t:6} {v['provider'] + '/' + v['model'] if v['provider'] else 'nothing available'}")
@@ -1361,26 +1707,11 @@ def print_status():
 
 
 def test(prov):
-    if prov not in PROVIDERS:
-        sys.exit(f"unknown provider: {prov} (one of {', '.join(PROVIDERS)})")
-    if not ready(prov):
-        hint = (f"is {PROVIDERS[prov]['label'].split(' ')[0]} running?"
-                if PROVIDERS[prov].get("local") else f"{PROVIDERS[prov]['env']} is not set")
-        sys.exit(f"{prov}: not ready - {hint}")
-    try:
-        avail = models(prov, refresh=True)
-    except ProviderError as e:
-        sys.exit(f"{prov}: key rejected or provider down - {e}")
-    model = resolve(prov, "small", avail) or resolve(prov, "big", avail)
-    if not model:
-        sys.exit(f"{prov}: the key works ({len(avail)} models) but no preferred model matched")
-    t = time.time()
-    try:
-        out = call(prov, model, [{"role": "user", "content": "Reply with exactly: OK"}])
-    except ProviderError as e:
-        sys.exit(f"{prov}/{model}: call failed - {e}")
-    print(f"{prov}/{model}: replied {out[:40]!r} in {time.time() - t:.1f}s "
-          f"({len(avail)} models available)")
+    res = test_connection(prov)
+    if not res.get("ok"):
+        sys.exit(f"{prov}: {res.get('error', 'failed')}")
+    print(f"{prov}/{res['model']}: replied {res['sample']!r} in {res['latency_s']}s "
+          f"({res['count']} models available)")
 
 
 if __name__ == "__main__":
@@ -1408,3 +1739,4 @@ if __name__ == "__main__":
         opencode_config()
     else:
         sys.exit(__doc__)
+

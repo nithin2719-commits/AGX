@@ -1582,6 +1582,217 @@ def goal_run(body):
                           max_phases=int(body.get("max_phases") or 3))
 
 
+def os_overview(body):
+    import agentsys
+    import mcpclient
+    import memory_os
+    import proactive
+    import providers
+    import security
+    import supervisor
+    import voice
+    import workflows
+    import workspaces_os
+    pers = workspaces_os.personal_overview()
+    return {
+        "ok": True,
+        "agents": agentsys.list_agents(),
+        "messages": agentsys.read_messages(limit=25),
+        "runs": supervisor.list_runs(limit=15),
+        "templates": workflows.list_templates(),
+        "workflows": workflows.list_workflows(),
+        "memories": memory_os.list_memories(limit=40),
+        "proactive": proactive.scan(personal_tasks=pers.get("tasks")),
+        "proactive_config": proactive.config(),
+        "providers": providers.profiles(),
+        "usage": providers.usage_summary(),
+        "custom_providers": providers.custom_providers(),
+        "mcp": mcpclient.inspect_servers(probe=bool(body.get("probe_mcp"))),
+        "audit": security.audit_log(limit=40),
+        "voice": voice.voice_config(),
+        "voices": voice.available_voices(),
+        "workspaces": {
+            "dev": workspaces_os.dev_overview(path=body.get("path"), project=body.get("project")),
+            "research": workspaces_os.research_notes("list"),
+            "cyber": workspaces_os.cyber_challenges("list"),
+            "system": workspaces_os.system_overview(),
+            "personal": pers,
+        },
+    }
+
+
+def os_supervisor(body):
+    import agent
+    import supervisor
+    op = str(body.get("op") or "plan").lower()
+    goal = str(body.get("goal") or "").strip()
+    proj = str(body.get("project") or "") or None
+    if op == "runs":
+        return {"ok": True, "runs": supervisor.list_runs(limit=int(body.get("limit") or 20))}
+    if op == "checkpoint":
+        return {"ok": True, "run": supervisor.load_checkpoint(str(body.get("run_id") or ""))}
+    if not goal and op != "resume":
+        return {"ok": False, "msg": "goal is required"}
+    if op == "plan":
+        return {"ok": True, "plan": supervisor.build_plan(goal, project=proj, offline=body.get("offline"))}
+    auto = bool(body.get("auto"))
+    approve = (lambda tool, a: (not agent.is_dangerous_command(a.get("command", ""))) if auto else False)
+    if op == "resume":
+        ckpt = supervisor.load_checkpoint(str(body.get("run_id") or ""))
+        if not ckpt:
+            return {"ok": False, "msg": "checkpoint not found"}
+        plan = {"plan_id": ckpt["run_id"], "goal": ckpt.get("goal", ""), "steps": ckpt.get("steps", [])}
+        return supervisor.execute_plan(plan, approve=approve, project=proj, run_id=ckpt["run_id"])
+    return supervisor.supervise(goal, project=proj, approve=approve, execute=True, offline=body.get("offline"))
+
+
+def os_agents(body):
+    import agentsys
+    import providers
+    op = str(body.get("op") or "list").lower()
+    if op == "create":
+        return agentsys.create_agent(
+            body.get("id", ""), base_template=body.get("base", "research"),
+            title=body.get("title", ""), description=body.get("description", ""),
+            tools=body.get("tools"), allow_write=body.get("allow_write"), allow_exec=body.get("allow_exec"),
+            profile=body.get("profile", ""),
+        )
+    if op == "delete":
+        return agentsys.delete_agent(str(body.get("id") or ""))
+    if op == "set_model":
+        return providers.set_agent_model(body.get("id", ""), body.get("provider", ""), body.get("model", ""), body.get("profile", ""))
+    return {"ok": True, "agents": agentsys.list_agents(), "messages": agentsys.read_messages(limit=30)}
+
+
+def os_workflows(body):
+    import agent
+    import workflows
+    op = str(body.get("op") or "list").lower()
+    if op == "nl":
+        return {"ok": True, "workflow": workflows.plan_from_nl(str(body.get("description") or ""), project=body.get("project"))}
+    if op == "save":
+        return {"ok": True, "workflow": workflows.save_workflow(body.get("workflow") or body)}
+    if op == "delete":
+        return workflows.delete_workflow(str(body.get("id") or ""))
+    if op == "run":
+        auto = bool(body.get("auto"))
+        approve = (lambda tool, a: (not agent.is_dangerous_command(a.get("command", ""))) if auto else False)
+        return workflows.run_workflow(
+            body.get("workflow") or str(body.get("id") or ""),
+            goal=str(body.get("goal") or ""), approve=approve,
+            project=body.get("project") or None, run_id=body.get("run_id"),
+            pause_after=body.get("pause_after"),
+        )
+    return {"ok": True, "templates": workflows.list_templates(), "workflows": workflows.list_workflows()}
+
+
+def os_workspace(body):
+    import workspaces_os
+    ws = str(body.get("workspace") or "system").lower()
+    op = str(body.get("op") or "overview").lower()
+    if ws == "dev":
+        if op == "tests":
+            return workspaces_os.dev_run_tests(path=body.get("path"), project=body.get("project"), approved=bool(body.get("approved")))
+        return workspaces_os.dev_overview(path=body.get("path"), project=body.get("project"))
+    if ws == "research":
+        if op == "fetch":
+            return workspaces_os.research_fetch_source(str(body.get("url") or ""))
+        if op == "report":
+            return workspaces_os.research_generate_report(str(body.get("title") or "AGX Research"), body.get("items") or [])
+        return workspaces_os.research_notes(op, title=body.get("title", ""), url=body.get("url", ""),
+                                            summary=body.get("summary", ""), tags=body.get("tags"), note_id=body.get("id", ""))
+    if ws == "cyber":
+        if op == "hash":
+            return workspaces_os.cyber_hash(body.get("value", ""), is_file=bool(body.get("is_file")))
+        if op == "encode":
+            return workspaces_os.cyber_encode(body.get("text", ""), op=body.get("cipher", "b64d"))
+        if op == "inspect":
+            return workspaces_os.cyber_inspect_artifact(body.get("path", ""))
+        if op == "logs":
+            return workspaces_os.cyber_analyze_logs(body.get("text", ""))
+        return workspaces_os.cyber_challenges(op, cid=body.get("id", ""), name=body.get("name", ""),
+                                              category=body.get("category", "misc"), status=body.get("status", "open"), notes=body.get("notes", ""))
+    if ws == "personal":
+        if op in ("add_task", "toggle_task", "delete_task"):
+            return workspaces_os.personal_task(op.replace("_task", ""), title=body.get("title", ""),
+                                               due_at=body.get("due_at"), task_id=body.get("id", ""))
+        if op in ("add_note", "delete_note"):
+            return workspaces_os.personal_note(op.replace("_note", ""), text=body.get("text", ""), note_id=body.get("id", ""))
+        return workspaces_os.personal_overview()
+    return workspaces_os.system_overview()
+
+
+def os_memory(body):
+    import memory_os
+    op = str(body.get("op") or "list").lower()
+    if op == "add":
+        return memory_os.add_memory(body.get("content", ""), scope=body.get("scope", "note"),
+                                    subject=body.get("subject", ""), tags=body.get("tags"), pinned=bool(body.get("pinned")))
+    if op == "edit":
+        return memory_os.edit_memory(body.get("id"), content=body.get("content"), scope=body.get("scope"),
+                                     subject=body.get("subject"), tags=body.get("tags"), pinned=body.get("pinned"))
+    if op == "delete":
+        return memory_os.delete_memory(body.get("id"))
+    if op == "search":
+        return {"ok": True, "items": memory_os.search_memory(body.get("query", ""), scope=body.get("scope"), subject=body.get("subject"), limit=int(body.get("limit") or 20))}
+    if op == "summarize":
+        return memory_os.summarize_memories(scope=body.get("scope"), subject=body.get("subject"))
+    return {"ok": True, "items": memory_os.list_memories(scope=body.get("scope"), subject=body.get("subject"), limit=int(body.get("limit") or 50))}
+
+
+def os_proactive(body):
+    import proactive
+    import workspaces_os
+    op = str(body.get("op") or "scan").lower()
+    if op == "config":
+        return {"ok": True, "config": proactive.set_config(body.get("config") or body)}
+    if op == "dismiss":
+        return proactive.dismiss(body.get("id", ""))
+    pers = workspaces_os._load_personal()
+    return proactive.scan(personal_tasks=pers.get("tasks"))
+
+
+def os_providers(body):
+    import providers
+    op = str(body.get("op") or "status").lower()
+    if op == "offline":
+        return providers.set_offline(bool(body.get("on")))
+    if op == "add_custom":
+        return providers.add_custom_provider(
+            body.get("id", ""), body.get("label", ""), body.get("url", ""),
+            env_name=body.get("env", ""), api_key=body.get("api_key", ""),
+            models_list=body.get("models") or [], local=bool(body.get("local")),
+        )
+    if op == "remove_custom":
+        return providers.remove_custom_provider(str(body.get("id") or ""))
+    if op == "test":
+        return providers.test_connection(str(body.get("id") or ""))
+    return {"ok": True, "profiles": providers.profiles(), "usage": providers.usage_summary(), "custom": providers.custom_providers()}
+
+
+def os_mcp(body):
+    import mcpclient
+    op = str(body.get("op") or "inspect").lower()
+    if op == "toggle":
+        return mcpclient.set_enabled(str(body.get("name") or ""), bool(body.get("enabled", True)))
+    return mcpclient.inspect_servers(probe=bool(body.get("probe")))
+
+
+def os_voice(body):
+    import voice
+    op = str(body.get("op") or "config").lower()
+    if op == "set":
+        return {"ok": True, "config": voice.set_voice_config(body)}
+    if op == "execute":
+        return voice.voice_execute(str(body.get("text") or ""))
+    return {"ok": True, "config": voice.voice_config(), "voices": voice.available_voices()}
+
+
+def os_audit(body):
+    import security
+    return {"ok": True, "entries": security.audit_log(limit=int(body.get("limit") or 60), event_filter=str(body.get("filter") or ""))}
+
+
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
            "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
@@ -1600,4 +1811,8 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_voice_status": voice_status, "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts,
            "ws_voice_barge": voice_barge, "ws_voice_turn": voice_turn, "ws_hud_state": hud_state,
            "ws_mcp_catalog": mcp_catalog, "ws_mcp_install": mcp_install, "ws_mcp_remove": mcp_remove,
-           "ws_trends": trends_watch, "ws_crew_status": crew_status, "ws_goal": goal_run}
+           "ws_trends": trends_watch, "ws_crew_status": crew_status, "ws_goal": goal_run,
+           "ws_os_overview": os_overview, "ws_os_supervisor": os_supervisor, "ws_os_agents": os_agents,
+           "ws_os_workflows": os_workflows, "ws_os_workspace": os_workspace, "ws_os_memory": os_memory,
+           "ws_os_proactive": os_proactive, "ws_os_providers": os_providers, "ws_os_mcp": os_mcp,
+           "ws_os_voice": os_voice, "ws_os_audit": os_audit}
