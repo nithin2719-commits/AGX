@@ -63,11 +63,11 @@ On an 8 GB VRAM RTX 3070 Ti Laptop GPU running Hyprland, Ollama LLMs, and Faster
 - Before loading Whisper onto CUDA, `_load_whisper_model()` preloads `.venv` PyPI `nvidia/cublas/lib/libcublas*.so.12` via `ctypes.CDLL(..., RTLD_GLOBAL)` (preventing `libcublas.so.12` failures on CUDA 13 hosts) and calls `providers.ensure_vram_headroom(est_vram_mb)`.
 - Under tight VRAM pressure, the governor attempts to unload idle Ollama models (`unload_ollama_model()`); if headroom remains insufficient in `device="auto"`, Whisper seamlessly falls back to CPU `int8`. Explicit `device="cuda"` fails loudly when headroom is insufficient.
 
-Measured on RTX 3070 Ti Laptop GPU (8192 MiB) / `AGX 3.1.1`:
-- **Faster-Whisper `small.en` (`cuda`, `int8_float16`)**: model load `769.9 ms`, incremental partial STT `374.7 ms`, warm final STT `137.4–164.5 ms`, tracked VRAM `650 MiB`.
-- **Kokoro-82M INT8 (CPU ONNX Runtime, 4 intra-op threads)**: model load `528.2 ms`, cold synth `2851.4 ms`, warm synth `2425.2 ms` (medium sentence), `0 MiB` VRAM. Opening Live Voice from the web UI pre-warms both models in the background (`warmup: true`), and `seq 0` tightens clause splitting to `min(chunk_size, 75)`.
-- **Local-First End-to-End Turn (`ollama/agx-coder-fast` + Whisper CUDA + Kokoro)**: cold TTFA `8173.0 ms` (`llm_first_ms=3192.3 ms`, `total_ms=15994.6 ms`); warm TTFA `4643.3 ms` (`llm_first_ms=222.1 ms`, `total_ms=11024.4 ms`, short prompts `1.68–2.10 s`); barge-in cancellation `14.3 ms`.
-- **Coexistence (`agx-coder-fast` 5219 MiB + Whisper CUDA 650 MiB)**: `6108 MiB` used / `1755 MiB` free; `ensure_vram_headroom(6500)` evicts both cleanly (`tracked_voice_mb=0`, `7528 MiB` free).
+Measured on RTX 3070 Ti Laptop GPU (8192 MiB VRAM, 32 GB RAM, i9-12900H `performance` governor) / `AGX 3.1.1`:
+- **Faster-Whisper `small.en` (`cuda`, `int8_float16`)**: model load `608–1210 ms` (`~953 ms` inner load), incremental partial STT `419.6 ms`, warm final STT `160.5–170.9 ms`, tracked VRAM `650 MiB` (`+530 MiB` actual `nvidia-smi` delta).
+- **Kokoro-82M INT8 (CPU ONNX Runtime, `AGX_KOKORO_THREADS=4`)**: model load `555–819 ms`, warm short sentence `2.16–4.48 s` (warmup check `2.22 s`), medium sentence (`5.78 s` audio) `7.85–8.11 s` cold / `7.53–8.44 s` warm (vs `11.03 s` cold / `10.78 s` warm with unpinned default threads), `0 MiB` VRAM. Opening Live Voice from the web UI pre-warms both models in the background (`warmup: true`), and `seq 0` tightens clause splitting to `min(chunk_size, 75)`.
+- **Local-First End-to-End Turn (`ollama/agx-coder-fast` + Whisper CUDA + Kokoro)**: cold audio turn TTFA `9950.3 ms` (`stt_ms=170.9 ms`, `llm_first_ms=2559.7 ms`, `total_ms=13356.7 ms`); warm audio turn TTFA `7909.4 ms` (`stt_ms=170.8 ms`, `llm_first_ms=253.8 ms`, `total_ms=11845.9 ms`); warm browser text turns observed `LLM 116–180 ms`, `TTFA 2.33–2.57 s` (`6.91–9.19 s` cold); barge-in API cancellation `< 1 ms` (`0.81 ms`). Explicit cloud comparison (`groq/openai/gpt-oss-120b` + Whisper CUDA + Kokoro): `stt_ms=170.8 ms`, `llm_first_ms=1656.7 ms`, `TTFA 11388.9 ms`.
+- **Coexistence (`agx-coder-fast` 5219 MiB + Whisper CUDA 650 MiB)**: `5867 MiB` used / `1996 MiB` free; `ensure_vram_headroom(6500)` unloads both cleanly (`tracked_voice_mb=0`, `7405 MiB` free; the CUDA driver retains ~`458 MiB` host CUDA context until Python process exit).
 
 ## 5. Installation, Warmup, Uninstall & Rollback
 
@@ -99,7 +99,7 @@ Configurable via Command Center → System/Providers (`#os-vc-*`), Web Live Voic
 | `stt_language` | `"en"` | ISO language code or `"auto"` |
 | `tts_provider` | `"auto"` | `auto`, `kokoro`, `piper`, `wyoming`, `localai`, `edge`, `groq`, `espeak` |
 | `tts_model` | `"kokoro-v1.0.int8"` | Local Kokoro ONNX variant |
-| `voice` | `"en-US-AriaNeural"` | Preferred voice (automatically mapped cleanly across Kokoro/Edge/Groq) |
+| `voice` | `"en-US-AriaNeural"` | Preferred voice pack base (`af_heart` used directly for Kokoro when mapped) |
 | `speech_rate` | `1.0` | Playback speed (`0.6`–`1.8`) |
 | `verbosity` | `"concise"` | `concise`, `balanced`, `detailed` |
 | `chunk_size` | `140` | Streaming clause threshold in characters |
@@ -113,11 +113,15 @@ Configurable via Command Center → System/Providers (`#os-vc-*`), Web Live Voic
 Voice requests use `_voice_approve()` and `workspace._run_with_asks(..., voice_mode=True)`:
 - `plan` mode is strictly read-only.
 - Dangerous shell commands (`is_dangerous_command`) are unconditionally blocked and audited.
-- Mutating file/code/MCP/sensitive computer actions (`write_file`, `edit_file`, `make_dir`, `run_code`, `mcp`, plus `sleep`/`reboot`/`poweroff`/`launch`/`type_text`/`press_key`/`clipboard_set` checked via `security.is_sensitive_computer_action()` including argument suffixes) NEVER bypass approval prompts via voice or web `auto` mode — they require interactive `ask` confirmation (`ws_answer`) or fail closed when no approver is present.
+- Mutating file/code/MCP/shell/sensitive computer actions (`write_file`, `edit_file`, `make_dir`, `run_code`, `run_command` except `is_safe_command` in `auto`, `mcp`, plus `sleep`/`reboot`/`poweroff`/`launch`/`type_text`/`press_key`/`clipboard_set` checked via `security.is_sensitive_computer_action()` including argument suffixes) NEVER bypass approval prompts or get cached via `"Always allow"` (`sites`) — they require interactive `ask` confirmation (`ws_answer`) with secret redaction, or fail closed when no approver is present.
+- Command Center `auto=True` (`_os_approve`) blocks gated `step:*` transitions, sensitive `computer` actions, `run_code`, `mcp`, and non-safe shell commands. `agent.read_url` wraps all specialized extractors (GitHub, Reddit, ArXiv, YouTube, Forms, Feeds) in `security.wrap_untrusted`.
 
-## 8. Troubleshooting
+## 8. Troubleshooting & Known Limitations
 
 - **`No STT backend ready` or missing model error**: Verify models exist with `agx voice models` (`agx` automatically dispatches `voice` subcommands through `.venv/bin/python`) or run `.venv/bin/python scripts/install_voice_models.py --download --warmup`.
-- **Broken system `/usr/bin/ffmpeg`**: Voice decoding and resampling in AGX 3.1 operate purely in-memory via Python `wave`/`numpy` (all WAV rates/channels) and `PyAV` (`av` in `.venv`) without invoking `/usr/bin/ffmpeg`.
-- **`libcublas.so.12` not found on CUDA 13 hosts**: Ensure dashboard runs using `.venv/bin/python`; `voice._preload_cuda_libs()` automatically loads `nvidia/cublas/lib/libcublas.so.12` before CTranslate2 initializes.
-- **No microphone signal in browser**: Check Chrome/Firefox site permissions on `http://127.0.0.1:8765`, select the active input in `#lv-mic`, or switch to `agx voice` CLI / text chat seamlessly without losing session context.
+- **Two-interpreter layout (`.venv` vs system `python3`)**: Voice + Playwright E2E packages live in `.venv/bin/python` (used by `agx voice ...` and `agent-dashboard.service`), whereas `prompt_toolkit` / `pytest` for the interactive TUI live in system `python3` (used by `agx`). Running the full `unittest` suite across `.venv` requires running `tests/test_agxtui.py` with system `python3` unless `prompt_toolkit` is installed into `.venv`.
+- **Kokoro CPU latency on long sentences**: Because Kokoro runs on CPU ONNX Runtime to keep 0 MiB VRAM overhead, first-chunk synthesis for short responses takes ~2.2–4.5 s while medium ~85-character responses take ~7.5–8.4 s. Keep `verbosity="concise"` (default) and use `/live` background warmup for best responsiveness.
+- **Residual CUDA driver context**: Calling `agx voice unload` or hitting VRAM pressure cleanly evicts Whisper and Ollama weights (`tracked_voice_mb` returns to `0`), though the NVIDIA driver keeps ~`458 MiB` primary CUDA context mapped inside a process until that process exits.
+- **Broken system `/usr/bin/ffmpeg` or `libcublas.so.12`**: Voice decoding and resampling operate purely in-memory via Python `wave`/`numpy` and `PyAV` (`av` in `.venv`), and `voice._preload_cuda_libs()` preloads `nvidia/cublas/lib/libcublas*.so.12` on CUDA 13 hosts when run under `.venv/bin/python`.
+- **No microphone signal in browser**: Check Chromium/Firefox site permissions on `http://127.0.0.1:8765`, select the active input in `#lv-mic`, or switch to `agx voice` CLI / text chat seamlessly without losing session context.
+
