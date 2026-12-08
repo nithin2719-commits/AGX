@@ -1361,6 +1361,7 @@ async function wsSend() {
   WS.ctrl = new AbortController();
   syncSend();
   const msgs = history.concat([{role: 'user', content: withFiles(ask, files)}]);
+  _voiceStreamReset();
   // Stream one attempt; return true if any text arrived. A model that answers
   // nothing or a dropped connection is not a dead end — we fall back to Auto.
   const once = async body => {
@@ -1381,7 +1382,7 @@ async function wsSend() {
           if (!line) continue;
           let j; try { j = JSON.parse(line); } catch (e) { continue; }
           if (j.model) { pending.model = j.model; renderWsMsg(at); }
-          else if (j.delta) { pending.content += j.delta; got = true; paint(at); }
+          else if (j.delta) { pending.content += j.delta; got = true; _voiceFeedDelta(j.delta); paint(at); }
           else if (j.tool) {
             (pending.tools = pending.tools || []).push({name: j.tool.name, label: toolLabel(j.tool), running: true});
             renderWsMsg(at);
@@ -1408,6 +1409,7 @@ async function wsSend() {
   let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project,
     sites: WS.sites, mode: WS.perm});
   if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
+    _voiceStreamReset();
     renderWsMsg(at);
     got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project,
       sites: WS.sites, mode: WS.perm});
@@ -1426,7 +1428,8 @@ async function wsSend() {
   syncSend();
   renderWsLog();
   saveChat();
-  if (!pending.stopped && !pending.err && pending.content) speakReply(pending.content);
+  if (!pending.stopped && !pending.err && pending.content) _voiceFlushRemainder(pending.content);
+  else _voiceOnQueueDone();
 }
 // Streaming can deliver hundreds of pieces a second; repaint once a frame.
 function paint(i) {
@@ -1983,7 +1986,8 @@ function kItems() {
     act('Switch Auto / Plan / Ask mode', PERM_META[WS.perm].pill, 'sliders', inChat(() => DO.cyclePerm()), 'Shift Tab'),
     act('Draw a picture', 'the chat box in image mode', 'wand', () => DO.newImage()),
     act('Attach a file', 'pictures, code, text or PDFs', 'plus', inChat(() => DO.pickImage())),
-    act('Talk instead of typing', SPEECH ? 'the mic in the chat box' : 'needs Chrome or Edge', 'mic', inChat(() => DO.mic())),
+    act('Talk instead of typing', CAN_REC ? 'dictate into chat box' : 'needs microphone access', 'mic', inChat(() => DO.mic())),
+    act('Live Voice mode', 'hands-free ChatGPT-style conversation', 'pulse', inChat(() => DO.liveVoice())),
     act('Take a screenshot', 'of the desktop, into the chat', 'camera', inChat(() => DO.qaShot({}))),
     act('Lock the screen', 'this computer', 'lock', () => DO.qaLock()),
     act('Run the crew', 'one auto cycle now, asks first', 'pulse', () => DO.qaCrew()),
@@ -2526,7 +2530,7 @@ const DO = {
     else if (j.msg) toast(j.msg);
     pcFetch();
   },
-  hudTalk: () => { go('#/'); setTimeout(() => DO.mic(), 60); },
+  hudTalk: () => { go('#/'); setTimeout(() => DO.liveVoice(), 80); },
   hudBarge: async () => {
     stopSpeakAudio();
     await post({action: 'ws_voice_barge'}).catch(() => {});
@@ -3448,53 +3452,157 @@ addEventListener('drop', e => {
 });
 
 // ---------------------------------------------------------------- voice
-// The mic in the chat box uses the browser's own speech-to-text when present,
-// or records audio and transcribes via Groq Whisper (/action ws_voice_stt).
+// Uses browser getUserMedia + AudioContext 16kHz mono WAV + adaptive RMS VAD (works cleanly
+// across Chromium/Chrome/Firefox on Linux without cloud browser-speech keys or ffmpeg),
+// paired with Groq Whisper STT + incremental sentence-by-sentence TTS playback.
 const SPEECH = window.SpeechRecognition || window.webkitSpeechRecognition;
-const CAN_REC = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
-const VOICE = {rec: null, mediaRec: null, chunks: [], stream: null, speak: false, audio: null};
-const SPEECH_ERR = {
-  'not-allowed': 'Allow the microphone for this page, then try again.',
-  'service-not-allowed': 'This browser blocks speech input here.',
-  'audio-capture': 'No microphone found.',
-  'network': 'This browser cannot reach its speech service. Falling back to Groq Whisper.',
-  'no-speech': 'Did not hear anything.',
-  'language-not-supported': 'Speech input does not support this language here.',
+const AC = window.AudioContext || window.webkitAudioContext;
+const CAN_REC = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (AC || window.MediaRecorder));
+const VOICE = {
+  rec: null, mediaRec: null, chunks: [], stream: null, actx: null, proc: null, gain: null,
+  captureStop: null, commitEarly: null, live: false, speak: false, audio: null,
+  ttsEpoch: 0, ttsBuf: '', ttsQueue: [], ttsPumping: false, ttsInCode: false, streamOpen: false,
+  bargeStop: null, micPeak: 0,
 };
+
+function _lvUI(mode, stateTxt, subTxt) {
+  const bar = $('#livevoice'), orb = $('#lv-orb'), st = $('#lv-state'), sub = $('#lv-sub'), lb = $('#clive');
+  if (bar) bar.hidden = !VOICE.live;
+  if (lb) { lb.classList.toggle('on', VOICE.live); lb.setAttribute('aria-pressed', String(VOICE.live)); }
+  if (orb) {
+    orb.className = 'lv-orb' + (mode ? ' ' + mode : '');
+    if (mode !== 'listening') orb.style.setProperty('--lv', '0');
+  }
+  if (st && stateTxt != null) st.textContent = stateTxt;
+  if (sub && subTxt != null) sub.textContent = subTxt;
+}
 function setMic(on) {
   const b = $('#cmic');
+  if (!b) return;
   b.classList.toggle('on', on);
   b.setAttribute('aria-pressed', String(on));
-  b.dataset.tip = on ? 'Listening · click to stop' : 'Talk';
+  b.dataset.tip = on ? 'Listening · click to stop' : 'Talk (dictate)';
 }
-function stopSpeakAudio() {
+function _cleanSpoken(s) {
+  let out = '';
+  for (let i = 0; i < s.length;) {
+    if (s.slice(i, i + 3) === '```') { VOICE.ttsInCode = !VOICE.ttsInCode; i += 3; continue; }
+    if (!VOICE.ttsInCode) out += s[i];
+    i++;
+  }
+  return out
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\\[()[\]]/g, '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\s+[-•]\s+/g, ', ')
+    .replace(/[*#_~|>]+/g, ' ')
+    .replace(/\s+/g, ' ');
+}
+function _voiceStreamReset() {
+  VOICE.ttsEpoch++;
+  VOICE.ttsBuf = '';
+  VOICE.ttsInCode = false;
+  VOICE.ttsQueue = [];
+  VOICE.ttsPumping = false;
+  VOICE.streamOpen = (VOICE.live || VOICE.speak);
+  if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
   if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
   if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch {} }
-  const b = $('#cspeak');
-  if (b) b.classList.remove('speaking');
 }
-async function speakReply(text) {
-  if (!VOICE.speak || !text) return;
-  stopSpeakAudio();
+function _voiceEnqueueSentence(rawText) {
+  const spoken = rawText.replace(/\s+/g, ' ').trim();
+  if (!spoken || !/[A-Za-z0-9]/.test(spoken)) return;
+  const ep = VOICE.ttsEpoch;
+  const prom = post({action: 'ws_voice_tts', text: spoken}).catch(() => null);
+  VOICE.ttsQueue.push({ep, text: spoken, prom});
+  if (!VOICE.ttsPumping) _voicePump(ep);
+}
+function _voiceFeedDelta(delta) {
+  if (!(VOICE.live || VOICE.speak) || !delta) return;
+  VOICE.ttsBuf += _cleanSpoken(delta);
+  let cut;
+  for (;;) {
+    const m = VOICE.ttsBuf.match(/([.!?]\s+|\n)/);
+    if (m && m.index >= 10) {
+      cut = m.index + m[0].length;
+    } else if (VOICE.ttsBuf.length >= 160) {
+      const sp = VOICE.ttsBuf.lastIndexOf(' ', 140);
+      cut = sp > 30 ? sp + 1 : 140;
+    } else break;
+    const piece = VOICE.ttsBuf.slice(0, cut);
+    VOICE.ttsBuf = VOICE.ttsBuf.slice(cut);
+    _voiceEnqueueSentence(piece);
+  }
+}
+function _voiceFlushRemainder(fullText) {
+  VOICE.streamOpen = false;
+  if (!(VOICE.live || VOICE.speak)) return;
+  const rem = VOICE.ttsBuf.trim();
+  VOICE.ttsBuf = '';
+  if (rem) _voiceEnqueueSentence(rem);
+  else if (!VOICE.ttsQueue.length && !VOICE.ttsPumping) _voiceOnQueueDone();
+}
+function _voiceOnQueueDone() {
+  if (VOICE.streamOpen || VOICE.ttsQueue.length || VOICE.ttsPumping) return;
+  if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
+  const b = $('#cspeak'); if (b) b.classList.remove('speaking');
+  if (VOICE.live && !WS.busy) {
+    _lvUI('listening', 'Listening', 'Speak naturally…');
+    setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop) liveListenStart(); }, 200);
+  }
+}
+async function _voicePump(ep) {
+  if (VOICE.ttsPumping) return;
+  VOICE.ttsPumping = true;
   const b = $('#cspeak');
   if (b) b.classList.add('speaking');
-  try {
-    const r = await post({action: 'ws_voice_tts', text});
+  if (VOICE.live) _lvUI('speaking', 'Speaking', 'Tap orb or speak to interrupt');
+  while (VOICE.ttsQueue.length && ep === VOICE.ttsEpoch && (VOICE.live || VOICE.speak)) {
+    const item = VOICE.ttsQueue.shift();
+    if (item.ep !== VOICE.ttsEpoch) break;
+    const r = await item.prom;
+    if (ep !== VOICE.ttsEpoch || !(VOICE.live || VOICE.speak)) break;
     if (r && r.ok && r.audio_b64) {
-      const a = new Audio('data:' + (r.mime || 'audio/mpeg') + ';base64,' + r.audio_b64);
-      VOICE.audio = a;
-      a.onended = () => { if (VOICE.audio === a) { VOICE.audio = null; if (b) b.classList.remove('speaking'); } };
-      await a.play();
-      return;
+      await _playB64Audio(r.audio_b64, r.mime || 'audio/mpeg', ep);
+    } else if (window.speechSynthesis && item.text) {
+      await _playBrowserSpeech(item.text, ep);
     }
-  } catch {}
-  if (window.speechSynthesis) {
-    const u = new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, ' ').slice(0, 600));
-    u.onend = () => { if (b) b.classList.remove('speaking'); };
-    window.speechSynthesis.speak(u);
-  } else if (b) {
-    b.classList.remove('speaking');
   }
+  VOICE.ttsPumping = false;
+  if (ep === VOICE.ttsEpoch) _voiceOnQueueDone();
+}
+function _playB64Audio(b64, mime, ep) {
+  return new Promise(resolve => {
+    if (ep !== VOICE.ttsEpoch) { resolve(); return; }
+    const a = new Audio('data:' + mime + ';base64,' + b64);
+    VOICE.audio = a;
+    if (VOICE.live && !VOICE.bargeStop) _bargeStart(ep);
+    const done = () => { if (VOICE.audio === a) VOICE.audio = null; resolve(); };
+    a.onended = done;
+    a.onerror = done;
+    a.play().catch(done);
+  });
+}
+function _playBrowserSpeech(text, ep) {
+  return new Promise(resolve => {
+    if (ep !== VOICE.ttsEpoch || !window.speechSynthesis) { resolve(); return; }
+    const u = new SpeechSynthesisUtterance(text.slice(0, 600));
+    u.onend = resolve;
+    u.onerror = resolve;
+    window.speechSynthesis.speak(u);
+  });
+}
+function stopSpeakAudio() {
+  VOICE.ttsEpoch++;
+  VOICE.ttsBuf = '';
+  VOICE.ttsQueue = [];
+  VOICE.ttsPumping = false;
+  VOICE.streamOpen = false;
+  if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
+  if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
+  if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch {} }
+  const b = $('#cspeak'); if (b) b.classList.remove('speaking');
 }
 DO.speak = () => {
   VOICE.speak = !VOICE.speak;
@@ -3504,86 +3612,333 @@ DO.speak = () => {
     b.setAttribute('aria-pressed', String(VOICE.speak));
     b.dataset.tip = VOICE.speak ? 'Speaking replies · click to mute' : 'Speak replies';
   }
-  if (!VOICE.speak) stopSpeakAudio();
+  if (!VOICE.speak && !VOICE.live) stopSpeakAudio();
 };
-function micStop() {
-  if (VOICE.rec) VOICE.rec.stop();
-  if (VOICE.mediaRec && VOICE.mediaRec.state !== 'inactive') VOICE.mediaRec.stop();
+
+function _blobToB64(blob) {
+  return new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => {
+      const res = String(fr.result || '');
+      const i = res.indexOf(',');
+      resolve(i >= 0 ? res.slice(i + 1) : '');
+    };
+    fr.onerror = () => reject(fr.error || new Error('read failed'));
+    fr.readAsDataURL(blob);
+  });
 }
-async function micStartRec() {
+function _encodeWav16k(chunks, srcRate) {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const ratio = Math.max(1, (srcRate || 48000) / 16000);
+  const outLen = Math.max(1, Math.floor(total / ratio));
+  const buf = new ArrayBuffer(44 + outLen * 2);
+  const dv = new DataView(buf);
+  const wStr = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+  wStr(0, 'RIFF'); dv.setUint32(4, 36 + outLen * 2, true); wStr(8, 'WAVEfmt ');
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  wStr(36, 'data'); dv.setUint32(40, outLen * 2, true);
+  let ci = 0, fi = 0, pos = 0, acc = 0, cnt = 0;
+  for (let o = 0; o < outLen; o++) {
+    const nextPos = (o + 1) * ratio;
+    acc = 0; cnt = 0;
+    while (pos < nextPos && ci < chunks.length) {
+      acc += chunks[ci][fi]; cnt++; pos++;
+      if (++fi >= chunks[ci].length) { ci++; fi = 0; }
+    }
+    const v = Math.max(-1, Math.min(1, cnt ? acc / cnt : 0));
+    dv.setInt16(44 + o * 2, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
+  }
+  return new Blob([buf], {type: 'audio/wav'});
+}
+async function _ensureMicStream() {
+  if (VOICE.stream && VOICE.stream.getTracks().some(t => t.readyState === 'live')) return VOICE.stream;
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+  });
+  VOICE.stream = stream;
+  return stream;
+}
+function _releaseMicStream() {
+  if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
+  if (VOICE.captureStop) { VOICE.captureStop(true); VOICE.captureStop = null; }
+  if (VOICE.proc) { try { VOICE.proc.disconnect(); } catch {} VOICE.proc = null; }
+  if (VOICE.gain) { try { VOICE.gain.disconnect(); } catch {} VOICE.gain = null; }
+  if (VOICE.actx) { try { VOICE.actx.close(); } catch {} VOICE.actx = null; }
+  if (VOICE.stream) { VOICE.stream.getTracks().forEach(t => t.stop()); VOICE.stream = null; }
+}
+function _bargeStart(ep) {
+  if (!VOICE.stream || !AC) return;
+  let stopped = false, hotFrames = 0;
+  const tStart = Date.now();
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    const ctx = VOICE.actx && VOICE.actx.state !== 'closed' ? VOICE.actx : new AC();
+    if (!VOICE.actx || VOICE.actx.state === 'closed') VOICE.actx = ctx;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const src = ctx.createMediaStreamSource(VOICE.stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const gain = ctx.createGain(); gain.gain.value = 0;
+    src.connect(proc); proc.connect(gain); gain.connect(ctx.destination);
+    const cleanup = () => {
+      if (stopped) return; stopped = true;
+      try { src.disconnect(); proc.disconnect(); gain.disconnect(); } catch {}
+    };
+    proc.onaudioprocess = ev => {
+      if (stopped || ep !== VOICE.ttsEpoch || !VOICE.live) { cleanup(); return; }
+      if (Date.now() - tStart < 550) return;  // skip initial playback transient
+      const inp = ev.inputBuffer.getChannelData(0);
+      let ss = 0;
+      for (let i = 0; i < inp.length; i++) ss += inp[i] * inp[i];
+      const rms = Math.sqrt(ss / inp.length);
+      if (rms > 0.11) {
+        if (++hotFrames >= 5) {
+          cleanup();
+          VOICE.bargeStop = null;
+          stopSpeakAudio();
+          if (WS.busy) stopGen();
+          post({action: 'ws_voice_barge'}).catch(() => {});
+          liveListenStart();
+        }
+      } else {
+        hotFrames = Math.max(0, hotFrames - 1);
+      }
+    };
+    VOICE.bargeStop = cleanup;
+  } catch {}
+}
+
+async function _captureSpeechTurn(liveMode) {
+  const stream = await _ensureMicStream();
+  if (!AC) return _captureFallbackRecorder(stream, liveMode);
+  const ctx = (VOICE.actx && VOICE.actx.state !== 'closed') ? VOICE.actx : new AC();
+  VOICE.actx = ctx;
+  if (ctx.state === 'suspended') await ctx.resume();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(2048, 1, 1);
+  const gain = ctx.createGain(); gain.gain.value = 0;
+  src.connect(proc); proc.connect(gain); gain.connect(ctx.destination);
+  VOICE.proc = proc; VOICE.gain = gain;
+
+  const srcRate = ctx.sampleRate || 48000;
+  const frameMs = (2048 / srcRate) * 1000;
+  let preRoll = [], captured = [], noiseSamples = [];
+  let floor = 0.004, speechFrames = 0, heardSpeech = false, silentMs = 0, flatMs = 0, totalMs = 0, peak = 0;
+  let done = false;
+
+  const finish = async (cancelled, forceSubmit) => {
+    if (done) return;
+    done = true;
+    VOICE.captureStop = null;
+    VOICE.commitEarly = null;
+    setMic(false);
+    try { src.disconnect(); proc.disconnect(); gain.disconnect(); } catch {}
+    if (!liveMode) _releaseMicStream();
+    if (cancelled || (!heardSpeech && !forceSubmit) || (!captured.length && !preRoll.length)) {
+      if (liveMode && VOICE.live && !cancelled && !WS.busy) {
+        _lvUI('listening', 'Listening', 'Speak naturally…');
+        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop) liveListenStart(); }, 150);
+      }
+      return;
+    }
+    const audioChunks = captured.length ? captured : preRoll;
+    if (peak < 0.008 && !forceSubmit) {
+      if (liveMode && VOICE.live && !WS.busy) setTimeout(() => { if (VOICE.live && !WS.busy) liveListenStart(); }, 150);
+      return;
+    }
+    if (liveMode) _lvUI('thinking', 'Recognizing', 'Transcribing speech…');
+    else setMic(false);
+    const wav = _encodeWav16k(audioChunks, srcRate);
+    const b64 = await _blobToB64(wav).catch(() => '');
+    if (!b64) return;
+    const r = await post({action: 'ws_voice_stt', audio_b64: b64, mime: 'audio/wav'}).catch(() => null);
+    const text = (r && r.ok && r.text) ? r.text.trim() : '';
+    if (!text) {
+      if (r && r.msg) toast(r.msg, true);
+      else if (!liveMode) toast('Did not catch any speech.', false);
+      if (liveMode && VOICE.live && !WS.busy) {
+        _lvUI('listening', 'Listening', "Didn't catch that — speak again…");
+        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop) liveListenStart(); }, 180);
+      }
+      return;
+    }
+    const ta = $('#wsq');
+    if (liveMode && VOICE.live) {
+      _lvUI('thinking', 'Thinking', text);
+      if (ta) { ta.value = text; grow(ta); }
+      await wsSend();
+    } else if (ta) {
+      const wasEmpty = !ta.value.trim();
+      const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
+      ta.value = base + text;
+      grow(ta); syncSend();
+      if (VOICE.speak && wasEmpty && !WS.busy) await wsSend();
+      else ta.focus();
+    }
+  };
+
+  VOICE.captureStop = cancel => finish(!!cancel, !cancel && heardSpeech);
+  VOICE.commitEarly = () => finish(false, true);
+  setMic(true);
+  if (liveMode) _lvUI('listening', 'Listening', 'Calibrating mic…');
+
+  proc.onaudioprocess = ev => {
+    if (done) return;
+    const ch = ev.inputBuffer.getChannelData(0);
+    const copy = new Float32Array(ch);
+    let ss = 0;
+    for (let i = 0; i < copy.length; i++) ss += copy[i] * copy[i];
+    const rms = Math.sqrt(ss / copy.length);
+    if (rms > peak) peak = rms;
+    totalMs += frameMs;
+
+    if (liveMode) {
+      const orb = $('#lv-orb');
+      if (orb) orb.style.setProperty('--lv', Math.min(1, rms * 18).toFixed(3));
+    }
+
+    if (noiseSamples.length < 4 && !heardSpeech) {
+      noiseSamples.push(rms);
+      floor = noiseSamples.reduce((a, b) => a + b, 0) / noiseSamples.length;
+      if (noiseSamples.length === 4 && liveMode) _lvUI('listening', 'Listening', 'Speak naturally…');
+    }
+    const thresh = Math.max(0.013, floor * 2.5);
+    if (rms < 0.0005 && !heardSpeech) {
+      flatMs += frameMs;
+      if (flatMs > 3500 && liveMode) _lvUI('listening', 'Mic quiet', 'No signal — check system mic / mute');
+    } else {
+      flatMs = 0;
+    }
+
+    if (rms >= thresh) {
+      speechFrames++;
+      silentMs = 0;
+      if (!heardSpeech) {
+        if (speechFrames >= 2) {
+          heardSpeech = true;
+          captured = preRoll.concat([copy]);
+          preRoll = [];
+          if (liveMode) _lvUI('listening', 'Listening', 'Hearing speech…');
+        } else {
+          preRoll.push(copy);
+        }
+      } else {
+        captured.push(copy);
+      }
+    } else if (heardSpeech) {
+      captured.push(copy);
+      silentMs += frameMs;
+      const pauseLimit = liveMode ? 950 : 1250;
+      if (silentMs >= pauseLimit || totalMs >= 18000) finish(false, false);
+    } else {
+      speechFrames = 0;
+      preRoll.push(copy);
+      if (preRoll.length > 9) preRoll.shift();
+      floor = floor * 0.92 + rms * 0.08;
+      if (liveMode && totalMs > 9000) finish(true, false);
+      if (!liveMode && totalMs > 12000) { toast('No speech detected.', false); finish(true, false); }
+    }
+  };
+}
+
+async function _captureFallbackRecorder(stream, liveMode) {
+  try {
     const mr = new MediaRecorder(stream);
-    VOICE.stream = stream; VOICE.mediaRec = mr; VOICE.chunks = [];
+    VOICE.mediaRec = mr; VOICE.chunks = [];
     mr.ondataavailable = e => { if (e.data && e.data.size) VOICE.chunks.push(e.data); };
     mr.onstop = async () => {
-      setMic(false);
-      VOICE.mediaRec = null;
-      stream.getTracks().forEach(t => t.stop());
-      VOICE.stream = null;
+      setMic(false); VOICE.mediaRec = null;
+      if (!liveMode) _releaseMicStream();
       const blob = new Blob(VOICE.chunks, {type: mr.mimeType || 'audio/webm'});
       VOICE.chunks = [];
       if (!blob.size) return;
-      const buf = await blob.arrayBuffer();
-      let bin = '';
-      const bytes = new Uint8Array(buf);
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      const r = await post({action: 'ws_voice_stt', audio_b64: btoa(bin), mime: blob.type || 'audio/webm'});
-      if (r && r.ok && r.text) {
-        const ta = $('#wsq');
-        const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
-        ta.value = base + r.text;
-        grow(ta); syncSend(); ta.focus();
-      } else if (r && r.msg) toast(r.msg, true);
+      const b64 = await _blobToB64(blob).catch(() => '');
+      if (!b64) return;
+      const r = await post({action: 'ws_voice_stt', audio_b64: b64, mime: blob.type || 'audio/webm'}).catch(() => null);
+      const text = (r && r.ok && r.text) ? r.text.trim() : '';
+      if (text && liveMode && VOICE.live) { $('#wsq').value = text; await wsSend(); }
+      else if (text) { const ta = $('#wsq'); ta.value = (ta.value ? ta.value + ' ' : '') + text; grow(ta); syncSend(); ta.focus(); }
+      else if (r && r.msg) toast(r.msg, true);
     };
-    mr.start();
-    setMic(true);
+    VOICE.captureStop = () => { if (VOICE.mediaRec && VOICE.mediaRec.state !== 'inactive') VOICE.mediaRec.stop(); };
+    mr.start(); setMic(true);
   } catch (e) {
     toast('Could not start the mic: ' + (e.message || e), true);
   }
 }
-function micStart() {
-  if (!SPEECH) {
-    if (CAN_REC) micStartRec();
-    else toast('Microphone recording is not supported in this browser.', true);
+
+function micStop() {
+  if (VOICE.captureStop) VOICE.captureStop(true);
+  if (VOICE.rec) { try { VOICE.rec.stop(); } catch {} VOICE.rec = null; }
+  if (VOICE.mediaRec && VOICE.mediaRec.state !== 'inactive') VOICE.mediaRec.stop();
+  setMic(false);
+}
+async function micStart() {
+  if (!CAN_REC) {
+    toast('Microphone requires Chrome/Firefox on http://127.0.0.1 or HTTPS.', true);
     return;
   }
-  const ta = $('#wsq'), r = new SPEECH();
-  const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
-  let said = '';
-  r.lang = navigator.language || 'en-IN';
-  r.continuous = true;
-  r.interimResults = true;
-  r.onresult = e => {
-    let now = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      if (e.results[i].isFinal) said += e.results[i][0].transcript; else now += e.results[i][0].transcript;
-    }
-    ta.value = base + said + now;
-    grow(ta); syncSend();
-  };
-  r.onerror = e => {
-    if (e.error === 'network' && CAN_REC) {
-      VOICE.rec = null; setMic(false);
-      micStartRec();
-      return;
-    }
-    if (SPEECH_ERR[e.error]) toast(SPEECH_ERR[e.error], e.error !== 'no-speech');
-  };
-  r.onend = () => { VOICE.rec = null; setMic(false); };
-  try { r.start(); } catch (e) { toast('Could not start the mic: ' + (e.message || e), true); return; }
-  VOICE.rec = r;
-  setMic(true);
-  ta.focus();
+  try {
+    await _captureSpeechTurn(false);
+  } catch (e) {
+    setMic(false);
+    toast('Could not start the mic: ' + (e.message || e), true);
+  }
 }
-if (SPEECH || CAN_REC) $('#cmic').hidden = false;
+async function liveListenStart() {
+  if (!VOICE.live || WS.busy || VOICE.captureStop) return;
+  try {
+    await _captureSpeechTurn(true);
+  } catch (e) {
+    VOICE.live = false;
+    _lvUI('error', 'Mic error', e.message || String(e));
+    toast('Live Voice mic failed: ' + (e.message || e), true);
+    _releaseMicStream();
+  }
+}
+if (CAN_REC || SPEECH) {
+  $('#cmic').hidden = false;
+  const lv = $('#clive'); if (lv) lv.hidden = false;
+}
 DO.mic = () => {
-  if (VOICE.rec || (VOICE.mediaRec && VOICE.mediaRec.state === 'recording')) { micStop(); return; }
+  if (VOICE.captureStop || VOICE.rec || (VOICE.mediaRec && VOICE.mediaRec.state === 'recording')) {
+    if (VOICE.commitEarly) VOICE.commitEarly();
+    else micStop();
+    return;
+  }
   if (VOICE.audio || (window.speechSynthesis && window.speechSynthesis.speaking)) {
     stopSpeakAudio();
     post({action: 'ws_voice_barge'}).catch(() => {});
   }
   micStart();
+};
+DO.liveVoice = () => {
+  if (!CAN_REC) { toast('Live Voice requires microphone access.', true); return; }
+  VOICE.live = !VOICE.live;
+  if (!VOICE.live) {
+    stopSpeakAudio();
+    if (WS.busy) stopGen();
+    _releaseMicStream();
+    _lvUI('', '', '');
+    return;
+  }
+  if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/');
+  stopSpeakAudio();
+  _lvUI('listening', 'Live Voice', 'Connecting microphone…');
+  liveListenStart();
+};
+DO.liveOrb = () => {
+  if (!VOICE.live) { DO.liveVoice(); return; }
+  if (VOICE.audio || VOICE.ttsPumping || WS.busy) {
+    stopSpeakAudio();
+    if (WS.busy) stopGen();
+    post({action: 'ws_voice_barge'}).catch(() => {});
+    _lvUI('listening', 'Interrupted', 'Listening…');
+    liveListenStart();
+    return;
+  }
+  if (VOICE.commitEarly) { VOICE.commitEarly(); return; }
+  liveListenStart();
 };
 
 // ---------------------------------------------------------------- the opening

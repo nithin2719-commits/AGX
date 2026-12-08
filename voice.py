@@ -66,7 +66,8 @@ def voice_config():
         "offline_fallback": True,
     }
     try:
-        loaded = json.load(open(_voice_cfg_path(), encoding="utf-8"))
+        with open(_voice_cfg_path(), encoding="utf-8") as fh:
+            loaded = json.load(fh)
         if isinstance(loaded, dict):
             cfg.update(loaded)
     except (OSError, ValueError):
@@ -414,30 +415,35 @@ def record_push_to_talk(out_path, wait_fn=input):
     return out_path
 
 
-def record_vad(out_path, rate=16000, threshold=450.0, silence_sec=1.2, max_sec=20.0):
-    """Record 16 kHz mono PCM from mic with simple RMS voice-activity detection."""
+def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=20.0):
+    """Record 16 kHz mono raw s16le PCM from mic with adaptive RMS voice-activity detection."""
     if shutil.which("pw-record"):
-        cmd = ["pw-record", "--rate", str(rate), "--channels", "1", "--format", "s16", "-"]
+        cmd = ["pw-record", "--rate", str(rate), "--channels", "1", "--format", "s16", "--container", "raw", "-"]
     elif shutil.which("arecord"):
         cmd = ["arecord", "-q", "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "raw", "-"]
     else:
         raise RuntimeError("Auto-VAD requires pw-record or arecord.")
 
-    chunk_bytes = int(rate * 0.1) * 2  # 100 ms of 16-bit mono PCM
+    chunk_bytes = int(rate * 0.1) * 2  # 100 ms of 16-bit mono s16le PCM
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     frames = []
     heard_speech = False
     silent_chunks = 0
+    noise_samples = []
+    eff_threshold = float(threshold or 260.0)
     silence_limit = max(1, int(silence_sec / 0.1))
     max_chunks = max(10, int(max_sec / 0.1))
 
     try:
-        for _ in range(max_chunks):
+        for idx in range(max_chunks):
             buf = proc.stdout.read(chunk_bytes)
             if not buf:
                 break
             level = pcm_rms(buf)
-            if level >= threshold:
+            if idx < 3 and not heard_speech:
+                noise_samples.append(level)
+                eff_threshold = max(min(float(threshold or 260.0), 220.0), (sum(noise_samples) / len(noise_samples)) * 2.4)
+            if level >= eff_threshold:
                 heard_speech = True
                 silent_chunks = 0
                 frames.append(buf)
@@ -520,6 +526,7 @@ def _multipart_audio_stt(url, api_key, model, audio_bytes, filename, content_typ
     boundary = uuid.uuid4().hex
     parts = [
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{model}\r\n".encode(),
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"temperature\"\r\n\r\n0\r\n".encode(),
     ]
     if language:
         parts.append(
@@ -627,38 +634,65 @@ def _stt_localai(audio_bytes, filename="audio.wav", content_type="audio/wav", la
                                 providers.key_for("localai"), m, audio_bytes, filename, content_type, language)
 
 
+_STT_PHANTOMS = {
+    "thanks for watching", "thanks for watching!", "thank you for watching",
+    "thank you for watching.", "subtitles by the amara.org community",
+}
+
+
+def _clean_stt_text(text):
+    t = re.sub(r"\s+", " ", (text or "").strip())
+    if not t or not re.search(r"[A-Za-z0-9]", t):
+        return ""
+    if t.lower().rstrip(".!? ") in _STT_PHANTOMS:
+        return ""
+    return t
+
+
+def _is_silent_wav(audio_bytes):
+    if len(audio_bytes) <= 4096 or audio_bytes[:4] != b"RIFF" or audio_bytes[8:12] != b"WAVE":
+        return False
+    idx = audio_bytes.find(b"data")
+    if idx < 0 or idx + 8 >= len(audio_bytes):
+        return False
+    pcm = audio_bytes[idx + 8:]
+    if len(pcm) < 3200:
+        return False
+    return pcm_rms(pcm) < 12.0
+
+
 def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
                model=DEFAULT_STT_MODEL, language="", engine="auto"):
     """Transcribe audio bytes via local Whisper/LocalAI/Wyoming or Groq Whisper (`whisper-large-v3-turbo`)."""
-    if not audio_bytes:
+    if not audio_bytes or _is_silent_wav(audio_bytes):
         return ""
     eng = (engine or "auto").lower()
     if eng == "faster-whisper" or (eng in ("auto", "local") and _has_faster_whisper()):
         try:
-            return _stt_faster_whisper(audio_bytes, language=language, filename=filename)
+            return _clean_stt_text(_stt_faster_whisper(audio_bytes, language=language, filename=filename))
         except Exception:
             if eng in ("faster-whisper", "local") and not providers.key_for("groq"):
                 raise
     if eng == "whisper.cpp" or (eng in ("auto", "local") and _whisper_cli_bin() and os.environ.get("AGX_WHISPER_CPP_MODEL")):
         try:
-            return _stt_whisper_cli(audio_bytes, language=language, filename=filename)
+            return _clean_stt_text(_stt_whisper_cli(audio_bytes, language=language, filename=filename))
         except Exception:
             if eng == "whisper.cpp":
                 raise
     if eng == "wyoming" or (eng in ("auto", "local") and _wyoming_url("stt")):
         try:
-            return _stt_wyoming(audio_bytes, language=language)
+            return _clean_stt_text(_stt_wyoming(audio_bytes, language=language))
         except Exception:
             if eng == "wyoming":
                 raise
     key = providers.key_for("groq")
     if eng in ("auto", "groq") and key:
         try:
-            return _multipart_audio_stt(GROQ_STT_URL, key, model, audio_bytes, filename, content_type, language)
+            return _clean_stt_text(_multipart_audio_stt(GROQ_STT_URL, key, model, audio_bytes, filename, content_type, language))
         except RuntimeError as e:
             raise RuntimeError(f"Groq {e}" if str(e).startswith("STT HTTP") else str(e)) from e
     if eng == "localai" or (eng in ("auto", "local") and providers.localai_up()):
-        return _stt_localai(audio_bytes, filename=filename, content_type=content_type, language=language)
+        return _clean_stt_text(_stt_localai(audio_bytes, filename=filename, content_type=content_type, language=language))
     raise RuntimeError("No STT backend ready (install faster-whisper, start LocalAI/Wyoming, or set GROQ_API_KEY).")
 
 

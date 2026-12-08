@@ -102,6 +102,20 @@ class VoiceUnitTests(unittest.TestCase):
         self.assertTrue(any(re.search(p, "nvidia/nemotron-3.5-super-vl:free", re.I) for p in or_big))
         self.assertTrue(any(re.search(p, "Qwen/Qwen4-35B-A3B", re.I) for p in hf_big))
 
+    def test_silence_wav_and_stt_hallucination_filter(self):
+        import io, wave
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x00\x00" * 4000)
+        self.assertEqual(voice.transcribe(buf.getvalue(), filename="s.wav", content_type="audio/wav"), "")
+        self.assertEqual(voice._clean_stt_text("..."), "")
+        self.assertEqual(voice._clean_stt_text("Thanks for watching."), "")
+        self.assertEqual(voice._clean_stt_text("Check GPU status."), "Check GPU status.")
+
 
 if __name__ == "__main__":
     unittest.main()
+
