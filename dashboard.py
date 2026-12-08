@@ -31,7 +31,8 @@ def load_token():
     except FileExistsError:
         pass
     os.chmod(TOKEN_FILE, 0o600)
-    tok = open(TOKEN_FILE).read().strip()
+    with open(TOKEN_FILE, encoding="utf-8") as f:
+        tok = f.read().strip()
     if len(tok) < 32:
         raise SystemExit(f"{TOKEN_FILE} is too short; delete it to make a new one")
     return tok
@@ -122,7 +123,8 @@ def _find_models():
 
 def settings():
     try:
-        return json.load(open(SETTINGS))
+        with open(SETTINGS, encoding="utf-8") as fh:
+            return json.load(fh)
     except Exception:
         return {"model_claude": "", "model_agy": "", "session_note": ""}
 
@@ -189,14 +191,15 @@ def all_projects():
     if not os.path.exists(f):
         return []
     out = []
-    for l in open(f):
-        l = l.strip()
-        if not l:
-            continue
-        active = not l.startswith("#")
-        path = l.lstrip("#").strip()
-        if path and os.path.isdir(path):
-            out.append((path, active))
+    with open(f, encoding="utf-8") as fh:
+        for l in fh:
+            l = l.strip()
+            if not l:
+                continue
+            active = not l.startswith("#")
+            path = l.lstrip("#").strip()
+            if path and os.path.isdir(path):
+                out.append((path, active))
     return out
 
 
@@ -288,7 +291,8 @@ def collect():
             sf = os.path.join(mem, f"status-{a}.json")
             if os.path.exists(sf):
                 try:
-                    st = json.load(open(sf))
+                    with open(sf, encoding="utf-8") as fh:
+                        st = json.load(fh)
                     # A "working" status is only real if the process still exists.
                     st["running"] = bool(st.get("pid")) and alive(st["pid"])
                     if st.get("state") == "working" and not st["running"]:
@@ -369,8 +373,8 @@ def collect():
 
         pf = os.path.join(mem, "PROGRESS.md")
         if os.path.exists(pf):
-            e["progress"] = [l.strip() for l in open(pf, encoding="utf-8",
-                             errors="replace") if l.strip().startswith("- ")][-6:]
+            with open(pf, encoding="utf-8", errors="replace") as fh:
+                e["progress"] = [l.strip() for l in fh if l.strip().startswith("- ")][-6:]
 
         # planning meetings
         dd = os.path.join(mem, "discussions")
@@ -900,7 +904,7 @@ class H(http.server.BaseHTTPRequestHandler):
             import browser
             self._send(json.dumps({"projects": collect(), "models": discover_models(),
                                    "settings": settings(), "who": who(), "cycle": last_cycle(),
-                                   "ext_connected": browser.ext_connected()}).encode(),
+                                   "ext_connected": browser.ext_connected_local()}).encode(),
                        "application/json")
         elif u.path == "/api/hud":
             import hud
@@ -988,7 +992,8 @@ class H(http.server.BaseHTTPRequestHandler):
             if not f:
                 self._send(b"not found", "text/plain", 404)
                 return
-            body = open(f, "rb").read()
+            with open(f, "rb") as fh:
+                body = fh.read()
             self.send_response(200)
             self.send_header("Content-Type", MEDIA.get(f.rsplit(".", 1)[-1], "application/octet-stream"))
             self.send_header("Content-Length", str(len(body)))
@@ -998,7 +1003,8 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path == "/shot.png":                # the Computer page's latest desktop screenshot
             import workspace
             if os.path.exists(workspace.SHOT):
-                self._send(open(workspace.SHOT, "rb").read(), "image/png")
+                with open(workspace.SHOT, "rb") as fh:
+                    self._send(fh.read(), "image/png")
             else:
                 self._send(b"no screenshot yet", "text/plain", 404)
         elif u.path == "/art.jpg":                 # the playing track's cover, when the player keeps it on disk
@@ -1010,7 +1016,8 @@ class H(http.server.BaseHTTPRequestHandler):
             if not f:
                 self._send(b"no cover", "text/plain", 404)
                 return
-            body = open(f, "rb").read()
+            with open(f, "rb") as fh:
+                body = fh.read()
             self.send_response(200)                # ?v=<track> in the address, so it may be kept
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(body)))
@@ -1026,7 +1033,8 @@ class H(http.server.BaseHTTPRequestHandler):
             if not f:
                 self._send(b"no wallpaper", "text/plain", 404)
                 return
-            body = open(f, "rb").read()
+            with open(f, "rb") as fh:
+                body = fh.read()
             self.send_response(200)                # the address carries ?v=<wallpaper>, so it may be kept
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(body)))
@@ -1041,7 +1049,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 return
             import browser
             if u.path == "/ext/status":
-                self._json({"ok": True, "connected": browser.ext_connected()})
+                self._json({"ok": True, "connected": browser.ext_connected_local()})
             else:
                 wait = (parse_qs(u.query).get("wait") or ["0"])[0]
                 self._json(browser.ext_next(wait=wait))
@@ -1226,6 +1234,7 @@ def _chain(first, rest):
 
 
 if __name__ == "__main__":
+    os.environ["AGX_DASHBOARD_SERVER"] = "1"
     # Threaded: an ASK or a commit message can take minutes, and the page's
     # refresh must keep working meanwhile.
     socketserver.ThreadingTCPServer.allow_reuse_address = True

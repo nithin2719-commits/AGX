@@ -3491,6 +3491,7 @@ function _cleanSpoken(s) {
     i++;
   }
   return out
+    .replace(/【[^】]*】/g, '')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\\[()[\]]/g, '')

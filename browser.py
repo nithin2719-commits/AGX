@@ -1057,11 +1057,22 @@ def _dash_url():
     return f"http://127.0.0.1:{int(os.environ.get('AGX_PORT', '8765'))}"
 
 
+def ext_connected_local():
+    """Check in-process Chrome extension connection without making any HTTP call."""
+    if os.environ.get("AGX_BROWSER_NO_EXT") == "1" or HOME != os.path.expanduser("~/.agx/browser"):
+        return False
+    return _EXT_POLLERS > 0 or (time.time() - _EXT_SEEN) < 10.0
+
+
 def ext_connected():
     if os.environ.get("AGX_BROWSER_NO_EXT") == "1" or HOME != os.path.expanduser("~/.agx/browser"):
         return False
     if _EXT_POLLERS > 0 or (time.time() - _EXT_SEEN) < 10.0:
         return True
+    # Inside the dashboard HTTP server process, local state IS the source of truth;
+    # making an HTTP request back to /ext/status causes infinite self-recursion.
+    if os.environ.get("AGX_DASHBOARD_SERVER") == "1":
+        return False
     tok = _dash_token()
     if not tok:
         return False
@@ -1127,6 +1138,8 @@ def ext_result(cid, result):
 
 def ext_act(action, **kwargs):
     if _EXT_POLLERS == 0 and (time.time() - _EXT_SEEN) >= 10.0:
+        if os.environ.get("AGX_DASHBOARD_SERVER") == "1":
+            return {"error": "Chrome extension is not connected"}
         tok = _dash_token()
         if tok:
             payload = {"action": action}
