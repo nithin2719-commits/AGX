@@ -3510,7 +3510,7 @@ function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
     orb.className = 'lv-orb' + (cls ? ' ' + cls : '');
     if (cls !== 'listening' && cls !== 'speech_detected') orb.style.setProperty('--lv', '0');
   }
-  if (badge) badge.textContent = VOICE.muted ? 'MUTED' : (VOICE.paused ? 'PAUSED' : stUpper);
+  if (badge) badge.textContent = VOICE.paused ? 'PAUSED' : (VOICE.muted ? 'MUTED' : stUpper);
   if (st && titleTxt != null) st.textContent = titleTxt;
   if (cap && captionTxt != null) cap.textContent = captionTxt;
   if (uel && userTxt !== undefined) {
@@ -4294,12 +4294,10 @@ DO.liveMute = async () => {
   if (!VOICE.live) return;
   VOICE.muted = !VOICE.muted;
   if (VOICE.muted && VOICE.captureStop) VOICE.captureStop(true);
-  await post({action: 'ws_voice_session', op: 'mute', session_id: VOICE.sessionId, muted: VOICE.muted}).catch(() => {});
   if (VOICE.muted) _lvUI('IDLE', 'Muted', 'Microphone muted');
-  else {
-    _lvUI('LISTENING', 'AGX Voice', 'Listening…');
-    if (!WS.busy && !VOICE.paused) liveListenStart();
-  }
+  else _lvUI('LISTENING', 'AGX Voice', 'Listening…');
+  await post({action: 'ws_voice_session', op: 'mute', session_id: VOICE.sessionId, muted: VOICE.muted}).catch(() => {});
+  if (!VOICE.muted && !WS.busy && !VOICE.paused) liveListenStart();
 };
 DO.livePause = async () => {
   if (!VOICE.live) return;
@@ -4307,11 +4305,11 @@ DO.livePause = async () => {
   if (VOICE.paused) {
     if (VOICE.captureStop) VOICE.captureStop(true);
     _voiceAbortTurn('Paused');
-    await post({action: 'ws_voice_session', op: 'pause', session_id: VOICE.sessionId}).catch(() => {});
     _lvUI('IDLE', 'Paused', 'Session paused — click Resume or tap orb');
+    await post({action: 'ws_voice_session', op: 'pause', session_id: VOICE.sessionId}).catch(() => {});
   } else {
-    await post({action: 'ws_voice_session', op: 'resume', session_id: VOICE.sessionId}).catch(() => {});
     _lvUI('LISTENING', 'AGX Voice', 'Listening…');
+    await post({action: 'ws_voice_session', op: 'resume', session_id: VOICE.sessionId}).catch(() => {});
     if (!VOICE.muted && !WS.busy) liveListenStart();
   }
 };
