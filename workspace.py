@@ -225,31 +225,36 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
         site = (args.get("site", "") if kind == "browser" else f"computer:{args.get('action')}" if kind == "computer"
                 else f"mcp:{args.get('server')}:{args.get('tool')}" if kind == "mcp"
                 else f"{kind}:{(args or {}).get('path') or (args or {}).get('command', '')[:60]}")
-        if site in sites and kind not in ("computer", "write_file", "edit_file", "make_dir", "run_code"):
+        _no_cache = ("computer", "write_file", "edit_file", "make_dir", "run_code", "run_command")
+        if site in sites and kind not in _no_cache:
             return True
         aid = secrets.token_hex(6)
         box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
         mine.append(box)
         if kind == "computer":
-            q.put({"ask": {"aid": aid, "site": "this computer", "label": args.get("action"),
+            act = str(args.get("action") or "")
+            base_act = act.split()[0].lower() if act else ""
+            q.put({"ask": {"aid": aid, "site": "this computer", "label": act,
                            "question": {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
-                                        "poweroff": "Shut the computer down?"}.get(args.get("action"), "Go ahead?"),
-                           "said": "", "submit": False}})
+                                        "poweroff": "Shut the computer down?", "launch": "Launch this application?",
+                                        "type_text": "Type text into the active window?", "press_key": "Press a key on the desktop?",
+                                        "clipboard_set": "Set clipboard contents?"}.get(base_act, f"Allow desktop action {base_act or 'operation'}?"),
+                           "said": security.redact_secrets(act)[:400] if base_act in ("launch", "type_text", "clipboard_set") else "", "submit": False}})
         elif kind == "mcp":
             q.put({"ask": {"aid": aid, "site": site, "label": f"{args.get('tool')}",
                            "question": f"May AGX use {args.get('server')}'s {args.get('tool')}?",
-                           "said": (args.get("arguments") or "")[:400], "submit": False}})
+                           "said": security.redact_secrets(args.get("arguments") or "")[:400], "submit": False}})
         elif kind in ("run_command", "run_code", "write_file", "edit_file", "make_dir"):
             q.put({"ask": {"aid": aid, "site": "workspace", "label": kind,
                            "question": f"Allow voice-triggered {kind}?",
-                           "said": json.dumps(args or {}, ensure_ascii=False)[:400], "submit": False}})
+                           "said": security.redact_secrets(json.dumps(args or {}, ensure_ascii=False))[:400], "submit": False}})
         else:
             verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
                     "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
             said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
             q.put({"ask": {"aid": aid, "site": site, "question": f"May AGX {verb} {args.get('element') or 'the page'} "
                                                                    f"on {site or 'this site'}?",
-                           "said": (said or "")[:400], "submit": bool(args.get("submit"))}})
+                           "said": security.redact_secrets(said or "")[:400], "submit": bool(args.get("submit"))}})
         waited = 0.0
         while waited < ASK_SECONDS and not box["ev"].is_set():
             if _is_cancelled():
@@ -258,7 +263,7 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
             waited += 0.25
         ASKS.pop(aid, None)
         ans = box["ans"] if not _is_cancelled() else "n"
-        if ans == "a" and kind not in ("computer", "write_file", "edit_file", "make_dir", "run_code"):
+        if ans == "a" and kind not in _no_cache:
             sites.add(site)
         q.put({"asked": {"aid": aid, "answer": ans or "", "site": site}})
         return ans in ("y", "a")
@@ -1559,7 +1564,13 @@ def voice_session(body):
             mode=str(b.get("mode") or cfg.get("activation_mode") or "continuous"),
             device=str(b.get("device") or cfg.get("mic_device_id") or ""),
         )
-        if b.get("warmup") and voice.local_whisper_path(cfg=cfg) and voice._kokoro_ready():
+        if (
+            b.get("warmup")
+            and not voice._SHUTDOWN_EV.is_set()
+            and not voice._WARMUP_LOCK.locked()
+            and voice.local_whisper_path(cfg=cfg)
+            and voice._kokoro_ready()
+        ):
             threading.Thread(
                 target=voice.warmup_models,
                 kwargs={"load_stt": True, "load_tts": True, "cfg": cfg},
@@ -1579,12 +1590,18 @@ def voice_session(body):
         return {"ok": True, "session": sess}
     if op == "resume":
         sess = voice.SESSIONS.get_session(sid) or voice.SESSIONS.recover_session(session_id=sid or None)
+        if sess and sess.get("state") == "CLOSED":
+            sess = voice.SESSIONS.transition(sess["session_id"], "RECOVERING", detail="reopening closed session")
+        if not sess:
+            sess = voice.SESSIONS.start_session(session_id=sid or None)
         sess = voice.SESSIONS.transition(sess["session_id"], "LISTENING", detail="resumed", paused=False)
         return {"ok": True, "session": sess}
     if op == "mute":
         sess = voice.SESSIONS.get_session(sid) or voice.SESSIONS.start_session(session_id=sid or None)
         muted = bool(b.get("muted", True))
         target = "IDLE" if muted else "LISTENING"
+        if sess.get("state") == "CLOSED" and target == "LISTENING":
+            sess = voice.SESSIONS.transition(sess["session_id"], "RECOVERING", detail="reopening closed session")
         sess = voice.SESSIONS.transition(sess["session_id"], target, detail="muted" if muted else "unmuted", muted=muted)
         return {"ok": True, "session": sess}
     if op == "interrupt":
@@ -1791,8 +1808,9 @@ def voice_stream(body):
 
         import agent
         offline = voice._voice_offline(cfg)
+        allow_cloud = (not offline) and bool(cfg.get("cloud_fallback", True))
         ev_iter = None
-        if use_tools and not offline and agent.tool_models():
+        if use_tools and allow_cloud and agent.tool_models():
             sys_txt = voice._voice_system_prompt(cfg)
             if proj_slug:
                 try:
@@ -2137,8 +2155,33 @@ def os_overview(body):
     }
 
 
-def os_supervisor(body):
+def _os_approve(auto):
+    """Build an unattended Command Center approval callback without bypassing step gates or sensitive ops."""
     import agent
+    import security
+    if not auto:
+        return lambda tool, a: False
+
+    def _approve(tool, a):
+        t = str(tool or "").strip()
+        args = a or {}
+        if t.startswith("step:"):
+            return False  # Explicit human approval (op=approve) required for gated steps
+        if t == "computer":
+            return not security.is_sensitive_computer_action(args.get("action", ""))
+        if t == "run_command":
+            cmd = args.get("command", "")
+            return (not agent.is_dangerous_command(cmd)) and agent.is_safe_command(cmd)
+        if t in ("write_file", "edit_file", "make_dir"):
+            return True
+        if t in ("run_code", "browser", "mcp", "mcp_install") or t.startswith("mcp__"):
+            return False
+        return t not in security.SENSITIVE_TOOLS
+
+    return _approve
+
+
+def os_supervisor(body):
     import supervisor
     op = str(body.get("op") or "plan").lower()
     goal = str(body.get("goal") or "").strip()
@@ -2151,8 +2194,7 @@ def os_supervisor(body):
     if op == "approve":
         ap = supervisor.approve_step(rid, step_id=body.get("step_id"), approve_all=bool(body.get("approve_all")))
         if ap.get("ok") and body.get("resume"):
-            auto = bool(body.get("auto"))
-            approve = (lambda tool, a: (not agent.is_dangerous_command(a.get("command", ""))) if auto else False)
+            approve = _os_approve(bool(body.get("auto")))
             return supervisor.resume_run(rid, approve=approve, project=proj)
         return ap
     if op == "cancel":
@@ -2164,8 +2206,7 @@ def os_supervisor(body):
         return {"ok": False, "msg": "goal is required"}
     if op == "plan":
         return {"ok": True, "plan": supervisor.build_plan(goal, project=proj, offline=body.get("offline"))}
-    auto = bool(body.get("auto"))
-    approve = (lambda tool, a: (not agent.is_dangerous_command(a.get("command", ""))) if auto else False)
+    approve = _os_approve(bool(body.get("auto")))
     if op == "resume":
         return supervisor.resume_run(rid, approve=approve, project=proj, approve_pending=bool(body.get("approve_pending")))
     return supervisor.supervise(goal, project=proj, approve=approve, execute=True, offline=body.get("offline"))
@@ -2194,7 +2235,6 @@ def os_agents(body):
 
 
 def os_workflows(body):
-    import agent
     import workflows
     op = str(body.get("op") or "list").lower()
     if op == "nl":
@@ -2217,8 +2257,7 @@ def os_workflows(body):
     if op == "delete":
         return workflows.delete_workflow(str(body.get("id") or ""))
     if op == "run":
-        auto = bool(body.get("auto"))
-        approve = (lambda tool, a: (not agent.is_dangerous_command(a.get("command", ""))) if auto else False)
+        approve = _os_approve(bool(body.get("auto")))
         return workflows.run_workflow(
             body.get("workflow") or str(body.get("id") or ""),
             goal=str(body.get("goal") or ""), approve=approve,

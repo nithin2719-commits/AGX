@@ -233,7 +233,8 @@ def _search_tavily(q, key):
     body = json.dumps({"api_key": key, "query": q, "max_results": 6}).encode()
     req = urllib.request.Request("https://api.tavily.com/search", data=body,
                                  headers={"Content-Type": "application/json", "User-Agent": "AGX/1.0"})
-    d = json.load(urllib.request.urlopen(req, timeout=25))
+    with urllib.request.urlopen(req, timeout=25) as r:
+        d = json.load(r)
     return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")[:400]}
             for r in d.get("results", [])]
 
@@ -242,7 +243,8 @@ def _search_brave(q, key):
     url = "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode({"q": q, "count": 6})
     req = urllib.request.Request(url, headers={"Accept": "application/json", "X-Subscription-Token": key,
                                                "User-Agent": "AGX/1.0"})
-    d = json.load(urllib.request.urlopen(req, timeout=25))
+    with urllib.request.urlopen(req, timeout=25) as r:
+        d = json.load(r)
     return [{"title": r.get("title", ""), "url": r.get("url", ""),
              "snippet": re.sub(r"<[^>]+>", "", r.get("description", ""))[:400]}
             for r in (d.get("web") or {}).get("results", [])]
@@ -250,7 +252,8 @@ def _search_brave(q, key):
 
 def _search_searxng(q, base):
     url = base.rstrip("/") + "/search?" + urllib.parse.urlencode({"q": q, "format": "json"})
-    d = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0"}), timeout=25))
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0"}), timeout=25) as r:
+        d = json.load(r)
     return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")[:400]}
             for r in d.get("results", [])[:6]]
 
@@ -258,8 +261,9 @@ def _search_searxng(q, base):
 def _search_wikipedia(q):
     url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
         {"action": "query", "list": "search", "srsearch": q, "format": "json", "srlimit": 6})
-    d = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0 (local assistant)"}),
-                                         timeout=25))
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0 (local assistant)"}),
+                                timeout=25) as r:
+        d = json.load(r)
     return [{"title": r["title"], "url": "https://en.wikipedia.org/wiki/" + urllib.parse.quote(r["title"].replace(" ", "_")),
              "snippet": re.sub(r"<[^>]+>", "", r.get("snippet", ""))} for r in d.get("query", {}).get("search", [])]
 
@@ -577,13 +581,26 @@ def _read_arxiv_url(url, fetch_fn):
         return None
 
 
+def _wrap_read_result(res, url):
+    if not isinstance(res, dict) or res.get("error"):
+        return res
+    try:
+        import security
+        out = dict(res)
+        if isinstance(out.get("text"), str) and out["text"]:
+            out["text"] = security.wrap_untrusted(out["text"][:24000], source=url)[:24500]
+        return out
+    except Exception:
+        return res
+
+
 def read_url(url):
     import api                                   # its fetcher refuses private addresses
     for extractor in (_read_github_url, _read_reddit_url, _read_arxiv_url, _read_youtube_url):
         try:
             got = extractor(url, api._fetch)
             if got:
-                return got
+                return _wrap_read_result(got, url)
         except api.ApiError as e:
             if "public http(s)" in str(e):
                 return {"error": str(e)}
@@ -598,14 +615,14 @@ def read_url(url):
         form = google_form(text)
         if form and form["items"]:
             body = form_text(form)
-            return {"url": url, "title": form["title"] or "Google Form", "text": body[:24000], "form": True,
-                    "questions": sum(1 for i in form["items"] if "question" in i)}
+            return _wrap_read_result({"url": url, "title": form["title"] or "Google Form", "text": body[:24000],
+                                      "form": True, "questions": sum(1 for i in form["items"] if "question" in i)}, url)
     if FORM_URL.match(url or ""):
         return {"error": "this Google Form needs a sign-in (or is closed), so AGX cannot read it; "
                          "copy the questions and paste them instead"}
     feed = _parse_feed_text(text, url)
     if feed:
-        return feed
+        return _wrap_read_result(feed, url)
     sample = text[:4096].lower()
     if any(marker in sample for marker in ("cf-browser-verification", "/cdn-cgi/challenge-platform/", "just a moment...")):
         return {"error": "page requires anti-bot / human verification and cannot be read automatically"}
@@ -1555,6 +1572,8 @@ def tool_models(quick=False):
 def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18):
     """Stream one turn with tools. Yields ('delta', text) as the answer
     arrives and finally ('calls', [...]) if the model asked for tools."""
+    if providers.is_offline() and not providers._is_local_provider(prov):
+        raise ProviderError(f"{prov} skipped: offline mode is enabled")
     payload = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto",
                "temperature": 0.3, "stream": True}
     req = providers._request(providers.PROVIDERS[prov]["url"] + "/chat/completions", payload,

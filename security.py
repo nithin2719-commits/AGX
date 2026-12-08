@@ -29,7 +29,7 @@ _AUDIT_LOCK = threading.Lock()
 
 SENSITIVE_TOOLS = {
     "write_file", "edit_file", "make_dir", "run_command", "run_code",
-    "browser", "computer", "mcp_install",
+    "browser", "computer", "mcp_install", "mcp",
 }
 READ_ONLY_TOOLS = {
     "read_file", "list_files", "search_files", "find_files", "repo_map",
