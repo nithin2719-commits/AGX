@@ -908,6 +908,32 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path == "/api/os":
             import workspace
             self._send(json.dumps(workspace.os_overview({})).encode(), "application/json")
+        elif u.path == "/api/os/stream":
+            import queue
+            import security
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            q = security.subscribe_os_events()
+            try:
+                init = json.dumps({"events": security.recent_os_events(limit=30)})
+                self.wfile.write(f"event: snapshot\ndata: {init}\n\n".encode())
+                self.wfile.flush()
+                while True:
+                    try:
+                        ev = q.get(timeout=15.0)
+                        payload = json.dumps(ev, ensure_ascii=False)
+                        self.wfile.write(f"event: os\ndata: {payload}\n\n".encode())
+                        self.wfile.flush()
+                    except queue.Empty:
+                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                security.unsubscribe_os_events(q)
         elif u.path == "/graph":
             # Serve a project's graphify visualisation so the GRAPH button has
             # somewhere to lead. Without this the graph is built and never seen.

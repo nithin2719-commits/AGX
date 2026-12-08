@@ -607,11 +607,12 @@ try {
     <div id="detail"></div>
   </section>
 
-  <!-- AGX 2.0 Command Center: supervisor, specialist agents, workspaces, workflows, memory, security -->
+  <!-- AGX 3.0 Command Center: supervisor, specialist agents, workspaces, workflows, memory, security -->
   <section class="view" id="view-os" aria-label="Command Center" hidden>
     <header class="vbar">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
-      <div class="vtitle"><b>Command Center</b><span>Supervisor, 12 specialist agents, workspaces A–E, workflows, memory &amp; security</span></div>
+      <div class="vtitle"><b>Command Center</b><span>Live supervisor stream, specialist collaboration, workflows DAG, project memory &amp; security</span></div>
+      <span class="os-vram" id="oslive" hidden>LIVE</span>
       <span class="os-vram" id="osvram" hidden></span>
       <button class="btn sm" data-do="osRefresh"><svg class="i"><use href="#i-cycle"/></svg>Refresh</button>
     </header>

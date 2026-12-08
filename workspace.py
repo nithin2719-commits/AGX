@@ -1597,14 +1597,20 @@ def os_overview(body):
     return {
         "ok": True,
         "agents": agentsys.list_agents(),
-        "messages": agentsys.read_messages(limit=25),
-        "runs": supervisor.list_runs(limit=15),
+        "agent_history": agentsys.agent_history(limit=25),
+        "messages": agentsys.read_messages(limit=30),
+        "findings": agentsys.list_findings(limit=25),
+        "runs": supervisor.list_runs(limit=20),
+        "events": security.recent_os_events(limit=60),
         "templates": workflows.list_templates(),
         "workflows": workflows.list_workflows(),
+        "workflow_history": workflows.workflow_history(limit=20),
         "memories": memory_os.list_memories(limit=40),
+        "task_contexts": memory_os.list_task_contexts(limit=10),
         "proactive": proactive.scan(personal_tasks=pers.get("tasks")),
         "proactive_config": proactive.config(),
         "providers": providers.profiles(),
+        "provider_health": providers.provider_health(),
         "usage": providers.usage_summary(),
         "custom_providers": providers.custom_providers(),
         "mcp": mcpclient.inspect_servers(probe=bool(body.get("probe_mcp"))),
@@ -1627,10 +1633,23 @@ def os_supervisor(body):
     op = str(body.get("op") or "plan").lower()
     goal = str(body.get("goal") or "").strip()
     proj = str(body.get("project") or "") or None
+    rid = str(body.get("run_id") or "")
     if op == "runs":
         return {"ok": True, "runs": supervisor.list_runs(limit=int(body.get("limit") or 20))}
-    if op == "checkpoint":
-        return {"ok": True, "run": supervisor.load_checkpoint(str(body.get("run_id") or ""))}
+    if op in ("checkpoint", "inspect"):
+        return {"ok": True, "run": supervisor.load_checkpoint(rid)}
+    if op == "approve":
+        ap = supervisor.approve_step(rid, step_id=body.get("step_id"), approve_all=bool(body.get("approve_all")))
+        if ap.get("ok") and body.get("resume"):
+            auto = bool(body.get("auto"))
+            approve = (lambda tool, a: (not agent.is_dangerous_command(a.get("command", ""))) if auto else False)
+            return supervisor.resume_run(rid, approve=approve, project=proj)
+        return ap
+    if op == "cancel":
+        return supervisor.cancel_run(rid, reason=str(body.get("reason") or "cancelled from Command Center"))
+    if op == "recover":
+        rec = supervisor.recover_interrupted_runs(stale_after_s=float(body.get("stale_after_s") or 15.0))
+        return {"ok": True, "recovered": rec}
     if not goal and op != "resume":
         return {"ok": False, "msg": "goal is required"}
     if op == "plan":
@@ -1638,11 +1657,7 @@ def os_supervisor(body):
     auto = bool(body.get("auto"))
     approve = (lambda tool, a: (not agent.is_dangerous_command(a.get("command", ""))) if auto else False)
     if op == "resume":
-        ckpt = supervisor.load_checkpoint(str(body.get("run_id") or ""))
-        if not ckpt:
-            return {"ok": False, "msg": "checkpoint not found"}
-        plan = {"plan_id": ckpt["run_id"], "goal": ckpt.get("goal", ""), "steps": ckpt.get("steps", [])}
-        return supervisor.execute_plan(plan, approve=approve, project=proj, run_id=ckpt["run_id"])
+        return supervisor.resume_run(rid, approve=approve, project=proj, approve_pending=bool(body.get("approve_pending")))
     return supervisor.supervise(goal, project=proj, approve=approve, execute=True, offline=body.get("offline"))
 
 
@@ -1661,7 +1676,11 @@ def os_agents(body):
         return agentsys.delete_agent(str(body.get("id") or ""))
     if op == "set_model":
         return providers.set_agent_model(body.get("id", ""), body.get("provider", ""), body.get("model", ""), body.get("profile", ""))
-    return {"ok": True, "agents": agentsys.list_agents(), "messages": agentsys.read_messages(limit=30)}
+    if op == "history":
+        return {"ok": True, "history": agentsys.agent_history(agent_id=body.get("id"), run_id=body.get("run_id"), limit=int(body.get("limit") or 50))}
+    if op == "findings":
+        return {"ok": True, "findings": agentsys.list_findings(run_id=body.get("run_id"), topic=body.get("topic"))}
+    return {"ok": True, "agents": agentsys.list_agents(), "messages": agentsys.read_messages(limit=30), "history": agentsys.agent_history(limit=25)}
 
 
 def os_workflows(body):
@@ -1672,6 +1691,19 @@ def os_workflows(body):
         return {"ok": True, "workflow": workflows.plan_from_nl(str(body.get("description") or ""), project=body.get("project"))}
     if op == "save":
         return {"ok": True, "workflow": workflows.save_workflow(body.get("workflow") or body)}
+    if op == "inspect":
+        return workflows.inspect_workflow(body.get("workflow") or str(body.get("id") or ""))
+    if op == "approve":
+        return workflows.approve_workflow(str(body.get("id") or ""))
+    if op == "revert":
+        return workflows.revert_workflow(str(body.get("id") or ""), int(body.get("version") or 1))
+    if op == "schedule":
+        return workflows.schedule_workflow(
+            str(body.get("id") or ""), schedule_text=str(body.get("schedule") or "hourly"),
+            goal=str(body.get("goal") or ""), project=body.get("project"),
+        )
+    if op == "history":
+        return {"ok": True, "history": workflows.workflow_history(wid=body.get("id"), limit=int(body.get("limit") or 30))}
     if op == "delete":
         return workflows.delete_workflow(str(body.get("id") or ""))
     if op == "run":
@@ -1682,8 +1714,9 @@ def os_workflows(body):
             goal=str(body.get("goal") or ""), approve=approve,
             project=body.get("project") or None, run_id=body.get("run_id"),
             pause_after=body.get("pause_after"),
+            require_approval=bool(body.get("require_approval")),
         )
-    return {"ok": True, "templates": workflows.list_templates(), "workflows": workflows.list_workflows()}
+    return {"ok": True, "templates": workflows.list_templates(), "workflows": workflows.list_workflows(), "history": workflows.workflow_history(limit=20)}
 
 
 def os_workspace(body):
@@ -1727,7 +1760,8 @@ def os_memory(body):
     op = str(body.get("op") or "list").lower()
     if op == "add":
         return memory_os.add_memory(body.get("content", ""), scope=body.get("scope", "note"),
-                                    subject=body.get("subject", ""), tags=body.get("tags"), pinned=bool(body.get("pinned")))
+                                    subject=body.get("subject", ""), tags=body.get("tags"), pinned=bool(body.get("pinned")),
+                                    resolve_conflicts=bool(body.get("resolve_conflicts", True)))
     if op == "edit":
         return memory_os.edit_memory(body.get("id"), content=body.get("content"), scope=body.get("scope"),
                                      subject=body.get("subject"), tags=body.get("tags"), pinned=body.get("pinned"))
@@ -1737,7 +1771,14 @@ def os_memory(body):
         return {"ok": True, "items": memory_os.search_memory(body.get("query", ""), scope=body.get("scope"), subject=body.get("subject"), limit=int(body.get("limit") or 20))}
     if op == "summarize":
         return memory_os.summarize_memories(scope=body.get("scope"), subject=body.get("subject"))
-    return {"ok": True, "items": memory_os.list_memories(scope=body.get("scope"), subject=body.get("subject"), limit=int(body.get("limit") or 50))}
+    if op == "sync_project":
+        return memory_os.sync_project_context(str(body.get("project") or "agent-team"), root=body.get("root"))
+    if op == "resume_context":
+        return memory_os.resume_task_context(session_id=body.get("session_id"), project=body.get("project"))
+    if op == "contexts":
+        return {"ok": True, "contexts": memory_os.list_task_contexts(project=body.get("project"))}
+    return {"ok": True, "items": memory_os.list_memories(scope=body.get("scope"), subject=body.get("subject"),
+                                                        include_superseded=bool(body.get("include_superseded")), limit=int(body.get("limit") or 50))}
 
 
 def os_proactive(body):
@@ -1767,7 +1808,10 @@ def os_providers(body):
         return providers.remove_custom_provider(str(body.get("id") or ""))
     if op == "test":
         return providers.test_connection(str(body.get("id") or ""))
-    return {"ok": True, "profiles": providers.profiles(), "usage": providers.usage_summary(), "custom": providers.custom_providers()}
+    if op == "health":
+        return {"ok": True, "health": providers.provider_health()}
+    return {"ok": True, "profiles": providers.profiles(), "health": providers.provider_health(),
+            "usage": providers.usage_summary(), "custom": providers.custom_providers()}
 
 
 def os_mcp(body):

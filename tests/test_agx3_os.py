@@ -279,7 +279,94 @@ class TestAGX3PhaseCAgentsAndSupervisor(unittest.TestCase):
         self.assertNotIn("s2", cr["done_ids"])
 
 
+import workflows  # noqa: E402
+import workspace  # noqa: E402
+
+
+class TestAGX3PhaseDWorkflowsAndHandlers(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="agx3_p4_")
+        self.old_env = os.environ.get("AGX_STATE_DIR")
+        self.old_state = providers.STATE
+        os.environ["AGX_STATE_DIR"] = os.path.join(self.tmp.name, "state")
+        providers.STATE = os.environ["AGX_STATE_DIR"]
+        os.makedirs(providers.STATE, exist_ok=True)
+
+    def tearDown(self):
+        providers.STATE = self.old_state
+        if self.old_env is None:
+            os.environ.pop("AGX_STATE_DIR", None)
+        else:
+            os.environ["AGX_STATE_DIR"] = self.old_env
+        self.tmp.cleanup()
+
+    def test_workflow_versioning_revert_conditional_approval_and_history(self):
+        wf1 = workflows.save_workflow({
+            "id": "deploy_gate", "name": "Deploy Gate Flow",
+            "nodes": [
+                {"id": "check", "title": "Checks", "agent": "research", "depends_on": []},
+                {"id": "deploy", "title": "Deploy", "agent": "coding", "depends_on": ["check"], "condition": "if_contains:ALL_GREEN"},
+                {"id": "rollback", "title": "Rollback", "agent": "debugging", "depends_on": ["check"], "condition": "if_contains:CRITICAL_FAIL"},
+            ],
+        })
+        self.assertEqual(wf1["version"], 1)
+        wf2 = workflows.save_workflow({
+            "id": "deploy_gate", "name": "Deploy Gate Flow",
+            "nodes": wf1["nodes"][:2],
+        })
+        self.assertEqual(wf2["version"], 2)
+        self.assertEqual(len(wf2["versions"]), 1)
+
+        rev = workflows.revert_workflow("deploy_gate", 1)
+        self.assertTrue(rev["ok"])
+        self.assertEqual(len(rev["workflow"]["nodes"]), 3)
+
+        # Require approval gate blocks unapproved execution until approved
+        blocked = workflows.run_workflow("deploy_gate", goal="ship v2", require_approval=True)
+        self.assertFalse(blocked["ok"])
+        self.assertTrue(blocked["awaiting_approval"])
+
+        ap = workflows.approve_workflow("deploy_gate")
+        self.assertTrue(ap["ok"])
+
+        seen = []
+        def wf_runner(step, prompt, **kw):
+            seen.append(step["id"])
+            if step["id"] == "check":
+                return {"answer": "Tests ALL_GREEN ready", "model": "mock/m"}
+            return {"answer": f"executed {step['id']}", "model": "mock/m"}
+
+        res = workflows.run_workflow("deploy_gate", goal="ship v2", runner=wf_runner, require_approval=True)
+        self.assertTrue(res["ok"])
+        self.assertIn("deploy", seen)
+        self.assertNotIn("rollback", seen)
+        self.assertIn("rollback", res["skipped_nodes"])
+
+        hist = workflows.workflow_history("deploy_gate")
+        self.assertEqual(len(hist), 1)
+        self.assertTrue(hist[0]["ok"])
+
+        sch = workflows.schedule_workflow("deploy_gate", schedule_text="every day at 9am", register_routine=False)
+        self.assertTrue(sch["ok"])
+        self.assertEqual(sch["workflow"]["trigger"], "schedule")
+        self.assertGreater(sch["next_run"], time.time())
+
+    def test_workspace_command_center_actions(self):
+        ov = workspace.ACTIONS["ws_os_overview"]({})
+        self.assertTrue(ov["ok"])
+        self.assertIn("events", ov)
+        self.assertIn("provider_health", ov)
+
+        wf_insp = workspace.ACTIONS["ws_os_workflows"]({"op": "inspect", "id": "dev_feature_test"})
+        self.assertTrue(wf_insp["ok"])
+
+        ph = workspace.ACTIONS["ws_os_providers"]({"op": "health"})
+        self.assertTrue(ph["ok"])
+        self.assertIn("ollama", ph["health"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
 

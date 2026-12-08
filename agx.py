@@ -3230,10 +3230,31 @@ def main(argv):
                 execute=True,
             )
             print(json.dumps(res, indent=2))
+    elif cmd == "inspect":
+        import supervisor
+        if not sub:
+            print(json.dumps(supervisor.list_runs(limit=20), indent=2))
+        else:
+            print(json.dumps(supervisor.load_checkpoint(sub[0]) or {"error": "run not found"}, indent=2))
+    elif cmd == "approve":
+        import supervisor
+        if not sub:
+            die("usage: agx approve <run_id> [step_id]")
+        print(json.dumps(supervisor.approve_step(sub[0], step_id=sub[1] if len(sub) > 1 else None), indent=2))
+    elif cmd == "cancel":
+        import supervisor
+        if not sub:
+            die("usage: agx cancel <run_id>")
+        print(json.dumps(supervisor.cancel_run(sub[0], reason=" ".join(sub[1:]) or "cancelled via CLI"), indent=2))
+    elif cmd == "recover":
+        import supervisor
+        print(json.dumps({"recovered": supervisor.recover_interrupted_runs()}, indent=2))
     elif cmd == "agents":
         import agentsys
         if sub[:1] == ["create"] and len(sub) >= 2:
             print(json.dumps(agentsys.create_agent(sub[1], base_template=sub[2] if len(sub) > 2 else "research"), indent=2))
+        elif sub[:1] == ["history"]:
+            print(json.dumps(agentsys.agent_history(agent_id=sub[1] if len(sub) > 1 else None), indent=2))
         else:
             print(json.dumps(agentsys.list_agents(), indent=2))
     elif cmd in ("workflow", "workflows"):
@@ -3244,6 +3265,14 @@ def main(argv):
             print(json.dumps(workflows.list_templates(), indent=2))
         elif op == "plan" and len(sub) > 1:
             print(json.dumps(workflows.plan_from_nl(" ".join(sub[1:]), project=args.project), indent=2))
+        elif op == "inspect" and len(sub) > 1:
+            print(json.dumps(workflows.inspect_workflow(sub[1]), indent=2))
+        elif op == "approve" and len(sub) > 1:
+            print(json.dumps(workflows.approve_workflow(sub[1]), indent=2))
+        elif op == "schedule" and len(sub) > 2:
+            print(json.dumps(workflows.schedule_workflow(sub[1], " ".join(sub[2:]), project=args.project), indent=2))
+        elif op == "history":
+            print(json.dumps(workflows.workflow_history(wid=sub[1] if len(sub) > 1 else None), indent=2))
         elif op == "run" and len(sub) > 1:
             res = workflows.run_workflow(
                 sub[1], goal=" ".join(sub[2:]), project=args.project,
