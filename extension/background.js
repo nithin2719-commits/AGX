@@ -5,10 +5,18 @@
 let connected = false;
 let timer = null;
 let pollBusy = false;
+let pollStartedAt = 0;
 let waitAbort = null;
 let kickPending = false;
 const sessionTabs = new Set();
 const winStates = new Map();
+
+function withTimeout(promise, ms, fallback = null) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise(resolve => setTimeout(() => resolve(fallback), ms)),
+  ]);
+}
 
 async function getCfg() {
   const d = await chrome.storage.local.get(['url', 'token', 'enabled', 'autoMode']);
@@ -156,9 +164,13 @@ function clearBarInPage() {
 }
 
 async function pageSnapshot(maxN, autoMode = true) {
-  if (!document.hidden) {
-    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
-  }
+  await new Promise(res => {
+    let settled = false;
+    const fin = () => { if (!settled) { settled = true; res(); } };
+    setTimeout(fin, 45);
+    if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(fin));
+    else fin();
+  });
   const oldB = document.getElementById('__agx_badges');
   if (oldB) oldB.remove();
   const oldBar = document.getElementById('__agx_session_bar');
@@ -498,9 +510,13 @@ async function pageLocate(cmd) {
       return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
     }
     el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
-    if (!document.hidden) {
-      await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
-    }
+    await new Promise(res => {
+      let settled = false;
+      const fin = () => { if (!settled) { settled = true; res(); } };
+      setTimeout(fin, 45);
+      if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(fin));
+      else fin();
+    });
     const rects = el.getClientRects ? el.getClientRects() : null;
     const r = (rects && rects.length && rects[0].width > 1 && rects[0].height > 1)
       ? rects[0] : el.getBoundingClientRect();
@@ -581,7 +597,7 @@ async function ensureTabGroup(tab, cfg) {
         const cur = await chrome.tabGroups.get(tab.groupId).catch(() => null);
         if (cur && !(cur.title || '').startsWith('AGX')) return;
       }
-      gid = await chrome.tabs.group({tabIds: [tab.id], createProperties: {windowId: winId}});
+      gid = await chrome.tabs.group({tabIds: [tab.id]});
     } else if (tab.groupId !== gid) {
       await chrome.tabs.group({groupId: gid, tabIds: [tab.id]});
     }
@@ -752,11 +768,11 @@ async function runCmd(cmd, cfg) {
       ...extra,
     };
   }
-  const snapRes = await chrome.scripting.executeScript({
+  const snapRes = await withTimeout(chrome.scripting.executeScript({
     target: {tabId: tab.id},
     func: pageSnapshot,
     args: [120, !!(cfg && cfg.autoMode)],
-  });
+  }), 6000, []);
   const s = (snapRes && snapRes[0] && snapRes[0].result) || {};
   if (act === 'find') {
     const q = (cmd.text || '').toLowerCase();
@@ -788,11 +804,23 @@ async function tryAutoToken(url) {
   return '';
 }
 
-function kick() {
+function kick(force = false) {
   if (pollBusy) {
-    kickPending = true;
-    if (waitAbort) {
-      try { waitAbort.abort(); } catch {}
+    if (Date.now() - pollStartedAt > 25000) {
+      pollBusy = false;
+      if (waitAbort) {
+        try { waitAbort.abort(); } catch {}
+        waitAbort = null;
+      }
+      clearTimeout(timer);
+      poll();
+      return;
+    }
+    if (force) {
+      kickPending = true;
+      if (waitAbort) {
+        try { waitAbort.abort(); } catch {}
+      }
     }
     return;
   }
@@ -803,6 +831,7 @@ function kick() {
 async function poll() {
   if (pollBusy) return;
   pollBusy = true;
+  pollStartedAt = Date.now();
   clearTimeout(timer);
   let nextDelay = 300;
   try {
@@ -824,7 +853,7 @@ async function poll() {
     }
     const ctrl = new AbortController();
     waitAbort = ctrl;
-    const to = setTimeout(() => ctrl.abort(), 22000);
+    const to = setTimeout(() => ctrl.abort(), 20000);
     let r;
     try {
       r = await fetch(cfg.url + '/ext/next?wait=15', {
@@ -846,16 +875,20 @@ async function poll() {
     const cmd = await r.json();
     if (cmd && cmd.id) {
       let out;
-      try { out = await runCmd(cmd, cfg); } catch (e) { out = {error: String(e)}; }
+      try {
+        out = await withTimeout(runCmd(cmd, cfg), 18000, {error: 'Chrome extension command timed out'});
+      } catch (e) {
+        out = {error: String(e)};
+      }
       await fetch(cfg.url + '/ext/result', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-AGX-Token': cfg.token},
         body: JSON.stringify({id: cmd.id, result: out}),
-      });
+      }).catch(() => {});
       nextDelay = 40;
       return;
     }
-    nextDelay = 80;
+    nextDelay = 60;
   } catch (e) {
     if (!e || e.name !== 'AbortError') {
       connected = false;
@@ -866,6 +899,7 @@ async function poll() {
     }
   } finally {
     pollBusy = false;
+    pollStartedAt = 0;
     if (kickPending) {
       kickPending = false;
       timer = setTimeout(poll, 10);
@@ -891,7 +925,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg && msg.type === 'agx_kick') {
-    kick();
+    kick(true);
     sendResponse({ok: true});
     return true;
   }
@@ -942,7 +976,7 @@ try {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local') {
       if (changes.enabled && changes.enabled.newValue === false) clearAllSessionBars();
-      kick();
+      kick(true);
     }
   });
 } catch {}

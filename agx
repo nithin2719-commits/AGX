@@ -90,6 +90,9 @@ up | start | down | stop | restart)
   ;;
 esac
 
+[ -d "$here/.venv/bin" ] && PATH="$PATH:$here/.venv/bin"
+export PATH
+
 for py in /usr/bin/python3 python3; do
   command -v "$py" >/dev/null 2>&1 && exec "$py" "$here/agx.py" "$@"
 done
