@@ -19,6 +19,7 @@ SETTINGS = os.path.join(BASE, "settings.json")
 TOKEN_FILE = os.path.join(BASE, "state", "token")
 LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 MAX_BODY = 12_000_000          # an attached image for the Workspace tab
+_SHUTDOWN = threading.Event()
 
 
 def load_token():
@@ -909,6 +910,16 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path == "/api/hud":
             import hud
             self._send(json.dumps(hud.snapshot()).encode(), "application/json")
+        elif u.path == "/api/voice/health":
+            import workspace
+            self._send(json.dumps(workspace.voice_health({})).encode(), "application/json")
+        elif u.path == "/api/voice/models":
+            import workspace
+            self._send(json.dumps(workspace.voice_models({})).encode(), "application/json")
+        elif u.path == "/api/voice/session":
+            import workspace
+            sid = (parse_qs(u.query).get("session_id") or [""])[0]
+            self._send(json.dumps(workspace.voice_session({"op": "state", "session_id": sid})).encode(), "application/json")
         elif u.path == "/api/os":
             import workspace
             self._send(json.dumps(workspace.os_overview({})).encode(), "application/json")
@@ -925,15 +936,20 @@ class H(http.server.BaseHTTPRequestHandler):
                 init = json.dumps({"events": security.recent_os_events(limit=30)})
                 self.wfile.write(f"event: snapshot\ndata: {init}\n\n".encode())
                 self.wfile.flush()
-                while True:
+                idle_ticks = 0
+                while not _SHUTDOWN.is_set():
                     try:
-                        ev = q.get(timeout=15.0)
+                        ev = q.get(timeout=2.0)
+                        idle_ticks = 0
                         payload = json.dumps(ev, ensure_ascii=False)
                         self.wfile.write(f"event: os\ndata: {payload}\n\n".encode())
                         self.wfile.flush()
                     except queue.Empty:
-                        self.wfile.write(b": keepalive\n\n")
-                        self.wfile.flush()
+                        idle_ticks += 1
+                        if idle_ticks >= 7:
+                            idle_ticks = 0
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
             finally:
@@ -1071,7 +1087,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/login":
             self._login()
             return
-        if path not in ("/action", "/stream", "/rc", "/ext/result", "/ext/run") and path not in API_POST:
+        if path not in ("/action", "/stream", "/api/voice/stream", "/rc", "/ext/result", "/ext/run") and path not in API_POST:
             self._send(b"not found", "text/plain", 404)
             return
         # A custom header cannot be sent cross-site without a CORS preflight,
@@ -1116,6 +1132,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if path == "/stream":
             self._stream_chat(body)
             return
+        if path == "/api/voice/stream":
+            self._stream_voice(body)
+            return
         if path == "/rc":                          # remote control: agx sessions steered from a phone
             import rc
             try:
@@ -1132,28 +1151,45 @@ class H(http.server.BaseHTTPRequestHandler):
             res = {"ok": False, "msg": f"error: {e}"}
         self._send(json.dumps(res).encode(), "application/json")
 
-    def _stream_chat(self, body):
-        """Stream a Workspace reply as newline-delimited JSON, one piece per
-        line, flushed as it arrives. HTTP/1.0 closes the connection at the end,
-        which the browser reads as the end of the stream."""
-        import workspace
+    def _write_ndjson_stream(self, gen, err_label="stream failed"):
+        """Write newline-delimited JSON chunks safely and close generator on disconnect."""
         self.send_response(200)
         self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
-        gen = workspace.compare_stream(body) if body.get("compare") else workspace.chat_stream(body)
         try:
             for piece in gen:
+                if _SHUTDOWN.is_set():
+                    break
                 self.wfile.write((json.dumps(piece) + "\n").encode())
                 self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass                              # the browser went away; stop quietly
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass                              # client closed tab or navigated away
         except Exception as e:
             try:
-                self.wfile.write((json.dumps({"error": f"stream failed: {e}"}) + "\n").encode())
+                self.wfile.write((json.dumps({"error": f"{err_label}: {e}"}) + "\n").encode())
+                self.wfile.flush()
             except OSError:
                 pass
+        finally:
+            close_fn = getattr(gen, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+    def _stream_chat(self, body):
+        """Stream a Workspace reply as newline-delimited JSON, one piece per line."""
+        import workspace
+        gen = workspace.compare_stream(body) if body.get("compare") else workspace.chat_stream(body)
+        self._write_ndjson_stream(gen, err_label="stream failed")
+
+    def _stream_voice(self, body):
+        """Stream an AGX 3.1 incremental conversational voice turn as NDJSON."""
+        import workspace
+        self._write_ndjson_stream(workspace.voice_stream(body), err_label="voice stream failed")
 
     def _json(self, obj, code=200):
         body = json.dumps(obj).encode()
@@ -1234,6 +1270,7 @@ def _chain(first, rest):
 
 
 if __name__ == "__main__":
+    import signal
     os.environ["AGX_DASHBOARD_SERVER"] = "1"
     # Threaded: an ASK or a commit message can take minutes, and the page's
     # refresh must keep working meanwhile.
@@ -1255,6 +1292,17 @@ if __name__ == "__main__":
             print("Restart with:  agx restart")
             raise SystemExit(0)
         raise
+
+    def _request_shutdown(_signum=None, _frame=None):
+        _SHUTDOWN.set()
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    for _sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(_sig, _request_shutdown)
+        except Exception:
+            pass
+
     threading.Thread(target=discover_models, daemon=True).start()   # warm: the first page load should not wait 4 s
     try:                                         # routines run here: this service is always on
         import routines
@@ -1279,6 +1327,16 @@ if __name__ == "__main__":
     with srv as s:
         print(f"Agent Team dashboard -> http://localhost:{PORT}  (Ctrl+C to stop)")
         try:
-            s.serve_forever()
+            s.serve_forever(poll_interval=0.5)
         except KeyboardInterrupt:
+            _SHUTDOWN.set()
             print("\nstopped")
+        finally:
+            _SHUTDOWN.set()
+            try:
+                import voice
+                voice.stop_speaking()
+                voice.unload_models()
+            except Exception:
+                pass
+

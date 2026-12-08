@@ -2166,16 +2166,26 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 .crew-chip{font-size:12px;padding:5px 10px;border-radius:999px;background:var(--s1);border:1px solid var(--line);color:var(--fg-2)}
 #cmic.on,#clive.on{color:#00f5d4;box-shadow:0 0 0 2px rgb(0 245 212 / .35);animation:hud-pulse 1.4s ease-in-out infinite}
 #cspeak.speaking{color:var(--agy);box-shadow:0 0 0 2px rgb(108 198 255 / .38);animation:hud-pulse 1.2s ease-in-out infinite}
-.livevoice{display:flex;align-items:center;gap:14px;width:min(760px,100%);margin:0 auto 10px;padding:10px 14px;border-radius:18px;background:color-mix(in srgb,var(--s1) 88%,transparent);backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--agy) 36%,var(--line));box-shadow:0 10px 30px rgb(0 0 0 / .28)}
+.livevoice{display:grid;gap:8px;width:min(760px,100%);margin:0 auto 10px;padding:10px 14px;border-radius:18px;background:color-mix(in srgb,var(--s1) 90%,transparent);backdrop-filter:blur(16px);border:1px solid color-mix(in srgb,var(--agy) 36%,var(--line));box-shadow:0 10px 30px rgb(0 0 0 / .28)}
 .livevoice[hidden]{display:none}
+.lv-top{display:flex;align-items:center;gap:12px}
 .lv-orb{position:relative;width:44px;height:44px;border-radius:50%;flex:none;border:0;cursor:pointer;background:radial-gradient(circle at 35% 32%,#9be2ff 0%,var(--agy) 45%,#1d4ed8 100%);box-shadow:0 0 0 2px rgb(108 198 255 / .32),0 0 20px rgb(108 198 255 / .38);transform:scale(calc(1 + var(--lv, 0) * .28));transition:transform .08s linear,box-shadow .2s,background .25s}
-.lv-orb.listening{background:radial-gradient(circle at 35% 32%,#a7fff0 0%,#00f5d4 45%,#0284c7 100%);box-shadow:0 0 0 calc(3px + var(--lv, 0) * 8px) rgb(0 245 212 / .24),0 0 22px rgb(0 245 212 / .45)}
-.lv-orb.thinking{background:radial-gradient(circle at 35% 32%,#fde68a 0%,#f59e0b 55%,#b45309 100%);animation:hud-pulse 1s ease-in-out infinite}
+.lv-orb.listening,.lv-orb.speech_detected{background:radial-gradient(circle at 35% 32%,#a7fff0 0%,#00f5d4 45%,#0284c7 100%);box-shadow:0 0 0 calc(3px + var(--lv, 0) * 8px) rgb(0 245 212 / .24),0 0 22px rgb(0 245 212 / .45)}
+.lv-orb.transcribing,.lv-orb.thinking{background:radial-gradient(circle at 35% 32%,#fde68a 0%,#f59e0b 55%,#b45309 100%);animation:hud-pulse 1s ease-in-out infinite}
 .lv-orb.speaking{background:radial-gradient(circle at 35% 32%,#bae6fd 0%,#38bdf8 48%,#2563eb 100%);animation:hud-pulse .9s ease-in-out infinite}
+.lv-orb.interrupted,.lv-orb.recovering{background:radial-gradient(circle at 35% 32%,#fbcfe8 0%,#ec4899 55%,#9d174d 100%)}
 .lv-orb.error{background:radial-gradient(circle at 35% 32%,#fecaca 0%,var(--bad) 70%,#7f1d1d 100%)}
-.lv-info{flex:1;min-width:0;display:grid;gap:2px}
-.lv-info b{font:600 13.5px/1.2 var(--text);color:var(--fg)}
-.lv-info span{font:12px/1.35 var(--text);color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lv-info{flex:1;min-width:0;display:grid;gap:3px}
+.lv-head{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.lv-head b{font:600 13.5px/1.2 var(--text);color:var(--fg)}
+.lv-badge{font:600 10px/1 var(--code);padding:3px 7px;border-radius:999px;background:color-mix(in srgb,var(--agy) 16%,var(--s2));border:1px solid color-mix(in srgb,var(--agy) 38%,var(--line));color:var(--fg);letter-spacing:.04em}
+.lv-meta{font:500 11px/1 var(--code);color:var(--mute);margin-left:auto}
+.lv-user{font:12px/1.35 var(--text);color:var(--agy);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lv-caption{font:12.5px/1.35 var(--text);color:var(--fg-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lv-wave{width:96px;height:28px;flex:none;border-radius:8px;background:color-mix(in srgb,var(--bg) 60%,transparent);border:1px solid var(--line)}
+.lv-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line)}
+.lv-sel{padding:4px 8px;font-size:11.5px;max-width:165px}
+#lv-mute[aria-pressed="true"],#lv-pause[aria-pressed="true"]{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 50%,var(--line))}
 @keyframes hud-pulse{50%{box-shadow:0 0 0 5px rgb(108 198 255 / .1)}}
 @media (prefers-reduced-motion:reduce){#cmic.on,#clive.on,#cspeak.speaking,.lv-orb.thinking,.lv-orb.speaking{animation:none}}
 

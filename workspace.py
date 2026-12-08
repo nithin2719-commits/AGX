@@ -205,17 +205,71 @@ def _sources(name, result):
     return []
 
 
-def _run_with_asks(convo, tools, project, sites, auto=False, mode=None):
-    """agent.run on a thread, so a browser step can stop and ask the page:
-    the stream carries {ask} with Yes / Always / No, the page answers with
-    ws_answer, and {asked} follows. Sites in `sites` (Always, earlier in the
-    chat) are not asked about again."""
+def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_ev=None, run_id=None, voice_mode=False):
+    """agent.run on a thread, so interactive or voice tool confirmations carry {ask} cards
+    to the browser and resume via ws_answer, with cancellation & voice policy parity."""
     import agent
+    import security
     q, stop, mine, sites = queue.Queue(), threading.Event(), [], set(map(str, sites))
 
-    def approve(kind, args):
+    def _is_cancelled():
         if stop.is_set():
+            return True
+        if cancel_ev is not None and cancel_ev.is_set():
+            return True
+        if run_id and security.is_cancelled(run_id):
+            return True
+        return False
+
+    def _ask_browser(kind, args):
+        site = (args.get("site", "") if kind == "browser" else f"computer:{args.get('action')}" if kind == "computer"
+                else f"mcp:{args.get('server')}:{args.get('tool')}" if kind == "mcp"
+                else f"{kind}:{(args or {}).get('path') or (args or {}).get('command', '')[:60]}")
+        if site in sites and kind not in ("computer", "write_file", "edit_file", "make_dir", "run_code"):
+            return True
+        aid = secrets.token_hex(6)
+        box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
+        mine.append(box)
+        if kind == "computer":
+            q.put({"ask": {"aid": aid, "site": "this computer", "label": args.get("action"),
+                           "question": {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
+                                        "poweroff": "Shut the computer down?"}.get(args.get("action"), "Go ahead?"),
+                           "said": "", "submit": False}})
+        elif kind == "mcp":
+            q.put({"ask": {"aid": aid, "site": site, "label": f"{args.get('tool')}",
+                           "question": f"May AGX use {args.get('server')}'s {args.get('tool')}?",
+                           "said": (args.get("arguments") or "")[:400], "submit": False}})
+        elif kind in ("run_command", "run_code", "write_file", "edit_file", "make_dir"):
+            q.put({"ask": {"aid": aid, "site": "workspace", "label": kind,
+                           "question": f"Allow voice-triggered {kind}?",
+                           "said": json.dumps(args or {}, ensure_ascii=False)[:400], "submit": False}})
+        else:
+            verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
+                    "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
+            said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
+            q.put({"ask": {"aid": aid, "site": site, "question": f"May AGX {verb} {args.get('element') or 'the page'} "
+                                                                   f"on {site or 'this site'}?",
+                           "said": (said or "")[:400], "submit": bool(args.get("submit"))}})
+        waited = 0.0
+        while waited < ASK_SECONDS and not box["ev"].is_set():
+            if _is_cancelled():
+                break
+            box["ev"].wait(0.25)
+            waited += 0.25
+        ASKS.pop(aid, None)
+        ans = box["ans"] if not _is_cancelled() else "n"
+        if ans == "a" and kind not in ("computer", "write_file", "edit_file", "make_dir", "run_code"):
+            sites.add(site)
+        q.put({"asked": {"aid": aid, "answer": ans or "", "site": site}})
+        return ans in ("y", "a")
+
+    def approve(kind, args):
+        if _is_cancelled():
             return False
+        if voice_mode:
+            import voice as _voice_mod
+            perm = mode or ("auto" if auto else "ask")
+            return _voice_mod._voice_approve(kind, args, ask_fn=_ask_browser, perm_mode=perm)
         if kind == "run_command":
             if agent.is_dangerous_command(args.get("command", "")):
                 return False
@@ -228,42 +282,13 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None):
             return True
         if auto and kind == "computer" and args.get("action") not in ("sleep", "reboot", "poweroff", "launch", "type_text", "press_key"):
             return True
-        site = (args.get("site", "") if kind == "browser" else f"computer:{args.get('action')}" if kind == "computer"
-                else f"mcp:{args.get('server')}:{args.get('tool')}")
-        if site in sites and kind != "computer":       # power actions are asked every time
-            return True
-        aid = secrets.token_hex(6)
-        box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
-        mine.append(box)
-        if kind == "computer":
-            q.put({"ask": {"aid": aid, "site": "this computer", "label": args.get("action"),
-                           "question": {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
-                                        "poweroff": "Shut the computer down?"}.get(args.get("action"), "Go ahead?"),
-                           "said": "", "submit": False}})
-        elif kind == "mcp":                          # an outside tool server's tool
-            q.put({"ask": {"aid": aid, "site": site, "label": f"{args.get('tool')}",
-                           "question": f"May AGX use {args.get('server')}'s {args.get('tool')}?",
-                           "said": (args.get("arguments") or "")[:400], "submit": False}})
-        else:
-            verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick",
-                    "press": "press a key on", "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
-            said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
-            q.put({"ask": {"aid": aid, "site": site, "question": f"May AGX {verb} {args.get('element') or 'the page'} "
-                                                                   f"on {site or 'this site'}?",
-                           "said": (said or "")[:400], "submit": bool(args.get("submit"))}})
-        box["ev"].wait(ASK_SECONDS)
-        ASKS.pop(aid, None)
-        ans = box["ans"] if not stop.is_set() else "n"
-        if ans == "a":
-            sites.add(site)
-        q.put({"asked": {"aid": aid, "answer": ans or "", "site": site}})
-        return ans in ("y", "a")
+        return _ask_browser(kind, args)
 
     def work():
         try:
             kw = {"mode": "plan"} if mode == "plan" else {}
             for item in agent.run(convo, tools=tools, project=project, approve=approve, max_steps=WEB_STEPS, **kw):
-                if stop.is_set():
+                if _is_cancelled():
                     break
                 q.put(item)
         except Exception as e:
@@ -273,7 +298,12 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None):
     threading.Thread(target=work, daemon=True, name="web-agent").start()
     try:
         while True:
-            item = q.get()
+            try:
+                item = q.get(timeout=0.1)
+            except queue.Empty:
+                if _is_cancelled():
+                    return
+                continue
             if item is None:
                 return
             if isinstance(item, dict):
@@ -324,7 +354,7 @@ def chat_stream(body):
     import agent
     if body.get("voice_mode"):
         import voice as _voice_mod
-        msgs.insert(1, {"role": "system", "content": _voice_mod.VOICE_SYSTEM})
+        msgs.insert(1, {"role": "system", "content": _voice_mod._voice_system_prompt()})
     skill = str(body.get("skill") or "")
     sk = agent.skills().get(skill) if skill else None
     if sk:
@@ -340,7 +370,7 @@ def chat_stream(body):
             perm_mode = "auto"
         tools = (agent.PLAN_TOOLS if perm_mode == "plan" else WEB_TOOLS) + (PROJECT_TOOLS if proj else ())
         yield from _run_with_asks(convo, tools, proj["slug"] if proj else None, body.get("sites") or [],
-                                  auto=(perm_mode == "auto"), mode=perm_mode)
+                                  auto=(perm_mode == "auto"), mode=perm_mode, voice_mode=bool(body.get("voice_mode")))
         return
     if proj:
         msgs.insert(1, {"role": "system", "content": agent.project_brief(proj["slug"])})
@@ -1438,28 +1468,176 @@ def phone_do(body):
     return {"ok": False, "msg": f"unknown op {op!r}"}
 
 
+_AUDIO_EXT_BY_MIME = {
+    "audio/wav": "wav",
+    "audio/wave": "wav",
+    "audio/x-wav": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/ogg": "ogg",
+    "audio/mp4": "mp4",
+    "audio/webm": "webm",
+}
+
+
+def _decode_b64_audio(body):
+    import base64
+    raw_b64 = (body.get("audio_b64") or "").strip()
+    if not raw_b64:
+        return b"", "", ""
+    mime = (body.get("mime") or "audio/webm").split(";")[0].strip().lower()
+    ext = _AUDIO_EXT_BY_MIME.get(mime, "webm")
+    return base64.b64decode(raw_b64), mime, ext
+
+
+def _voice_tts_chunk(text, engine, voice_name, speed, seq, epoch):
+    import base64, voice
+    cleaned = voice.clean_for_speech(text)
+    if not cleaned or len(cleaned) < 2:
+        return None
+    t0 = time.monotonic()
+    data, ctype, ext = voice.synthesize(cleaned, engine=engine, voice=voice_name, speed=speed)
+    if not data:
+        return None
+    return {
+        "seq": seq,
+        "epoch": epoch,
+        "text": cleaned,
+        "audio_b64": base64.b64encode(data).decode(),
+        "mime": ctype,
+        "ext": ext,
+        "ms": round((time.monotonic() - t0) * 1000, 1),
+    }
+
+
 def voice_status(_body):
     import voice
     return {"ok": True, **voice.status()}
 
 
+def voice_health(_body):
+    import voice
+    return {"ok": True, **voice.health_check()}
+
+
+def voice_models(_body):
+    import voice
+    return {"ok": True, **voice.model_status()}
+
+
+def voice_warmup(body):
+    import voice
+    return {
+        "ok": True,
+        **voice.warmup_models(
+            load_stt=bool((body or {}).get("stt", True)),
+            load_tts=bool((body or {}).get("tts", True)),
+        ),
+    }
+
+
+def voice_unload(_body):
+    import voice
+    return {"ok": True, **voice.unload_models()}
+
+
+def voice_config_set(body):
+    import voice
+    cfg = voice.set_voice_config(body or {})
+    return {"ok": True, "config": cfg, "status": voice.status()}
+
+
+def voice_session(body):
+    import security, voice
+    b = body or {}
+    op = str(b.get("op") or "state").lower()
+    sid = str(b.get("session_id") or "")
+    cfg = voice.voice_config()
+    if op == "start":
+        sess = voice.SESSIONS.start_session(
+            session_id=sid or None,
+            mode=str(b.get("mode") or cfg.get("activation_mode") or "continuous"),
+            device=str(b.get("device") or cfg.get("mic_device_id") or ""),
+        )
+        return {"ok": True, "session": sess}
+    if op == "recover":
+        sess = voice.SESSIONS.recover_session(
+            session_id=sid or None,
+            detail=str(b.get("detail") or "recovered"),
+        )
+        return {"ok": True, "session": sess}
+    if op == "pause":
+        sess = voice.SESSIONS.get_session(sid) or voice.SESSIONS.start_session(session_id=sid or None)
+        sess = voice.SESSIONS.transition(sess["session_id"], "IDLE", detail="paused", paused=True)
+        return {"ok": True, "session": sess}
+    if op == "resume":
+        sess = voice.SESSIONS.get_session(sid) or voice.SESSIONS.recover_session(session_id=sid or None)
+        sess = voice.SESSIONS.transition(sess["session_id"], "LISTENING", detail="resumed", paused=False)
+        return {"ok": True, "session": sess}
+    if op == "mute":
+        sess = voice.SESSIONS.get_session(sid) or voice.SESSIONS.start_session(session_id=sid or None)
+        muted = bool(b.get("muted", True))
+        target = "IDLE" if muted else "LISTENING"
+        sess = voice.SESSIONS.transition(sess["session_id"], target, detail="muted" if muted else "unmuted", muted=muted)
+        return {"ok": True, "session": sess}
+    if op == "interrupt":
+        cur = voice.SESSIONS.get_session(sid)
+        if cur and cur.get("active_run_id"):
+            security.request_cancel(cur["active_run_id"], "voice interrupt")
+        stopped = bool(voice.stop_speaking())
+        sess = voice.SESSIONS.interrupt(session_id=sid or None, detail=str(b.get("detail") or "barge-in"))
+        return {"ok": True, "stopped": stopped, "epoch": voice.current_epoch(), "session": sess}
+    if op == "close":
+        cur = voice.SESSIONS.get_session(sid)
+        if cur and cur.get("active_run_id"):
+            security.request_cancel(cur["active_run_id"], "voice session closed")
+        voice.stop_speaking()
+        sess = voice.SESSIONS.close_session(session_id=sid or None, detail=str(b.get("detail") or "closed"))
+        return {"ok": True, "session": sess}
+    if op == "transition":
+        target = str(b.get("state") or "LISTENING").upper()
+        sess = voice.SESSIONS.transition(
+            sid, target,
+            detail=str(b.get("detail") or ""),
+            error=b.get("error"),
+        )
+        return {"ok": True, "session": sess}
+    expired = voice.SESSIONS.expire_stale(cfg.get("session_timeout_s"))
+    return {"ok": True, "session": voice.SESSIONS.get_session(sid), "expired": expired}
+
+
 def voice_stt(body):
-    import base64, voice
-    raw_b64 = (body.get("audio_b64") or "").strip()
-    if not raw_b64:
-        return {"ok": False, "msg": "missing audio_b64"}
-    mime = (body.get("mime") or "audio/webm").split(";")[0].strip()
-    ext = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg",
-           "audio/mp4": "mp4", "audio/webm": "webm"}.get(mime, "webm")
+    import voice
     try:
-        audio = base64.b64decode(raw_b64)
+        audio, mime, ext = _decode_b64_audio(body)
+    except Exception as e:
+        return {"ok": False, "msg": f"invalid base64 audio: {e}"}
+    if not audio:
+        return {"ok": False, "msg": "missing audio_b64"}
+    sid = str(body.get("session_id") or "")
+    if sid:
+        sess = voice.SESSIONS.get_session(sid)
+        if sess and (sess.get("muted") or sess.get("paused")):
+            return {"ok": True, "text": "", "final": False, "muted": True}
+    try:
         kw = {}
         if body.get("model"):
             kw["model"] = str(body["model"])
         if body.get("language"):
             kw["language"] = str(body["language"])
-        text = voice.transcribe(audio, filename=f"audio.{ext}", content_type=mime, **kw)
-        return {"ok": True, "text": text}
+        if body.get("engine"):
+            kw["engine"] = str(body["engine"])
+        if not body.get("partial") and getattr(voice.transcribe, "_is_agx_default", None) is not True:
+            text = voice.transcribe(audio, filename=f"audio.{ext}", content_type=mime, **kw)
+            return {"ok": True, "text": text, "final": True}
+        res = voice.transcribe_incremental(
+            audio,
+            partial=bool(body.get("partial")),
+            filename=f"audio.{ext}",
+            content_type=mime,
+            **kw,
+        )
+        return {"ok": True, **res}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
@@ -1470,31 +1648,329 @@ def voice_tts(body):
     if not text:
         return {"ok": False, "msg": "missing text"}
     try:
+        speed = float(body["speed"]) if body.get("speed") is not None else None
         data, ctype, _ext = voice.synthesize(
-            text, engine=body.get("engine") or "auto", voice=body.get("voice") or ""
+            text, engine=body.get("engine") or "auto", voice=body.get("voice") or "", speed=speed
         )
         return {"ok": True, "audio_b64": base64.b64encode(data).decode(), "mime": ctype}
     except Exception as e:
         return {"ok": False, "msg": str(e)}
 
 
-def voice_barge(_body):
+def voice_barge(body=None):
+    import security, voice
+    b = body or {}
+    sid = str(b.get("session_id") or "")
+    rid = str(b.get("run_id") or "")
+    if rid:
+        security.request_cancel(rid, "voice barge-in")
+    cur = voice.SESSIONS.get_session(sid) if sid else voice.SESSIONS.get_session()
+    if cur and cur.get("active_run_id"):
+        security.request_cancel(cur["active_run_id"], "voice barge-in")
+    stopped = bool(voice.stop_speaking())
+    sess = None
+    if cur:
+        try:
+            sess = voice.SESSIONS.interrupt(cur["session_id"], detail="barge-in")
+        except Exception:
+            sess = cur
+    return {"ok": True, "stopped": stopped, "epoch": voice.current_epoch(), "session": sess}
+
+
+def voice_stream(body):
+    """Streaming real-time conversational voice generator yielding NDJSON events.
+
+    Events emitted: session, state, transcript, stt, model, tool, tool_done, ask, asked,
+    delta, tts_chunk, metrics, done, error. Supports barge-in epoch/run cancellation,
+    sentence-pipelined ordered TTS synthesis, security parity approval gates, and
+    seamless text <-> voice context sharing.
+    """
+    import concurrent.futures
+    import hud
+    import providers
+    import security
     import voice
-    return {"ok": True, "stopped": bool(voice.stop_speaking()), "epoch": voice.current_epoch()}
+
+    b = body or {}
+    cfg = voice.voice_config()
+    sid = str(b.get("session_id") or "")
+    perm_mode = str(b.get("mode") or "auto").lower()
+    if perm_mode not in ("auto", "ask", "plan"):
+        perm_mode = "auto"
+
+    sess = voice.SESSIONS.get_session(sid) if sid else None
+    if not sess or sess.get("state") in ("CLOSED", "ERROR"):
+        sess = voice.SESSIONS.start_session(
+            session_id=sid or None,
+            mode=str(cfg.get("activation_mode") or "continuous"),
+            device=str(cfg.get("mic_device_id") or ""),
+        )
+    sid = sess["session_id"]
+
+    if (sess.get("paused") or sess.get("muted")) and b.get("audio_b64") and not b.get("text"):
+        yield {"session": sess, "paused": True, "done": True}
+        return
+
+    run_id = str(b.get("run_id") or f"vturn_{secrets.token_hex(6)}")
+    epoch = voice.current_epoch()
+    cancel_ev = threading.Event()
+    t_turn0 = time.monotonic()
+
+    def _cancelled():
+        return cancel_ev.is_set() or security.is_cancelled(run_id) or (voice.current_epoch() != epoch)
+
+    yield {"session": sess, "run_id": run_id, "epoch": epoch}
+
+    transcript = str(b.get("text") or "").strip()
+    stt_info = {}
+    stt_ms = 0.0
+
+    try:
+        if not transcript and b.get("audio_b64"):
+            sess = voice.SESSIONS.transition(sid, "TRANSCRIBING", detail="transcribing", active_run_id=run_id)
+            yield {"state": "TRANSCRIBING", "session": sess}
+            audio, mime, ext = _decode_b64_audio(b)
+            res = voice.transcribe_incremental(
+                audio,
+                partial=False,
+                filename=f"audio.{ext}",
+                content_type=mime,
+                model=b.get("stt_model") or None,
+                language=b.get("language") or None,
+                engine=b.get("stt_engine") or "auto",
+            )
+            stt_info = res
+            stt_ms = float(res.get("ms") or 0.0)
+            if _cancelled():
+                sess = voice.SESSIONS.interrupt(sid, detail="cancelled during STT")
+                yield {"state": "INTERRUPTED", "interrupted": True, "session": sess, "done": True}
+                return
+            transcript = (res.get("text") or "").strip()
+            yield {"transcript": transcript, "stt": res}
+            if b.get("wake") and transcript:
+                matched, rest = voice.match_wake_word(transcript)
+                if not matched:
+                    next_st = "LISTENING" if b.get("continuous") else "IDLE"
+                    sess = voice.SESSIONS.transition(sid, next_st, detail="wake word not heard", active_run_id="")
+                    yield {"wake_missed": True, "transcript": transcript, "state": next_st, "session": sess, "done": True}
+                    return
+                transcript = rest or transcript
+
+        if not transcript:
+            next_st = "LISTENING" if b.get("continuous") else "IDLE"
+            sess = voice.SESSIONS.transition(sid, next_st, detail="empty input", active_run_id="")
+            yield {"empty": True, "state": next_st, "session": sess, "done": True}
+            return
+
+        sess = voice.SESSIONS.transition(sid, "THINKING", detail=transcript[:80], active_run_id=run_id)
+        yield {"state": "THINKING", "session": sess}
+
+        history = b.get("history") or []
+        proj_slug = str(b.get("project") or "") or None
+        use_tools = bool(b.get("tools", True))
+        speak_on = bool(b.get("speak", True))
+        tts_engine = str(b.get("engine") or cfg.get("tts_provider") or cfg.get("tts_engine") or "auto")
+        tts_voice = str(b.get("voice") or cfg.get("voice") or "")
+        tts_speed = float(b["speed"]) if b.get("speed") is not None else float(cfg.get("speech_rate") or 1.0)
+        chunk_chars = int(cfg.get("chunk_size") or 140)
+
+        import agent
+        offline = voice._voice_offline(cfg)
+        ev_iter = None
+        if use_tools and not offline and agent.tool_models():
+            sys_txt = voice._voice_system_prompt(cfg)
+            if proj_slug:
+                try:
+                    import memory_os
+                    mem = memory_os.select_context(transcript, budget_chars=900, project=proj_slug).get("text") or ""
+                    if mem:
+                        sys_txt += f"\n\nRelevant workspace memory:\n{mem}"
+                except Exception:
+                    pass
+            convo = [{"role": "system", "content": sys_txt}] + list(history) + [{"role": "user", "content": transcript}]
+            tools = (agent.PLAN_TOOLS if perm_mode == "plan" else WEB_TOOLS) + (PROJECT_TOOLS if proj_slug else ())
+            ev_iter = _run_with_asks(
+                convo, tools, proj_slug, b.get("sites") or [],
+                auto=(perm_mode == "auto"), mode=perm_mode, cancel_ev=cancel_ev, run_id=run_id,
+                voice_mode=True,
+            )
+        else:
+            def _fast_gen():
+                for k, v in voice.stream_fast(
+                    history, transcript, use_tools=use_tools, quick=True,
+                    approve=lambda knd, a: voice._voice_approve(knd, a, perm_mode=perm_mode),
+                    run_id=run_id, cancel_check=_cancelled, project=proj_slug, session_id=sid,
+                ):
+                    if k == "model":
+                        yield {"model": v}
+                    elif k == "delta":
+                        yield {"delta": v}
+                    elif k == "tool":
+                        yield {"tool": v}
+                    elif k == "tool_done":
+                        yield {"tool_done": v}
+                    elif k == "error":
+                        yield {"error": v}
+                yield {"done": True}
+            ev_iter = _fast_gen()
+
+        reply_parts = []
+        tts_buf = ""
+        seq_idx = 0
+        pending_tts = []
+        tts_exec = concurrent.futures.ThreadPoolExecutor(max_workers=1) if speak_on else None
+        llm_first_ms = None
+        ttfa_ms = None
+        speaking_state_set = False
+        used_model = ""
+
+        def _schedule_sentence(sent):
+            nonlocal seq_idx
+            cleaned = voice.clean_for_speech(sent)
+            if not cleaned or len(cleaned) < 2 or not tts_exec:
+                return
+            my_seq = seq_idx
+            seq_idx += 1
+            fut = tts_exec.submit(_voice_tts_chunk, cleaned, tts_engine, tts_voice, tts_speed, my_seq, epoch)
+            pending_tts.append((my_seq, fut))
+
+        def _drain_completed(wait_all=False):
+            nonlocal ttfa_ms, speaking_state_set, sess
+            while pending_tts:
+                head_seq, head_fut = pending_tts[0]
+                if not wait_all and not head_fut.done():
+                    break
+                if wait_all and not head_fut.done():
+                    if _cancelled():
+                        return "interrupted"
+                    try:
+                        head_fut.result(timeout=0.05)
+                    except concurrent.futures.TimeoutError:
+                        continue
+                    except Exception:
+                        pending_tts.pop(0)
+                        continue
+                pending_tts.pop(0)
+                if _cancelled():
+                    return "interrupted"
+                try:
+                    chunk = head_fut.result()
+                except Exception as exc:
+                    yield {"tts_warn": str(exc)}
+                    continue
+                if chunk:
+                    if not speaking_state_set:
+                        speaking_state_set = True
+                        sess = voice.SESSIONS.transition(sid, "SPEAKING", detail=chunk["text"][:60], active_run_id=run_id)
+                        yield {"state": "SPEAKING", "session": sess}
+                    if ttfa_ms is None:
+                        ttfa_ms = round((time.monotonic() - t_turn0) * 1000, 1)
+                    yield {"tts_chunk": chunk}
+            return None
+
+        try:
+            for ev in ev_iter:
+                if _cancelled():
+                    cancel_ev.set()
+                    break
+                if not isinstance(ev, dict):
+                    continue
+                if "model" in ev:
+                    used_model = str(ev["model"])
+                    yield ev
+                elif "delta" in ev:
+                    piece = str(ev["delta"] or "")
+                    if piece:
+                        if llm_first_ms is None:
+                            llm_first_ms = round((time.monotonic() - t_turn0) * 1000, 1)
+                        reply_parts.append(piece)
+                        yield {"delta": piece}
+                        if speak_on:
+                            tts_buf += piece
+                            sents, tts_buf = voice.split_sentences(tts_buf, keep_remainder=True, max_chars=chunk_chars)
+                            for s in sents:
+                                _schedule_sentence(s)
+                            for out_ev in _drain_completed(wait_all=False):
+                                yield out_ev
+                elif "error" in ev:
+                    yield ev
+                elif "done" in ev:
+                    continue
+                else:
+                    yield ev
+                    if speak_on:
+                        for out_ev in _drain_completed(wait_all=False):
+                            yield out_ev
+
+            if _cancelled():
+                if tts_exec:
+                    for _s, f in pending_tts:
+                        f.cancel()
+                sess = voice.SESSIONS.interrupt(sid, detail="barge-in")
+                yield {"state": "INTERRUPTED", "interrupted": True, "session": sess, "done": True}
+                return
+
+            if speak_on and tts_buf.strip():
+                _schedule_sentence(tts_buf.strip())
+                tts_buf = ""
+
+            if tts_exec:
+                for out_ev in _drain_completed(wait_all=True):
+                    if _cancelled():
+                        sess = voice.SESSIONS.interrupt(sid, detail="barge-in during TTS")
+                        yield {"state": "INTERRUPTED", "interrupted": True, "session": sess, "done": True}
+                        return
+                    yield out_ev
+
+        finally:
+            cancel_ev.set()
+            if tts_exec:
+                tts_exec.shutdown(wait=False)
+            security.clear_cancel(run_id)
+
+        full_reply = "".join(reply_parts).strip()
+        total_ms = round((time.monotonic() - t_turn0) * 1000, 1)
+        next_st = "LISTENING" if b.get("continuous") else "IDLE"
+        sess = voice.SESSIONS.transition(sid, next_st, detail="turn complete", active_run_id="")
+        try:
+            hud.record_trace("voice_turn", ok=bool(full_reply), ms=total_ms, detail=used_model)
+        except Exception:
+            pass
+        yield {
+            "metrics": {
+                "stt_ms": round(stt_ms, 1),
+                "stt_engine": stt_info.get("engine") or ("text" if not b.get("audio_b64") else ""),
+                "stt_model": stt_info.get("model") or "",
+                "stt_device": stt_info.get("device") or "",
+                "llm_first_ms": llm_first_ms,
+                "ttfa_ms": ttfa_ms,
+                "total_ms": total_ms,
+                "tts_chunks": seq_idx,
+                "vram": providers.gpu_stats() if hasattr(providers, "gpu_stats") else None,
+            },
+            "state": next_st,
+            "session": sess,
+            "done": True,
+            "reply": full_reply,
+            "transcript": transcript,
+        }
+    except Exception as e:
+        try:
+            sess = voice.SESSIONS.transition(sid, "ERROR", detail=str(e)[:80], error=str(e), active_run_id="")
+        except Exception:
+            pass
+        yield {"error": str(e), "state": "ERROR", "session": sess, "done": True}
 
 
 def voice_turn(body):
-    """Process one voice turn (text or audio_b64) -> AGX agent/LLM -> optional TTS audio."""
+    """Process one synchronous voice turn (text or audio_b64) -> AGX agent/LLM -> optional TTS audio."""
     import base64, hud, voice
     text = (body.get("text") or "").strip()
     transcript = text
     try:
         if not text and body.get("audio_b64"):
             hud.set_voice_state("listening")
-            mime = (body.get("mime") or "audio/webm").split(";")[0].strip()
-            ext = {"audio/wav": "wav", "audio/mpeg": "mp3", "audio/ogg": "ogg",
-                   "audio/mp4": "mp4", "audio/webm": "webm"}.get(mime, "webm")
-            audio = base64.b64decode(str(body["audio_b64"]))
+            audio, mime, ext = _decode_b64_audio(body)
             transcript = voice.transcribe(audio, filename=f"audio.{ext}", content_type=mime)
         if not transcript:
             hud.set_voice_state("idle")
@@ -1505,8 +1981,9 @@ def voice_turn(body):
         out = {"ok": True, "transcript": transcript, "text": reply, "provider": prov, "model": model}
         if body.get("speak", True) and reply:
             hud.set_voice_state("speaking", detail=reply[:60])
+            speed = float(body["speed"]) if body.get("speed") is not None else None
             data, ctype, _ext = voice.synthesize(reply, engine=body.get("engine") or "auto",
-                                                 voice=body.get("voice") or "")
+                                                 voice=body.get("voice") or "", speed=speed)
             if data:
                 out["audio_b64"] = base64.b64encode(data).decode()
                 out["mime"] = ctype
@@ -1839,8 +2316,19 @@ def os_voice(body):
     if op == "set":
         return {"ok": True, "config": voice.set_voice_config(body)}
     if op == "execute":
-        return voice.voice_execute(str(body.get("text") or ""))
-    return {"ok": True, "config": voice.voice_config(), "voices": voice.available_voices()}
+        return voice.voice_execute(str(body.get("text") or ""), project=body.get("project"), session_id=body.get("session_id"))
+    if op == "health":
+        return {"ok": True, **voice.health_check()}
+    if op == "models":
+        return {"ok": True, **voice.model_status()}
+    if op == "warmup":
+        return {"ok": True, **voice.warmup_models()}
+    if op == "unload":
+        return {"ok": True, **voice.unload_models()}
+    if op == "session":
+        return voice_session(body)
+    return {"ok": True, "config": voice.voice_config(), "voices": voice.available_voices(),
+            "status": voice.status(), "models": voice.model_status()}
 
 
 def os_audit(body):
@@ -1863,11 +2351,14 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_computer": computer_state, "ws_computer_do": computer_do,
            "ws_space": space_state, "ws_space_clean": space_clean, "ws_wall": wall_state,
            "ws_pdf_text": pdf_text, "ws_file_analyze": file_analyze, "ws_weather": weather,
-           "ws_voice_status": voice_status, "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts,
-           "ws_voice_barge": voice_barge, "ws_voice_turn": voice_turn, "ws_hud_state": hud_state,
+           "ws_voice_status": voice_status, "ws_voice_health": voice_health, "ws_voice_models": voice_models,
+           "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts, "ws_voice_barge": voice_barge,
+           "ws_voice_turn": voice_turn, "ws_voice_session": voice_session, "ws_voice_config_set": voice_config_set,
+           "ws_voice_warmup": voice_warmup, "ws_voice_unload": voice_unload, "ws_hud_state": hud_state,
            "ws_mcp_catalog": mcp_catalog, "ws_mcp_install": mcp_install, "ws_mcp_remove": mcp_remove,
            "ws_trends": trends_watch, "ws_crew_status": crew_status, "ws_goal": goal_run,
            "ws_os_overview": os_overview, "ws_os_supervisor": os_supervisor, "ws_os_agents": os_agents,
            "ws_os_workflows": os_workflows, "ws_os_workspace": os_workspace, "ws_os_memory": os_memory,
            "ws_os_proactive": os_proactive, "ws_os_providers": os_providers, "ws_os_mcp": os_mcp,
            "ws_os_voice": os_voice, "ws_os_audit": os_audit}
+

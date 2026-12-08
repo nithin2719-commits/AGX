@@ -3324,16 +3324,47 @@ def main(argv):
 
 
 def cmd_voice(words):
-    """agx voice | /voice: talk to AGX using local/Groq STT + tool agent + streaming TTS."""
+    """agx voice | /voice: talk to AGX using local Faster-Whisper + Kokoro + AGX agent."""
+    import json
     import voice
     w = list(words or [])
     if w and w[0] == "status":
         st = voice.status()
         con.print(f"  STT:      {', '.join(st.get('stt_engines') or []) or '[warn]no STT backend (faster-whisper / LocalAI / GROQ_API_KEY)[/warn]'}")
-        con.print(f"  TTS:      {', '.join(st['tts']) or '[warn]none[/warn]'} (edge voice: {st['edge_voice']})")
+        con.print(f"  TTS:      {', '.join(st['tts']) or '[warn]none[/warn]'} (kokoro={'ready' if st.get('kokoro_ready') else 'off'}, edge={st['edge_voice']})")
         con.print(f"  VAD/Wake: {st.get('vad')} · wake={st.get('wake_word')} ({', '.join(st.get('wake_words') or [])})")
         con.print(f"  Recorder: {st['recorder'] or '[warn]none[/warn]'} · Player: {st['player'] or '[warn]none[/warn]'}")
-        con.print(f"  HUD:      {st.get('hud_state', 'idle')}")
+        gpu = st.get("gpu") or {}
+        if gpu:
+            con.print(f"  GPU/VRAM: {gpu.get('name')} ({gpu.get('vram_used_mb')}/{gpu.get('vram_total_mb')} MiB used, {gpu.get('vram_free_mb')} MiB free)")
+        con.print(f"  HUD:      {st.get('hud_state', 'idle')} · offline={st.get('offline')}")
+        return
+    if w and w[0] == "health":
+        con.print(json.dumps(voice.health_check(), indent=2, default=str))
+        return
+    if w and w[0] == "models":
+        con.print(json.dumps(voice.model_status(), indent=2, default=str))
+        return
+    if w and w[0] == "warmup":
+        con.print(json.dumps(voice.warmup_models(), indent=2, default=str))
+        return
+    if w and w[0] == "unload":
+        con.print(json.dumps(voice.unload_models(), indent=2, default=str))
+        return
+    if w and w[0] == "config":
+        updates = {}
+        for tok in w[1:]:
+            if "=" in tok:
+                k, _, v = tok.partition("=")
+                k = k.strip()
+                if v.lower() in ("true", "1", "yes"):
+                    updates[k] = True
+                elif v.lower() in ("false", "0", "no"):
+                    updates[k] = False
+                else:
+                    updates[k] = v
+        res = voice.set_voice_config(updates) if updates else voice.voice_config()
+        con.print(json.dumps(res, indent=2, default=str))
         return
     if w and w[0] == "say":
         text = " ".join(w[1:]).strip()
@@ -3370,7 +3401,7 @@ def cmd_voice(words):
             tts_voice = w[i]
         elif arg in ("-h", "--help", "help"):
             con.print("  agx voice [--auto] [--wake] [--no-duplex] [--once] [--tts auto|kokoro|piper|localai|edge|groq|espeak] [--voice <name>]")
-            con.print("  agx voice status | say <text>")
+            con.print("  agx voice status | health | models | warmup | unload | config [k=v ...] | say <text>")
             return
         i += 1
     try:
@@ -3378,6 +3409,7 @@ def cmd_voice(words):
                        once=once, quiet=quiet, wake=wake, duplex=duplex)
     except Exception as e:
         die(str(e))
+
 
 
 if __name__ == "__main__":

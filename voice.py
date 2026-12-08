@@ -1651,6 +1651,9 @@ def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
     return res["text"]
 
 
+transcribe._is_agx_default = True
+
+
 
 def transcribe_file(path, model=None, language=None, engine="auto"):
     """Read an audio file from disk and transcribe it."""

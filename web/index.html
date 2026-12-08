@@ -245,12 +245,34 @@ try {
           <button class="ibtn" data-do="unattach" aria-label="Remove image"><svg class="i"><use href="#i-x"/></svg></button>
         </div>
         <div class="livevoice" id="livevoice" hidden>
-          <button class="lv-orb" id="lv-orb" data-do="liveOrb" aria-label="Tap to interrupt or speak"></button>
-          <div class="lv-info">
-            <b id="lv-state">Live Voice</b>
-            <span id="lv-sub">Starting microphone…</span>
+          <div class="lv-top">
+            <button class="lv-orb" id="lv-orb" data-do="liveOrb" aria-label="Tap to interrupt or speak"></button>
+            <div class="lv-info">
+              <div class="lv-head">
+                <span class="lv-badge" id="lv-badge">IDLE</span>
+                <b id="lv-state">AGX Voice</b>
+                <span class="lv-meta" id="lv-meta"></span>
+              </div>
+              <div class="lv-user" id="lv-user" hidden></div>
+              <div class="lv-caption" id="lv-caption" aria-live="polite">Starting microphone…</div>
+            </div>
+            <canvas class="lv-wave" id="lv-wave" width="96" height="28" aria-hidden="true"></canvas>
           </div>
-          <button class="btn sm" data-do="liveVoice">End</button>
+          <div class="lv-bar">
+            <select class="os-sel lv-sel" id="lv-mic" aria-label="Microphone device" title="Microphone input"></select>
+            <select class="os-sel lv-sel" id="lv-voice" aria-label="Voice preset" title="Speech voice"></select>
+            <select class="os-sel lv-sel" id="lv-rate" aria-label="Speech rate" title="Speech rate">
+              <option value="0.85">0.85x</option>
+              <option value="1.0" selected>1.0x</option>
+              <option value="1.15">1.15x</option>
+              <option value="1.3">1.3x</option>
+            </select>
+            <span class="grow"></span>
+            <button class="btn sm" id="lv-mute" data-do="liveMute" aria-pressed="false">Mute</button>
+            <button class="btn sm" id="lv-pause" data-do="livePause" aria-pressed="false">Pause</button>
+            <button class="btn sm" id="lv-barge" data-do="liveInterrupt">Interrupt</button>
+            <button class="btn sm" data-do="liveVoice">End</button>
+          </div>
         </div>
         <div class="cwrap">
           <div class="composer" id="composer" data-perm="auto">

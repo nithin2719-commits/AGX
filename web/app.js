@@ -3451,31 +3451,122 @@ addEventListener('drop', e => {
   addFiles(e.dataTransfer.files);
 });
 
-// ---------------------------------------------------------------- voice
-// Uses browser getUserMedia + AudioContext 16kHz mono WAV + adaptive RMS VAD (works cleanly
-// across Chromium/Chrome/Firefox on Linux without cloud browser-speech keys or ffmpeg),
-// paired with Groq Whisper STT + incremental sentence-by-sentence TTS playback.
+// ---------------------------------------------------------------- voice (AGX 3.1)
+// Browser AudioContext 16kHz mono WAV + adaptive RMS VAD + live partial STT ->
+// /api/voice/stream (Faster-Whisper CUDA + AGX supervisor/agent + ordered Kokoro/Edge TTS)
+// with synced captions, echo-guarded active barge-in, device selection & session recovery.
 const SPEECH = window.SpeechRecognition || window.webkitSpeechRecognition;
 const AC = window.AudioContext || window.webkitAudioContext;
 const CAN_REC = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (AC || window.MediaRecorder));
 const VOICE = {
   rec: null, mediaRec: null, chunks: [], stream: null, actx: null, proc: null, gain: null,
   captureStop: null, commitEarly: null, live: false, speak: false, audio: null,
-  ttsEpoch: 0, ttsBuf: '', ttsQueue: [], ttsPumping: false, ttsInCode: false, streamOpen: false,
-  bargeStop: null, micPeak: 0,
+  muted: false, paused: false, state: 'IDLE', sessionId: '', activeRunId: '',
+  micDeviceId: STORE.get('agx.voice.mic', ''), voiceName: STORE.get('agx.voice.voice', ''),
+  speed: Number(STORE.get('agx.voice.rate', 1.0)) || 1.0, noiseFloor: 0.004,
+  ttsEpoch: 0, turnEpoch: 0, turnAbort: null,
+  ttsBuf: '', ttsQueue: [], ttsPumping: false, ttsInCode: false, streamOpen: false,
+  chunkQueue: [], chunkPlaying: false, bargeStop: null, micPeak: 0,
+  waveHist: new Array(24).fill(0),
 };
 
-function _lvUI(mode, stateTxt, subTxt) {
-  const bar = $('#livevoice'), orb = $('#lv-orb'), st = $('#lv-state'), sub = $('#lv-sub'), lb = $('#clive');
+function _lvPersistFlag(on, sid) {
+  try {
+    sessionStorage.setItem('agx.voice.live', on ? '1' : '0');
+    if (sid) sessionStorage.setItem('agx.voice.sid', sid);
+    else if (!on) sessionStorage.removeItem('agx.voice.sid');
+  } catch {}
+}
+
+function _lvDrawWave(rms) {
+  const cvs = $('#lv-wave');
+  if (!cvs || !cvs.getContext) return;
+  const ctx = cvs.getContext('2d');
+  if (!ctx) return;
+  VOICE.waveHist.push(Math.min(1, Math.max(0.04, (rms || 0) * 16)));
+  if (VOICE.waveHist.length > 24) VOICE.waveHist.shift();
+  const w = cvs.width, h = cvs.height;
+  ctx.clearRect(0, 0, w, h);
+  const bw = Math.max(2, Math.floor((w - 6) / VOICE.waveHist.length) - 1);
+  ctx.fillStyle = VOICE.state === 'SPEAKING' ? '#38bdf8' : (VOICE.muted || VOICE.paused ? '#f59e0b' : '#00f5d4');
+  for (let i = 0; i < VOICE.waveHist.length; i++) {
+    const bh = Math.max(2, Math.round(VOICE.waveHist[i] * (h - 6)));
+    const x = 3 + i * (bw + 1);
+    const y = Math.floor((h - bh) / 2);
+    ctx.fillRect(x, y, bw, bh);
+  }
+}
+
+function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
+  const stUpper = String(mode || VOICE.state || 'IDLE').toUpperCase();
+  VOICE.state = stUpper;
+  const cls = stUpper.toLowerCase();
+  const bar = $('#livevoice'), orb = $('#lv-orb'), st = $('#lv-state'), cap = $('#lv-caption');
+  const badge = $('#lv-badge'), uel = $('#lv-user'), mel = $('#lv-meta'), lb = $('#clive');
+  const mBtn = $('#lv-mute'), pBtn = $('#lv-pause');
   if (bar) bar.hidden = !VOICE.live;
   if (lb) { lb.classList.toggle('on', VOICE.live); lb.setAttribute('aria-pressed', String(VOICE.live)); }
   if (orb) {
-    orb.className = 'lv-orb' + (mode ? ' ' + mode : '');
-    if (mode !== 'listening') orb.style.setProperty('--lv', '0');
+    orb.className = 'lv-orb' + (cls ? ' ' + cls : '');
+    if (cls !== 'listening' && cls !== 'speech_detected') orb.style.setProperty('--lv', '0');
   }
-  if (st && stateTxt != null) st.textContent = stateTxt;
-  if (sub && subTxt != null) sub.textContent = subTxt;
+  if (badge) badge.textContent = VOICE.muted ? 'MUTED' : (VOICE.paused ? 'PAUSED' : stUpper);
+  if (st && titleTxt != null) st.textContent = titleTxt;
+  if (cap && captionTxt != null) cap.textContent = captionTxt;
+  if (uel && userTxt !== undefined) {
+    uel.textContent = userTxt ? ('You: ' + userTxt) : '';
+    uel.hidden = !userTxt;
+  }
+  if (mel && metaTxt !== undefined) mel.textContent = metaTxt || '';
+  if (mBtn) { mBtn.textContent = VOICE.muted ? 'Unmute' : 'Mute'; mBtn.setAttribute('aria-pressed', String(VOICE.muted)); }
+  if (pBtn) { pBtn.textContent = VOICE.paused ? 'Resume' : 'Pause'; pBtn.setAttribute('aria-pressed', String(VOICE.paused)); }
 }
+
+async function _lvPopulateControls() {
+  const st = await post({action: 'ws_voice_status'}).catch(() => null);
+  const vsel = $('#lv-voice'), rsel = $('#lv-rate'), msel = $('#lv-mic');
+  if (st && st.ok && vsel) {
+    const cfg = st.voice_config || {};
+    if (!VOICE.voiceName && cfg.voice) VOICE.voiceName = cfg.voice;
+    if (cfg.speech_rate) VOICE.speed = Number(cfg.speech_rate) || 1.0;
+    const opts = ['af_heart', 'af_bella', 'af_sarah', 'am_adam', 'am_michael', 'en-US-AriaNeural', 'en-US-GuyNeural'];
+    vsel.innerHTML = opts.map(v => `<option value="${esc(v)}" ${VOICE.voiceName === v ? 'selected' : ''}>${esc(v)}</option>`).join('');
+  }
+  if (rsel) rsel.value = String(VOICE.speed || 1.0);
+  if (msel && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      const mics = devs.filter(d => d.kind === 'audioinput');
+      msel.innerHTML = `<option value="">Default Mic</option>` +
+        mics.map((d, i) => `<option value="${esc(d.deviceId)}" ${VOICE.micDeviceId === d.deviceId ? 'selected' : ''}>${esc(d.label || ('Mic ' + (i + 1)))}</option>`).join('');
+    } catch {}
+  }
+}
+
+(function _lvBindControls() {
+  const micSel = $('#lv-mic'), vSel = $('#lv-voice'), rSel = $('#lv-rate');
+  if (micSel) micSel.addEventListener('change', async () => {
+    VOICE.micDeviceId = micSel.value;
+    STORE.set('agx.voice.mic', VOICE.micDeviceId);
+    post({action: 'ws_voice_config_set', mic_device_id: VOICE.micDeviceId}).catch(() => {});
+    if (VOICE.live) {
+      if (VOICE.captureStop) VOICE.captureStop(true);
+      if (VOICE.stream) { VOICE.stream.getTracks().forEach(t => t.stop()); VOICE.stream = null; }
+      if (!VOICE.paused && !VOICE.muted) liveListenStart();
+    }
+  });
+  if (vSel) vSel.addEventListener('change', () => {
+    VOICE.voiceName = vSel.value;
+    STORE.set('agx.voice.voice', VOICE.voiceName);
+    post({action: 'ws_voice_config_set', voice: VOICE.voiceName}).catch(() => {});
+  });
+  if (rSel) rSel.addEventListener('change', () => {
+    VOICE.speed = Number(rSel.value) || 1.0;
+    STORE.set('agx.voice.rate', VOICE.speed);
+    post({action: 'ws_voice_config_set', speech_rate: VOICE.speed}).catch(() => {});
+  });
+})();
+
 function setMic(on) {
   const b = $('#cmic');
   if (!b) return;
@@ -3505,7 +3596,9 @@ function _voiceStreamReset() {
   VOICE.ttsBuf = '';
   VOICE.ttsInCode = false;
   VOICE.ttsQueue = [];
+  VOICE.chunkQueue = [];
   VOICE.ttsPumping = false;
+  VOICE.chunkPlaying = false;
   VOICE.streamOpen = (VOICE.live || VOICE.speak);
   if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
   if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
@@ -3515,7 +3608,7 @@ function _voiceEnqueueSentence(rawText) {
   const spoken = rawText.replace(/\s+/g, ' ').trim();
   if (!spoken || !/[A-Za-z0-9]/.test(spoken)) return;
   const ep = VOICE.ttsEpoch;
-  const prom = post({action: 'ws_voice_tts', text: spoken}).catch(() => null);
+  const prom = post({action: 'ws_voice_tts', text: spoken, voice: VOICE.voiceName || undefined, speed: VOICE.speed}).catch(() => null);
   VOICE.ttsQueue.push({ep, text: spoken, prom});
   if (!VOICE.ttsPumping) _voicePump(ep);
 }
@@ -3545,12 +3638,12 @@ function _voiceFlushRemainder(fullText) {
   else if (!VOICE.ttsQueue.length && !VOICE.ttsPumping) _voiceOnQueueDone();
 }
 function _voiceOnQueueDone() {
-  if (VOICE.streamOpen || VOICE.ttsQueue.length || VOICE.ttsPumping) return;
+  if (VOICE.streamOpen || VOICE.ttsQueue.length || VOICE.ttsPumping || VOICE.chunkQueue.length || VOICE.chunkPlaying) return;
   if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
   const b = $('#cspeak'); if (b) b.classList.remove('speaking');
-  if (VOICE.live && !WS.busy) {
-    _lvUI('listening', 'Listening', 'Speak naturally…');
-    setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop) liveListenStart(); }, 200);
+  if (VOICE.live && !WS.busy && !VOICE.paused && !VOICE.muted) {
+    _lvUI('LISTENING', 'AGX Voice', 'Listening…');
+    setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop && !VOICE.paused && !VOICE.muted) liveListenStart(); }, 160);
   }
 }
 async function _voicePump(ep) {
@@ -3558,14 +3651,15 @@ async function _voicePump(ep) {
   VOICE.ttsPumping = true;
   const b = $('#cspeak');
   if (b) b.classList.add('speaking');
-  if (VOICE.live) _lvUI('speaking', 'Speaking', 'Tap orb or speak to interrupt');
+  if (VOICE.live) _lvUI('SPEAKING', 'AGX Voice', 'Speaking…');
   while (VOICE.ttsQueue.length && ep === VOICE.ttsEpoch && (VOICE.live || VOICE.speak)) {
     const item = VOICE.ttsQueue.shift();
     if (item.ep !== VOICE.ttsEpoch) break;
+    if (VOICE.live) _lvUI('SPEAKING', 'AGX Voice', item.text);
     const r = await item.prom;
     if (ep !== VOICE.ttsEpoch || !(VOICE.live || VOICE.speak)) break;
     if (r && r.ok && r.audio_b64) {
-      await _playB64Audio(r.audio_b64, r.mime || 'audio/mpeg', ep);
+      await _playB64Audio(r.audio_b64, r.mime || 'audio/wav', ep);
     } else if (window.speechSynthesis && item.text) {
       await _playBrowserSpeech(item.text, ep);
     }
@@ -3573,12 +3667,31 @@ async function _voicePump(ep) {
   VOICE.ttsPumping = false;
   if (ep === VOICE.ttsEpoch) _voiceOnQueueDone();
 }
+async function _voicePlayChunkPump(ep) {
+  if (VOICE.chunkPlaying) return;
+  VOICE.chunkPlaying = true;
+  const b = $('#cspeak');
+  if (b) b.classList.add('speaking');
+  while (VOICE.chunkQueue.length && ep === VOICE.ttsEpoch && VOICE.live) {
+    VOICE.chunkQueue.sort((x, y) => x.seq - y.seq);
+    const item = VOICE.chunkQueue.shift();
+    if (!item || ep !== VOICE.ttsEpoch) break;
+    _lvUI('SPEAKING', 'AGX Voice', item.text || 'Speaking…');
+    if (item.audio_b64) {
+      await _playB64Audio(item.audio_b64, item.mime || 'audio/wav', ep);
+    } else if (window.speechSynthesis && item.text) {
+      await _playBrowserSpeech(item.text, ep);
+    }
+  }
+  VOICE.chunkPlaying = false;
+  if (ep === VOICE.ttsEpoch) _voiceOnQueueDone();
+}
 function _playB64Audio(b64, mime, ep) {
   return new Promise(resolve => {
     if (ep !== VOICE.ttsEpoch) { resolve(); return; }
     const a = new Audio('data:' + mime + ';base64,' + b64);
     VOICE.audio = a;
-    if (VOICE.live && !VOICE.bargeStop) _bargeStart(ep);
+    if (VOICE.live && !VOICE.bargeStop && !VOICE.muted && !VOICE.paused) _bargeStart(ep);
     const done = () => { if (VOICE.audio === a) VOICE.audio = null; resolve(); };
     a.onended = done;
     a.onerror = done;
@@ -3589,6 +3702,7 @@ function _playBrowserSpeech(text, ep) {
   return new Promise(resolve => {
     if (ep !== VOICE.ttsEpoch || !window.speechSynthesis) { resolve(); return; }
     const u = new SpeechSynthesisUtterance(text.slice(0, 600));
+    u.rate = VOICE.speed || 1.0;
     u.onend = resolve;
     u.onerror = resolve;
     window.speechSynthesis.speak(u);
@@ -3598,7 +3712,9 @@ function stopSpeakAudio() {
   VOICE.ttsEpoch++;
   VOICE.ttsBuf = '';
   VOICE.ttsQueue = [];
+  VOICE.chunkQueue = [];
   VOICE.ttsPumping = false;
+  VOICE.chunkPlaying = false;
   VOICE.streamOpen = false;
   if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
   if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
@@ -3669,10 +3785,26 @@ function _encodeWav16k(chunks, srcRate) {
 }
 async function _ensureMicStream() {
   if (VOICE.stream && VOICE.stream.getTracks().some(t => t.readyState === 'live')) return VOICE.stream;
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true},
+  const audioCfg = {echoCancellation: true, noiseSuppression: true, autoGainControl: true};
+  if (VOICE.micDeviceId) audioCfg.deviceId = {exact: VOICE.micDeviceId};
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: audioCfg});
+  } catch (err) {
+    if (VOICE.micDeviceId) {
+      VOICE.micDeviceId = '';
+      stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+    } else {
+      throw err;
+    }
+  }
+  stream.getTracks().forEach(t => {
+    t.onended = () => {
+      if (VOICE.live) _voiceRecover('Microphone disconnected');
+    };
   });
   VOICE.stream = stream;
+  _lvPopulateControls();
   return stream;
 }
 function _releaseMicStream() {
@@ -3683,8 +3815,34 @@ function _releaseMicStream() {
   if (VOICE.actx) { try { VOICE.actx.close(); } catch {} VOICE.actx = null; }
   if (VOICE.stream) { VOICE.stream.getTracks().forEach(t => t.stop()); VOICE.stream = null; }
 }
+function _voiceAbortTurn(reason) {
+  VOICE.turnEpoch++;
+  if (VOICE.turnAbort) { try { VOICE.turnAbort.abort(); } catch {} VOICE.turnAbort = null; }
+  stopSpeakAudio();
+  if (WS.busy) {
+    WS.stopped = true;
+    WS.busy = false;
+    if (WS.ctrl) { try { WS.ctrl.abort(); } catch {} WS.ctrl = null; }
+    syncSend();
+  }
+  post({action: 'ws_voice_barge', session_id: VOICE.sessionId, run_id: VOICE.activeRunId}).catch(() => {});
+  VOICE.activeRunId = '';
+  if (VOICE.live) {
+    _lvUI('INTERRUPTED', 'Interrupted', reason || 'Listening…');
+  }
+}
+async function _voiceRecover(reason) {
+  if (!VOICE.live) return;
+  _lvUI('RECOVERING', 'Reconnecting', reason || 'Recovering voice session…');
+  const r = await post({action: 'ws_voice_session', op: 'recover', session_id: VOICE.sessionId, detail: reason || 'reconnect'}).catch(() => null);
+  if (r && r.ok && r.session) VOICE.sessionId = r.session.session_id || VOICE.sessionId;
+  _releaseMicStream();
+  setTimeout(() => {
+    if (VOICE.live && !VOICE.paused && !VOICE.muted && !WS.busy) liveListenStart();
+  }, 450);
+}
 function _bargeStart(ep) {
-  if (!VOICE.stream || !AC) return;
+  if (!VOICE.stream || !AC || VOICE.muted || VOICE.paused) return;
   let stopped = false, hotFrames = 0;
   const tStart = Date.now();
   try {
@@ -3699,20 +3857,20 @@ function _bargeStart(ep) {
       if (stopped) return; stopped = true;
       try { src.disconnect(); proc.disconnect(); gain.disconnect(); } catch {}
     };
+    const bargeThresh = Math.max(0.085, (VOICE.noiseFloor || 0.004) * 5.0);
     proc.onaudioprocess = ev => {
-      if (stopped || ep !== VOICE.ttsEpoch || !VOICE.live) { cleanup(); return; }
-      if (Date.now() - tStart < 550) return;  // skip initial playback transient
+      if (stopped || ep !== VOICE.ttsEpoch || !VOICE.live || VOICE.muted || VOICE.paused) { cleanup(); return; }
+      if (Date.now() - tStart < 280) return;  // guard playback click & AEC warmup
       const inp = ev.inputBuffer.getChannelData(0);
       let ss = 0;
       for (let i = 0; i < inp.length; i++) ss += inp[i] * inp[i];
       const rms = Math.sqrt(ss / inp.length);
-      if (rms > 0.11) {
-        if (++hotFrames >= 5) {
+      _lvDrawWave(rms);
+      if (rms >= bargeThresh) {
+        if (++hotFrames >= 4) {
           cleanup();
           VOICE.bargeStop = null;
-          stopSpeakAudio();
-          if (WS.busy) stopGen();
-          post({action: 'ws_voice_barge'}).catch(() => {});
+          _voiceAbortTurn('Interrupted — listening…');
           liveListenStart();
         }
       } else {
@@ -3723,7 +3881,144 @@ function _bargeStart(ep) {
   } catch {}
 }
 
+async function _voiceLiveTurn(opts) {
+  if (!VOICE.live) return;
+  const myEp = ++VOICE.turnEpoch;
+  if (VOICE.turnAbort) { try { VOICE.turnAbort.abort(); } catch {} }
+  VOICE.turnAbort = new AbortController();
+  const sig = VOICE.turnAbort.signal;
+
+  const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && (m.content || m.files))
+    .slice(-14).map(m => ({role: m.role, content: withFiles(m.content, m.files)}));
+  const userMsg = {role: 'user', content: opts.text || 'Voice input…', kind: 'text'};
+  const pending = {role: 'assistant', content: '', kind: 'text', streaming: true, t0: Date.now()};
+  WS.log.push(userMsg, pending);
+  const userAt = WS.log.length - 2;
+  const at = WS.log.length - 1;
+  WS.stick = true;
+  renderWsLog();
+
+  WS.busy = true; WS.stopped = false; WS.ctrl = VOICE.turnAbort;
+  syncSend();
+  _voiceStreamReset();
+  const ttsEp = VOICE.ttsEpoch;
+
+  try {
+    const body = {
+      session_id: VOICE.sessionId,
+      text: opts.text || undefined,
+      audio_b64: opts.audio_b64 || undefined,
+      mime: opts.mime || 'audio/wav',
+      history,
+      project: WS.project || undefined,
+      tools: WS.tools,
+      sites: WS.sites,
+      mode: WS.perm,
+      continuous: opts.continuous !== false,
+      speak: true,
+      speed: VOICE.speed,
+      voice: VOICE.voiceName || undefined,
+    };
+    const r = await fetch('/api/voice/stream', {method: 'POST', headers: HDR, body: JSON.stringify(body), signal: sig});
+    if (!r.ok || !r.body) throw new Error('Voice HTTP ' + r.status);
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = '', gotReply = false, gotChunk = false;
+
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      if (myEp !== VOICE.turnEpoch || !VOICE.live) break;
+      buf += dec.decode(value, {stream: true});
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let j; try { j = JSON.parse(line); } catch { continue; }
+        if (j.session && j.session.session_id) {
+          VOICE.sessionId = j.session.session_id;
+          _lvPersistFlag(VOICE.live, VOICE.sessionId);
+        }
+        if (j.run_id) VOICE.activeRunId = j.run_id;
+        if (j.state) _lvUI(j.state, 'AGX Voice', null);
+        if (j.transcript !== undefined) {
+          userMsg.content = j.transcript || '(no speech heard)';
+          renderWsMsg(userAt);
+          if (j.transcript) _lvUI(null, null, null, j.transcript);
+        }
+        if (j.empty || j.wake_missed) {
+          WS.log.splice(userAt, 2);
+          renderWsLog();
+        }
+        if (j.model) { pending.model = j.model; renderWsMsg(at); }
+        else if (j.delta) {
+          pending.content += j.delta; gotReply = true; paint(at);
+          if (!VOICE.chunkPlaying && !VOICE.chunkQueue.length) {
+            _lvUI('THINKING', 'AGX Voice', pending.content.slice(-140));
+          }
+        } else if (j.tool) {
+          (pending.tools = pending.tools || []).push({name: j.tool.name, label: toolLabel(j.tool), running: true});
+          renderWsMsg(at);
+        } else if (j.tool_done) {
+          const t = (pending.tools || []).find(x => x.running && x.name === j.tool_done.name);
+          if (t) Object.assign(t, {running: false, label: j.tool_done.summary, err: !!j.tool_done.error, sources: j.tool_done.sources, media: j.tool_done.media});
+          renderWsMsg(at);
+        } else if (j.ask) {
+          (pending.asks = pending.asks || []).push(Object.assign({}, j.ask));
+          renderWsMsg(at);
+        } else if (j.asked) {
+          const a = (pending.asks || []).find(x => x.aid === j.asked.aid);
+          if (a) a.answer = j.asked.answer || 'none';
+          if (j.asked.answer === 'a' && j.asked.site && !WS.sites.includes(j.asked.site)) WS.sites.push(j.asked.site);
+          renderWsMsg(at);
+        } else if (j.tts_chunk && myEp === VOICE.turnEpoch) {
+          gotChunk = true;
+          VOICE.chunkQueue.push(j.tts_chunk);
+          _voicePlayChunkPump(ttsEp);
+        } else if (j.tts_warn && !gotChunk && pending.content) {
+          _voiceFeedDelta(pending.content);
+        } else if (j.metrics) {
+          const m = j.metrics;
+          const parts = [];
+          if (m.stt_ms) parts.push(`STT ${Math.round(m.stt_ms)}ms`);
+          if (m.llm_first_ms) parts.push(`LLM ${Math.round(m.llm_first_ms)}ms`);
+          if (m.ttfa_ms) parts.push(`TTFA ${Math.round(m.ttfa_ms)}ms`);
+          if (m.stt_model) parts.push(m.stt_model + (m.stt_device ? '/' + m.stt_device : ''));
+          _lvUI(null, null, null, undefined, parts.join(' · '));
+        } else if (j.error && myEp === VOICE.turnEpoch) {
+          pending.content = pending.content || j.error;
+          pending.err = true;
+          _lvUI('ERROR', 'Voice Error', j.error);
+        }
+      }
+    }
+    if (!gotChunk && gotReply && !WS.stopped && myEp === VOICE.turnEpoch && VOICE.live) {
+      _voiceFlushRemainder(pending.content);
+    }
+  } catch (e) {
+    if (myEp === VOICE.turnEpoch && e && e.name !== 'AbortError') {
+      pending.err = true;
+      pending.content = pending.content || ('Voice connection failed: ' + (e.message || e));
+      _voiceRecover(e.message || 'stream error');
+    } else if (WS.stopped) {
+      pending.stopped = true;
+    }
+  } finally {
+    VOICE.streamOpen = false;
+    pending.streaming = false;
+    pending.secs = ((Date.now() - pending.t0) / 1000).toFixed(1);
+    if (paint.q) { cancelAnimationFrame(paint.q); paint.q = 0; }
+    if (myEp === VOICE.turnEpoch) {
+      WS.busy = false; WS.ctrl = null; VOICE.turnAbort = null; VOICE.activeRunId = '';
+      syncSend();
+      renderWsLog();
+      saveChat();
+      _voiceOnQueueDone();
+    }
+  }
+}
+
 async function _captureSpeechTurn(liveMode) {
+  if (liveMode && (VOICE.paused || VOICE.muted || !VOICE.live)) return;
   const stream = await _ensureMicStream();
   if (!AC) return _captureFallbackRecorder(stream, liveMode);
   const ctx = (VOICE.actx && VOICE.actx.state !== 'closed') ? VOICE.actx : new AC();
@@ -3735,11 +4030,12 @@ async function _captureSpeechTurn(liveMode) {
   src.connect(proc); proc.connect(gain); gain.connect(ctx.destination);
   VOICE.proc = proc; VOICE.gain = gain;
 
+  const capId = ++VOICE.turnEpoch;
   const srcRate = ctx.sampleRate || 48000;
   const frameMs = (2048 / srcRate) * 1000;
   let preRoll = [], captured = [], noiseSamples = [];
   let floor = 0.004, speechFrames = 0, heardSpeech = false, silentMs = 0, flatMs = 0, totalMs = 0, peak = 0;
-  let done = false;
+  let lastPartialMs = 0, partialBusy = false, done = false;
 
   const finish = async (cancelled, forceSubmit) => {
     if (done) return;
@@ -3750,39 +4046,35 @@ async function _captureSpeechTurn(liveMode) {
     try { src.disconnect(); proc.disconnect(); gain.disconnect(); } catch {}
     if (!liveMode) _releaseMicStream();
     if (cancelled || (!heardSpeech && !forceSubmit) || (!captured.length && !preRoll.length)) {
-      if (liveMode && VOICE.live && !cancelled && !WS.busy) {
-        _lvUI('listening', 'Listening', 'Speak naturally…');
-        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop) liveListenStart(); }, 150);
+      if (liveMode && VOICE.live && !cancelled && !WS.busy && !VOICE.paused && !VOICE.muted) {
+        _lvUI('LISTENING', 'AGX Voice', 'Speak naturally…');
+        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop && !VOICE.paused && !VOICE.muted) liveListenStart(); }, 150);
       }
       return;
     }
     const audioChunks = captured.length ? captured : preRoll;
-    if (peak < 0.008 && !forceSubmit) {
-      if (liveMode && VOICE.live && !WS.busy) setTimeout(() => { if (VOICE.live && !WS.busy) liveListenStart(); }, 150);
+    if (peak < 0.007 && !forceSubmit) {
+      if (liveMode && VOICE.live && !WS.busy && !VOICE.paused && !VOICE.muted) {
+        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.paused && !VOICE.muted) liveListenStart(); }, 150);
+      }
       return;
     }
-    if (liveMode) _lvUI('thinking', 'Recognizing', 'Transcribing speech…');
-    else setMic(false);
     const wav = _encodeWav16k(audioChunks, srcRate);
     const b64 = await _blobToB64(wav).catch(() => '');
     if (!b64) return;
+    if (liveMode && VOICE.live) {
+      await _voiceLiveTurn({audio_b64: b64, mime: 'audio/wav', continuous: true});
+      return;
+    }
     const r = await post({action: 'ws_voice_stt', audio_b64: b64, mime: 'audio/wav'}).catch(() => null);
     const text = (r && r.ok && r.text) ? r.text.trim() : '';
     if (!text) {
       if (r && r.msg) toast(r.msg, true);
-      else if (!liveMode) toast('Did not catch any speech.', false);
-      if (liveMode && VOICE.live && !WS.busy) {
-        _lvUI('listening', 'Listening', "Didn't catch that — speak again…");
-        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop) liveListenStart(); }, 180);
-      }
+      else toast('Did not catch any speech.', false);
       return;
     }
     const ta = $('#wsq');
-    if (liveMode && VOICE.live) {
-      _lvUI('thinking', 'Thinking', text);
-      if (ta) { ta.value = text; grow(ta); }
-      await wsSend();
-    } else if (ta) {
+    if (ta) {
       const wasEmpty = !ta.value.trim();
       const base = ta.value && !/\s$/.test(ta.value) ? ta.value + ' ' : ta.value;
       ta.value = base + text;
@@ -3795,10 +4087,11 @@ async function _captureSpeechTurn(liveMode) {
   VOICE.captureStop = cancel => finish(!!cancel, !cancel && heardSpeech);
   VOICE.commitEarly = () => finish(false, true);
   setMic(true);
-  if (liveMode) _lvUI('listening', 'Listening', 'Calibrating mic…');
+  if (liveMode) _lvUI('LISTENING', 'AGX Voice', 'Calibrating mic…', '');
 
   proc.onaudioprocess = ev => {
     if (done) return;
+    if (liveMode && (VOICE.paused || VOICE.muted || !VOICE.live)) { finish(true, false); return; }
     const ch = ev.inputBuffer.getChannelData(0);
     const copy = new Float32Array(ch);
     let ss = 0;
@@ -3810,17 +4103,19 @@ async function _captureSpeechTurn(liveMode) {
     if (liveMode) {
       const orb = $('#lv-orb');
       if (orb) orb.style.setProperty('--lv', Math.min(1, rms * 18).toFixed(3));
+      _lvDrawWave(rms);
     }
 
     if (noiseSamples.length < 4 && !heardSpeech) {
       noiseSamples.push(rms);
       floor = noiseSamples.reduce((a, b) => a + b, 0) / noiseSamples.length;
-      if (noiseSamples.length === 4 && liveMode) _lvUI('listening', 'Listening', 'Speak naturally…');
+      VOICE.noiseFloor = floor;
+      if (noiseSamples.length === 4 && liveMode) _lvUI('LISTENING', 'AGX Voice', 'Speak naturally…');
     }
     const thresh = Math.max(0.013, floor * 2.5);
     if (rms < 0.0005 && !heardSpeech) {
       flatMs += frameMs;
-      if (flatMs > 3500 && liveMode) _lvUI('listening', 'Mic quiet', 'No signal — check system mic / mute');
+      if (flatMs > 3500 && liveMode) _lvUI('LISTENING', 'Mic quiet', 'No signal — check system mic / mute');
     } else {
       flatMs = 0;
     }
@@ -3831,9 +4126,10 @@ async function _captureSpeechTurn(liveMode) {
       if (!heardSpeech) {
         if (speechFrames >= 2) {
           heardSpeech = true;
+          lastPartialMs = totalMs;
           captured = preRoll.concat([copy]);
           preRoll = [];
-          if (liveMode) _lvUI('listening', 'Listening', 'Hearing speech…');
+          if (liveMode) _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing speech…');
         } else {
           preRoll.push(copy);
         }
@@ -3843,15 +4139,35 @@ async function _captureSpeechTurn(liveMode) {
     } else if (heardSpeech) {
       captured.push(copy);
       silentMs += frameMs;
-      const pauseLimit = liveMode ? 950 : 1250;
-      if (silentMs >= pauseLimit || totalMs >= 18000) finish(false, false);
+      const pauseLimit = liveMode ? 900 : 1250;
+      if (silentMs >= pauseLimit || totalMs >= 20000) {
+        finish(false, false);
+        return;
+      }
     } else {
       speechFrames = 0;
       preRoll.push(copy);
       if (preRoll.length > 9) preRoll.shift();
       floor = floor * 0.92 + rms * 0.08;
-      if (liveMode && totalMs > 9000) finish(true, false);
+      VOICE.noiseFloor = floor;
+      if (liveMode && totalMs > 12000) finish(true, false);
       if (!liveMode && totalMs > 12000) { toast('No speech detected.', false); finish(true, false); }
+      return;
+    }
+
+    if (liveMode && heardSpeech && !partialBusy && (totalMs - lastPartialMs >= 850) && captured.length >= 6) {
+      lastPartialMs = totalMs;
+      partialBusy = true;
+      const snap = captured.slice();
+      const wav = _encodeWav16k(snap, srcRate);
+      _blobToB64(wav).then(b64 => {
+        if (!b64 || done || capId !== VOICE.turnEpoch) return null;
+        return post({action: 'ws_voice_stt', audio_b64: b64, mime: 'audio/wav', partial: true, session_id: VOICE.sessionId}).catch(() => null);
+      }).then(res => {
+        if (!done && capId === VOICE.turnEpoch && res && res.ok && res.text) {
+          _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing speech…', res.text + ' …');
+        }
+      }).finally(() => { partialBusy = false; });
     }
   };
 }
@@ -3869,10 +4185,13 @@ async function _captureFallbackRecorder(stream, liveMode) {
       if (!blob.size) return;
       const b64 = await _blobToB64(blob).catch(() => '');
       if (!b64) return;
+      if (liveMode && VOICE.live) {
+        await _voiceLiveTurn({audio_b64: b64, mime: blob.type || 'audio/webm', continuous: true});
+        return;
+      }
       const r = await post({action: 'ws_voice_stt', audio_b64: b64, mime: blob.type || 'audio/webm'}).catch(() => null);
       const text = (r && r.ok && r.text) ? r.text.trim() : '';
-      if (text && liveMode && VOICE.live) { $('#wsq').value = text; await wsSend(); }
-      else if (text) { const ta = $('#wsq'); ta.value = (ta.value ? ta.value + ' ' : '') + text; grow(ta); syncSend(); ta.focus(); }
+      if (text) { const ta = $('#wsq'); ta.value = (ta.value ? ta.value + ' ' : '') + text; grow(ta); syncSend(); ta.focus(); }
       else if (r && r.msg) toast(r.msg, true);
     };
     VOICE.captureStop = () => { if (VOICE.mediaRec && VOICE.mediaRec.state !== 'inactive') VOICE.mediaRec.stop(); };
@@ -3901,16 +4220,34 @@ async function micStart() {
   }
 }
 async function liveListenStart() {
-  if (!VOICE.live || WS.busy || VOICE.captureStop) return;
+  if (!VOICE.live || WS.busy || VOICE.captureStop || VOICE.paused || VOICE.muted) return;
   try {
     await _captureSpeechTurn(true);
   } catch (e) {
     VOICE.live = false;
-    _lvUI('error', 'Mic error', e.message || String(e));
+    _lvPersistFlag(false, '');
+    _lvUI('ERROR', 'Mic error', e.message || String(e));
     toast('Live Voice mic failed: ' + (e.message || e), true);
     _releaseMicStream();
   }
 }
+async function _lvRestoreSession() {
+  try {
+    if (sessionStorage.getItem('agx.voice.live') !== '1') return;
+    const sid = sessionStorage.getItem('agx.voice.sid') || '';
+    const r = await post({action: 'ws_voice_session', op: 'recover', session_id: sid, detail: 'browser reload'}).catch(() => null);
+    if (r && r.ok && r.session && r.session.state !== 'CLOSED') {
+      VOICE.sessionId = r.session.session_id || sid;
+      VOICE.live = true;
+      VOICE.paused = true;
+      _lvPopulateControls();
+      _lvUI('RECOVERING', 'Session Restored', 'Tap orb or Resume to reconnect microphone');
+    } else {
+      _lvPersistFlag(false, '');
+    }
+  } catch {}
+}
+
 if (CAN_REC || SPEECH) {
   $('#cmic').hidden = false;
   const lv = $('#clive'); if (lv) lv.hidden = false;
@@ -3923,38 +4260,78 @@ DO.mic = () => {
   }
   if (VOICE.audio || (window.speechSynthesis && window.speechSynthesis.speaking)) {
     stopSpeakAudio();
-    post({action: 'ws_voice_barge'}).catch(() => {});
+    post({action: 'ws_voice_barge', session_id: VOICE.sessionId}).catch(() => {});
   }
   micStart();
 };
-DO.liveVoice = () => {
+DO.liveVoice = async () => {
   if (!CAN_REC) { toast('Live Voice requires microphone access.', true); return; }
   VOICE.live = !VOICE.live;
   if (!VOICE.live) {
-    stopSpeakAudio();
-    if (WS.busy) stopGen();
+    VOICE.paused = false;
+    VOICE.muted = false;
+    _lvPersistFlag(false, '');
+    _voiceAbortTurn('Ended');
     _releaseMicStream();
-    _lvUI('', '', '');
+    if (VOICE.sessionId) {
+      post({action: 'ws_voice_session', op: 'close', session_id: VOICE.sessionId}).catch(() => {});
+      VOICE.sessionId = '';
+    }
+    _lvUI('IDLE', 'AGX Voice', '');
     return;
   }
   if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/');
-  stopSpeakAudio();
-  _lvUI('listening', 'Live Voice', 'Connecting microphone…');
+  VOICE.paused = false;
+  VOICE.muted = false;
+  _lvUI('CONNECTING', 'AGX Voice', 'Starting session…', '');
+  const sRes = await post({action: 'ws_voice_session', op: 'start', mode: 'continuous'}).catch(() => null);
+  if (sRes && sRes.ok && sRes.session) VOICE.sessionId = sRes.session.session_id || '';
+  _lvPersistFlag(true, VOICE.sessionId);
+  _lvPopulateControls();
   liveListenStart();
+};
+DO.liveMute = async () => {
+  if (!VOICE.live) return;
+  VOICE.muted = !VOICE.muted;
+  if (VOICE.muted && VOICE.captureStop) VOICE.captureStop(true);
+  await post({action: 'ws_voice_session', op: 'mute', session_id: VOICE.sessionId, muted: VOICE.muted}).catch(() => {});
+  if (VOICE.muted) _lvUI('IDLE', 'Muted', 'Microphone muted');
+  else {
+    _lvUI('LISTENING', 'AGX Voice', 'Listening…');
+    if (!WS.busy && !VOICE.paused) liveListenStart();
+  }
+};
+DO.livePause = async () => {
+  if (!VOICE.live) return;
+  VOICE.paused = !VOICE.paused;
+  if (VOICE.paused) {
+    if (VOICE.captureStop) VOICE.captureStop(true);
+    _voiceAbortTurn('Paused');
+    await post({action: 'ws_voice_session', op: 'pause', session_id: VOICE.sessionId}).catch(() => {});
+    _lvUI('IDLE', 'Paused', 'Session paused — click Resume or tap orb');
+  } else {
+    await post({action: 'ws_voice_session', op: 'resume', session_id: VOICE.sessionId}).catch(() => {});
+    _lvUI('LISTENING', 'AGX Voice', 'Listening…');
+    if (!VOICE.muted && !WS.busy) liveListenStart();
+  }
+};
+DO.liveInterrupt = () => {
+  if (!VOICE.live) return;
+  _voiceAbortTurn('Interrupted — listening…');
+  if (!VOICE.paused && !VOICE.muted) liveListenStart();
 };
 DO.liveOrb = () => {
   if (!VOICE.live) { DO.liveVoice(); return; }
-  if (VOICE.audio || VOICE.ttsPumping || WS.busy) {
-    stopSpeakAudio();
-    if (WS.busy) stopGen();
-    post({action: 'ws_voice_barge'}).catch(() => {});
-    _lvUI('listening', 'Interrupted', 'Listening…');
+  if (VOICE.paused) { DO.livePause(); return; }
+  if (VOICE.audio || VOICE.ttsPumping || VOICE.chunkPlaying || WS.busy) {
+    _voiceAbortTurn('Interrupted — listening…');
     liveListenStart();
     return;
   }
   if (VOICE.commitEarly) { VOICE.commitEarly(); return; }
   liveListenStart();
 };
+
 
 // ---------------------------------------------------------------- the opening
 // Plays once per browser session in full (about 2.5 s), as a short cut on a
@@ -4413,19 +4790,28 @@ function gaugesArrive() {                     // with the CSS sweep of the arcs 
 }
 
 // ---------------------------------------------------------------- AGX 3.0 Command Center (#/os)
-const OS = {d: null, tab: 'sup', ws: 'dev', plan: null, supRes: null, nlWf: null, inspectRun: null, events: [], sse: null, cyberOut: '', devOut: '', resOut: '', memScope: ''};
+const OS = {d: null, tab: 'sup', ws: 'dev', plan: null, supRes: null, nlWf: null, inspectRun: null, events: [], sse: null, sseErrs: 0, cyberOut: '', devOut: '', resOut: '', memScope: ''};
 
 function osCloseStream() {
-  if (OS.sse) { try { OS.sse.close(); } catch {} OS.sse = null; }
+  if (OS.sse) {
+    try { OS.sse.close(); } catch {}
+    OS.sse = null;
+  }
+  OS.sseErrs = 0;
   const b = $('#oslive'); if (b) b.hidden = true;
 }
 
 function osConnectStream() {
-  if (OS.sse) return;
+  if (OS.sse && OS.sse.readyState !== 2) return;
+  osCloseStream();
   try {
     const es = new EventSource('/api/os/stream');
     OS.sse = es;
-    es.onopen = () => { const b = $('#oslive'); if (b) { b.hidden = false; b.textContent = 'STREAM LIVE'; } };
+    es.onopen = () => {
+      OS.sseErrs = 0;
+      const b = $('#oslive');
+      if (b) { b.hidden = false; b.textContent = 'STREAM LIVE'; }
+    };
     es.addEventListener('snapshot', e => {
       try {
         const p = JSON.parse(e.data || '{}');
@@ -4437,7 +4823,7 @@ function osConnectStream() {
         const ev = JSON.parse(e.data || '{}');
         OS.events.push(ev);
         if (OS.events.length > 80) OS.events = OS.events.slice(-80);
-        if (VIEW === 'os' && ['supervisor.finish', 'supervisor.step_done', 'supervisor.awaiting_approval', 'supervisor.step_failed', 'supervisor.replan', 'workflow.approved'].includes(ev.kind)) {
+        if (VIEW === 'os' && ['supervisor.finish', 'supervisor.step_done', 'supervisor.awaiting_approval', 'supervisor.step_failed', 'supervisor.replan', 'workflow.approved', 'voice.session_error'].includes(ev.kind)) {
           osLoad(true);
         } else if (VIEW === 'os' && OS.tab === 'sup') {
           const el = $('#os-stream-box');
@@ -4448,7 +4834,12 @@ function osConnectStream() {
         }
       } catch {}
     });
-    es.onerror = () => { const b = $('#oslive'); if (b) b.textContent = 'RECONNECTING'; };
+    es.onerror = () => {
+      OS.sseErrs = (OS.sseErrs || 0) + 1;
+      const b = $('#oslive');
+      if (b) { b.hidden = false; b.textContent = OS.sseErrs > 4 ? 'DISCONNECTED' : 'RECONNECTING'; }
+      if (VIEW !== 'os') osCloseStream();
+    };
   } catch {}
 }
 
@@ -4703,7 +5094,8 @@ function osRender() {
   const usage = (d.usage && d.usage.totals) || {};
   const mcpRows = (d.mcp && d.mcp.servers) || [];
   const vc = d.voice || {};
-  const vopts = (d.voices && (d.voices['edge-tts'] || []).concat(d.voices.groq || [])) || [];
+  const vlists = d.voices || {};
+  const vopts = [].concat(vlists.kokoro || [], vlists['edge-tts'] || [], vlists.groq || []);
   const auditRows = d.audit || [];
   setHTML(body, `
     <section class="os-card">
@@ -4725,19 +5117,45 @@ function osRender() {
       </div>
     </section>
     <section class="os-card">
-      <h3>Voice Interface Configuration</h3>
+      <h3>Voice Interface Configuration (Faster-Whisper + Kokoro-82M)
+        <div class="os-row">
+          <button class="btn sm" data-os="vcWarmup">Warmup Models</button>
+          <button class="btn sm" data-os="vcUnload">Unload Models</button>
+        </div>
+      </h3>
+      <div class="os-pills">
+        <span class="os-pill">STT: ${esc(vc.stt_provider || 'auto')} (${esc(vc.local_stt_model || 'small.en')})</span>
+        <span class="os-pill">TTS: ${esc(vc.tts_provider || 'auto')} (${esc(vc.tts_model || 'kokoro-v1.0.int8')})</span>
+        <span class="os-pill">GPU Reserve: ${vc.gpu_reserve_mb || 768} MiB</span>
+        <span class="os-pill ${vc.offline_mode ? 'warn' : 'ok'}">${vc.offline_mode ? 'Offline Local Only' : 'Hybrid + Cloud Fallback'}</span>
+      </div>
       <div class="os-row">
         <select class="os-sel" id="os-vc-mode">
-          ${['push_to_talk', 'wake_word', 'continuous', 'text_fallback'].map(m => `<option value="${m}" ${vc.activation_mode === m ? 'selected' : ''}>${m}</option>`).join('')}
+          ${['push_to_talk', 'wake_word', 'continuous', 'text_fallback'].map(m => `<option value="${m}" ${vc.activation_mode === m ? 'selected' : ''}>Mode: ${m}</option>`).join('')}
+        </select>
+        <select class="os-sel" id="os-vc-stt-prov">
+          ${['auto', 'faster-whisper', 'groq', 'localai', 'wyoming'].map(p => `<option value="${p}" ${(vc.stt_provider || 'auto') === p ? 'selected' : ''}>STT: ${p}</option>`).join('')}
+        </select>
+        <select class="os-sel" id="os-vc-lstt">
+          ${['small.en', 'medium.en', 'large-v3', 'tiny.en'].map(m => `<option value="${m}" ${(vc.local_stt_model || 'small.en') === m ? 'selected' : ''}>Local: ${m}</option>`).join('')}
+        </select>
+        <select class="os-sel" id="os-vc-tts-prov">
+          ${['auto', 'kokoro', 'edge-tts', 'groq', 'espeak'].map(p => `<option value="${p}" ${(vc.tts_provider || 'auto') === p ? 'selected' : ''}>TTS: ${p}</option>`).join('')}
         </select>
         <select class="os-sel" id="os-vc-voice">${vopts.map(v => `<option value="${esc(v)}" ${vc.voice === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
+        <select class="os-sel" id="os-vc-rate">
+          ${[0.85, 1.0, 1.15, 1.3].map(r => `<option value="${r}" ${Number(vc.speech_rate || 1.0) === r ? 'selected' : ''}>Rate: ${r}x</option>`).join('')}
+        </select>
+        <select class="os-sel" id="os-vc-verb">
+          ${['concise', 'balanced', 'detailed'].map(v => `<option value="${v}" ${(vc.verbosity || 'concise') === v ? 'selected' : ''}>Depth: ${v}</option>`).join('')}
+        </select>
         <select class="os-sel" id="os-vc-stt">
-          ${((d.voices && d.voices.stt_models) || ['whisper-large-v3', 'whisper-large-v3-turbo']).map(m => `<option value="${esc(m)}" ${(vc.stt_model || 'whisper-large-v3') === m ? 'selected' : ''}>STT: ${esc(m)}</option>`).join('')}
+          ${['whisper-large-v3', 'whisper-large-v3-turbo'].map(m => `<option value="${esc(m)}" ${(vc.stt_model || 'whisper-large-v3') === m ? 'selected' : ''}>Cloud STT: ${esc(m)}</option>`).join('')}
         </select>
         <select class="os-sel" id="os-vc-lang">
-          ${((d.voices && d.voices.languages) || ['en', 'auto']).map(l => `<option value="${esc(l)}" ${(vc.stt_language || 'en') === l ? 'selected' : ''}>Lang: ${esc(l)}</option>`).join('')}
+          ${((vlists.languages) || ['en', 'auto']).map(l => `<option value="${esc(l)}" ${(vc.stt_language || 'en') === l ? 'selected' : ''}>Lang: ${esc(l)}</option>`).join('')}
         </select>
-        <button class="btn sm" data-os="vcSave">Save Voice Config</button>
+        <button class="btn primary sm" data-os="vcSave">Save Voice Config</button>
       </div>
     </section>
     <section class="os-card">
@@ -4878,12 +5296,39 @@ $('#osbody').addEventListener('click', async e => {
     toast(j.ok ? 'Custom endpoint registered' : (j.error || 'Failed'), !j.ok); osLoad(); return;
   }
   if (act === 'vcSave') {
-    await post({action: 'ws_os_voice', op: 'set', activation_mode: $('#os-vc-mode').value, voice: $('#os-vc-voice').value, stt_model: $('#os-vc-stt').value, stt_language: $('#os-vc-lang').value});
-    toast('Voice config saved'); osLoad(); return;
+    await post({
+      action: 'ws_os_voice', op: 'set',
+      activation_mode: $('#os-vc-mode').value,
+      stt_provider: $('#os-vc-stt-prov') ? $('#os-vc-stt-prov').value : 'auto',
+      local_stt_model: $('#os-vc-lstt') ? $('#os-vc-lstt').value : 'small.en',
+      tts_provider: $('#os-vc-tts-prov') ? $('#os-vc-tts-prov').value : 'auto',
+      voice: $('#os-vc-voice').value,
+      speech_rate: $('#os-vc-rate') ? Number($('#os-vc-rate').value) : 1.0,
+      verbosity: $('#os-vc-verb') ? $('#os-vc-verb').value : 'concise',
+      stt_model: $('#os-vc-stt').value,
+      stt_language: $('#os-vc-lang').value,
+    });
+    toast('Voice config saved'); osLoad(true); return;
+  }
+  if (act === 'vcWarmup') {
+    b.disabled = true;
+    const j = await post({action: 'ws_voice_warmup'}).catch(() => null);
+    b.disabled = false;
+    toast(j && j.ok ? `Models warmed (${(j.stt && j.stt.device) || 'ok'})` : 'Warmup failed', !(j && j.ok));
+    osLoad(true); return;
+  }
+  if (act === 'vcUnload') {
+    await post({action: 'ws_voice_unload'}).catch(() => null);
+    toast('Voice models unloaded'); osLoad(true); return;
   }
   if (act === 'mcpToggle') {
     await post({action: 'ws_os_mcp', op: 'toggle', name: b.dataset.id, enabled: b.dataset.on === '1'}); osLoad(); return;
   }
+});
+
+addEventListener('beforeunload', () => {
+  osCloseStream();
+  _releaseMicStream();
 });
 
 (function start() {
@@ -4904,5 +5349,7 @@ $('#osbody').addEventListener('click', async e => {
   loadProjects();
   loadRoutines();
   $('#toolsw').setAttribute('aria-checked', String(WS.tools));
+  if (typeof _lvRestoreSession === 'function') _lvRestoreSession();
   setInterval(tick, 4000);
 })();
+
