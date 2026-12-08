@@ -1665,16 +1665,18 @@ def voice_barge(body=None):
     if rid:
         security.request_cancel(rid, "voice barge-in")
     cur = voice.SESSIONS.get_session(sid) if sid else voice.SESSIONS.get_session()
-    if cur and cur.get("active_run_id"):
-        security.request_cancel(cur["active_run_id"], "voice barge-in")
-    stopped = bool(voice.stop_speaking())
-    sess = None
+    # If caller specified a superseded run_id while a newer turn already holds the session,
+    # only cancel the old run_id without killing the active session/epoch.
+    if cur and rid and cur.get("active_run_id") and cur.get("active_run_id") != rid:
+        return {"ok": True, "stopped": False, "epoch": voice.current_epoch(), "session": cur}
     if cur:
         try:
             sess = voice.SESSIONS.interrupt(cur["session_id"], detail="barge-in")
+            return {"ok": True, "stopped": bool(sess.get("stopped")), "epoch": voice.current_epoch(), "session": sess}
         except Exception:
             sess = cur
-    return {"ok": True, "stopped": stopped, "epoch": voice.current_epoch(), "session": sess}
+            return {"ok": True, "stopped": bool(voice.stop_speaking()), "epoch": voice.current_epoch(), "session": sess}
+    return {"ok": True, "stopped": bool(voice.stop_speaking()), "epoch": voice.current_epoch(), "session": None}
 
 
 def voice_stream(body):
@@ -1719,6 +1721,12 @@ def voice_stream(body):
     def _cancelled():
         return cancel_ev.is_set() or security.is_cancelled(run_id) or (voice.current_epoch() != epoch)
 
+    def _finish_interrupted(detail="barge-in"):
+        cur_s = voice.SESSIONS.get_session(sid)
+        if cur_s and cur_s.get("active_run_id") in ("", run_id):
+            return voice.SESSIONS.transition(sid, "INTERRUPTED", detail=detail, active_run_id="")
+        return cur_s or sess
+
     yield {"session": sess, "run_id": run_id, "epoch": epoch}
 
     transcript = str(b.get("text") or "").strip()
@@ -1742,7 +1750,7 @@ def voice_stream(body):
             stt_info = res
             stt_ms = float(res.get("ms") or 0.0)
             if _cancelled():
-                sess = voice.SESSIONS.interrupt(sid, detail="cancelled during STT")
+                sess = _finish_interrupted("cancelled during STT")
                 yield {"state": "INTERRUPTED", "interrupted": True, "session": sess, "done": True}
                 return
             transcript = (res.get("text") or "").strip()
@@ -1906,7 +1914,7 @@ def voice_stream(body):
                 if tts_exec:
                     for _s, f in pending_tts:
                         f.cancel()
-                sess = voice.SESSIONS.interrupt(sid, detail="barge-in")
+                sess = _finish_interrupted("barge-in")
                 yield {"state": "INTERRUPTED", "interrupted": True, "session": sess, "done": True}
                 return
 
@@ -1917,7 +1925,7 @@ def voice_stream(body):
             if tts_exec:
                 for out_ev in _drain_completed(wait_all=True):
                     if _cancelled():
-                        sess = voice.SESSIONS.interrupt(sid, detail="barge-in during TTS")
+                        sess = _finish_interrupted("barge-in during TTS")
                         yield {"state": "INTERRUPTED", "interrupted": True, "session": sess, "done": True}
                         return
                     yield out_ev
@@ -1931,7 +1939,11 @@ def voice_stream(body):
         full_reply = "".join(reply_parts).strip()
         total_ms = round((time.monotonic() - t_turn0) * 1000, 1)
         next_st = "LISTENING" if b.get("continuous") else "IDLE"
-        sess = voice.SESSIONS.transition(sid, next_st, detail="turn complete", active_run_id="")
+        cur_after = voice.SESSIONS.get_session(sid)
+        if not cur_after or cur_after.get("active_run_id") in ("", run_id):
+            sess = voice.SESSIONS.transition(sid, next_st, detail="turn complete", active_run_id="")
+        else:
+            sess = cur_after
         try:
             hud.record_trace("voice_turn", ok=bool(full_reply), ms=total_ms, detail=used_model)
         except Exception:
@@ -1956,7 +1968,9 @@ def voice_stream(body):
         }
     except Exception as e:
         try:
-            sess = voice.SESSIONS.transition(sid, "ERROR", detail=str(e)[:80], error=str(e), active_run_id="")
+            cur_err = voice.SESSIONS.get_session(sid)
+            if not cur_err or cur_err.get("active_run_id") in ("", run_id):
+                sess = voice.SESSIONS.transition(sid, "ERROR", detail=str(e)[:80], error=str(e), active_run_id="")
         except Exception:
             pass
         yield {"error": str(e), "state": "ERROR", "session": sess, "done": True}
