@@ -1378,7 +1378,8 @@ def opencode_chat_config():
     path = _state("opencode-chat.json")
     new = json.dumps(cfg, indent=2)
     try:
-        same = open(path, encoding="utf-8").read() == new
+        with open(path, encoding="utf-8") as cf:
+            same = cf.read() == new
     except OSError:
         same = False
     if not same:
@@ -1492,7 +1493,8 @@ def _opencode_stream_iter(model, messages, timeout):
 
 def settings():
     try:
-        return json.load(open(SETTINGS, encoding="utf-8"))
+        with open(SETTINGS, encoding="utf-8") as sf:
+            return json.load(sf)
     except (OSError, ValueError):
         return {}
 
@@ -1521,7 +1523,8 @@ def opencode_config():
     models would run with a truncated 4096-token context.
     """
     try:
-        cfg = json.load(open(os.path.join(BASE, "opencode.base.json"), encoding="utf-8"))
+        with open(os.path.join(BASE, "opencode.base.json"), encoding="utf-8") as bf:
+            cfg = json.load(bf)
     except (OSError, ValueError):
         cfg = {"$schema": "https://opencode.ai/config.json"}
     have = ollama_models() if ollama_up() else {}
@@ -1538,7 +1541,8 @@ def opencode_config():
     path = _state("opencode.json")
     new = json.dumps(cfg, indent=2)
     try:
-        same = open(path, encoding="utf-8").read() == new
+        with open(path, encoding="utf-8") as pf:
+            same = pf.read() == new
     except OSError:
         same = False
     if not same:
@@ -1550,6 +1554,8 @@ def opencode_config():
 
 # ------------------------------------------------------------------ hardware / profiles / custom / usage
 _GPU_CACHE = {"at": 0.0, "data": None}
+_GPU_LOCK = threading.Lock()
+_VRAM_ALLOCATIONS = {}
 _USAGE_LOCK = threading.Lock()
 
 PROFILES = {
@@ -1563,11 +1569,31 @@ PROFILES = {
 }
 
 
+def gpu_reserve_mb():
+    """Configured GPU VRAM headroom (MiB) reserved to prevent OOM on RTX 3070 Ti 8GB systems."""
+    raw = os.environ.get("AGX_GPU_RESERVE_MB", "").strip()
+    if raw:
+        try:
+            return max(256, int(raw))
+        except ValueError:
+            pass
+    try:
+        return max(256, int((settings() or {}).get("gpu_reserve_mb", 768)))
+    except (TypeError, ValueError):
+        return 768
+
+
 def gpu_stats(ttl=5.0):
-    """Inspect NVIDIA GPU VRAM/utilization/temp (RTX 3070 Ti 8GB aware) with TTL cache."""
+    """Inspect NVIDIA GPU VRAM/utilization/temp (RTX 3070 Ti 8GB aware) with thread-safe TTL cache."""
     now = time.time()
-    if now - _GPU_CACHE["at"] < ttl and _GPU_CACHE["data"] is not None:
-        return dict(_GPU_CACHE["data"])
+    with _GPU_LOCK:
+        if ttl > 0 and (now - _GPU_CACHE["at"]) < ttl and _GPU_CACHE["data"] is not None:
+            info = dict(_GPU_CACHE["data"])
+            info["reserve_mb"] = gpu_reserve_mb()
+            info["tracked_voice_mb"] = sum(
+                int(v.get("est_mb") or 0) for v in _VRAM_ALLOCATIONS.values() if v.get("device") == "cuda"
+            )
+            return info
     try:
         r = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu",
@@ -1587,11 +1613,137 @@ def gpu_stats(ttl=5.0):
             "util_pct": int(float(parts[4])),
             "temp_c": int(float(parts[5])),
         }
-        _GPU_CACHE["at"] = now
-        _GPU_CACHE["data"] = info
-        return dict(info)
+        with _GPU_LOCK:
+            _GPU_CACHE["at"] = time.time()
+            _GPU_CACHE["data"] = dict(info)
+            info["reserve_mb"] = gpu_reserve_mb()
+            info["tracked_voice_mb"] = sum(
+                int(v.get("est_mb") or 0) for v in _VRAM_ALLOCATIONS.values() if v.get("device") == "cuda"
+            )
+        return info
     except Exception:
         return None
+
+
+def register_vram_allocation(component, model, est_mb, device="cuda", unload_cb=None):
+    """Track an active local resident model (e.g., voice_stt, voice_tts) under central GPU governance."""
+    comp = str(component or "").strip()
+    if not comp:
+        return {}
+    rec = {
+        "component": comp,
+        "model": str(model or ""),
+        "est_mb": max(0, int(est_mb or 0)),
+        "device": str(device or "cpu"),
+        "unload_cb": unload_cb,
+        "last_used": time.time(),
+    }
+    with _GPU_LOCK:
+        _VRAM_ALLOCATIONS[comp] = rec
+        _GPU_CACHE["at"] = 0.0
+    return {k: v for k, v in rec.items() if k != "unload_cb"}
+
+
+def release_vram_allocation(component):
+    """Remove a tracked local model allocation and invalidate cached GPU free memory."""
+    comp = str(component or "").strip()
+    with _GPU_LOCK:
+        removed = _VRAM_ALLOCATIONS.pop(comp, None)
+        _GPU_CACHE["at"] = 0.0
+    return removed is not None
+
+
+def vram_allocations():
+    """Return active non-Ollama + Ollama VRAM allocations without exposing callbacks."""
+    with _GPU_LOCK:
+        local_rows = {
+            k: {
+                "component": v["component"],
+                "model": v["model"],
+                "est_mb": v["est_mb"],
+                "device": v["device"],
+                "last_used": v["last_used"],
+            }
+            for k, v in _VRAM_ALLOCATIONS.items()
+        }
+    return {"components": local_rows, "ollama": ollama_loaded()}
+
+
+def unload_ollama_model(model_name):
+    """Ask Ollama to unload a loaded model cleanly (keep_alive=0) to reclaim GPU VRAM."""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return False
+    try:
+        _http(OLLAMA + "/api/generate", {"model": clean, "keep_alive": 0, "stream": False}, timeout=5)
+        with _GPU_LOCK:
+            _GPU_CACHE["at"] = 0.0
+        return True
+    except ProviderError:
+        return False
+
+
+def ensure_vram_headroom(need_mb, exclude_components=(), allow_unload_ollama=True):
+    """Verify or free sufficient RTX 3070 Ti VRAM before loading a CUDA component; recommend CPU fallback if tight."""
+    need = max(0, int(need_mb or 0))
+    reserve = gpu_reserve_mb()
+    excl = set(exclude_components or ())
+    gpu = gpu_stats(ttl=0)
+    if not gpu:
+        return {
+            "ok": False, "gpu_present": False, "device_recommendation": "cpu",
+            "free_mb": 0, "need_mb": need, "reserve_mb": reserve, "unloaded": [],
+            "reason": "no NVIDIA GPU telemetry available",
+        }
+    total_mb = int(gpu.get("vram_total_mb") or 0)
+    max_cap_env = os.environ.get("AGX_GPU_MAX_MB", "").strip()
+    effective_free = int(gpu.get("vram_free_mb") or 0)
+    if max_cap_env.isdigit() and int(max_cap_env) > 0:
+        effective_free = min(effective_free, max(0, int(max_cap_env) - int(gpu.get("vram_used_mb") or 0)))
+
+    unloaded = []
+    if effective_free < (need + reserve):
+        # 1. Evict least-recently-used non-excluded resident voice components first
+        with _GPU_LOCK:
+            victims = sorted(
+                (v for k, v in _VRAM_ALLOCATIONS.items() if k not in excl and v.get("device") == "cuda" and callable(v.get("unload_cb"))),
+                key=lambda x: x.get("last_used", 0),
+            )
+        for v in victims:
+            try:
+                v["unload_cb"]()
+                unloaded.append(f"{v['component']}:{v['model']}")
+            except Exception:
+                pass
+            release_vram_allocation(v["component"])
+            gpu = gpu_stats(ttl=0) or gpu
+            effective_free = int(gpu.get("vram_free_mb") or 0)
+            if effective_free >= (need + reserve):
+                break
+
+    if effective_free < (need + reserve) and allow_unload_ollama:
+        # 2. Evict currently resident Ollama weights cleanly (Ollama reloads on next demand)
+        for om in ollama_loaded():
+            if unload_ollama_model(om["name"]):
+                unloaded.append(f"ollama:{om['name']}")
+                time.sleep(0.15)
+                gpu = gpu_stats(ttl=0) or gpu
+                effective_free = int(gpu.get("vram_free_mb") or 0)
+                if effective_free >= (need + reserve):
+                    break
+
+    fits = (effective_free >= (need + reserve)) if total_mb > 0 else False
+    return {
+        "ok": fits,
+        "gpu_present": True,
+        "device_recommendation": "cuda" if fits else "cpu",
+        "free_mb": effective_free,
+        "total_mb": total_mb,
+        "need_mb": need,
+        "reserve_mb": reserve,
+        "unloaded": unloaded,
+        "reason": "" if fits else f"insufficient VRAM ({effective_free} MiB free < {need + reserve} MiB required incl. {reserve} MiB reserve)",
+    }
 
 
 def ollama_loaded():
@@ -1619,26 +1771,34 @@ def _model_param_billions(model_name):
 
 
 def vram_budget_ok(model_name, min_headroom_mb=768):
-    """Respect RTX 3070 Ti 8GB VRAM limits: inspect actual size_mb + loaded models before scheduling."""
+    """Respect RTX 3070 Ti 8GB VRAM limits: inspect actual size_mb, loaded Ollama models, and resident voice allocations."""
     clean = re.sub(r":latest$", "", str(model_name or ""))
     loaded = ollama_loaded()
     if any(clean == m["name"] for m in loaded):
         return True
+    reserve = max(int(min_headroom_mb or 0), gpu_reserve_mb())
+    with _GPU_LOCK:
+        voice_cuda_mb = sum(
+            int(v.get("est_mb") or 0) for v in _VRAM_ALLOCATIONS.values() if v.get("device") == "cuda"
+        )
     meta = ollama_model_meta().get(clean) or {}
     size_mb = int(meta.get("size_mb") or 0)
     gpu = gpu_stats()
     if size_mb > 0:
         est_need_mb = int(size_mb * 1.15)
         if not gpu:
-            return len(loaded) == 0 and size_mb <= 7500
-        return gpu.get("vram_free_mb", 0) >= max(min_headroom_mb, est_need_mb)
+            return len(loaded) == 0 and (size_mb + voice_cuda_mb) <= 7500
+        return gpu.get("vram_free_mb", 0) >= (est_need_mb + reserve)
     b = _model_param_billions(model_name)
     if b <= 0 or b <= 8.5:
+        if gpu and voice_cuda_mb > 0:
+            est_small = int((b or 4.0) * 680)
+            return gpu.get("vram_free_mb", 0) >= (est_small + reserve)
         return True
     if not gpu:
-        return len(loaded) == 0
+        return len(loaded) == 0 and voice_cuda_mb == 0
     est_need_mb = int(b * 680)
-    return gpu.get("vram_free_mb", 0) >= max(min_headroom_mb, est_need_mb)
+    return gpu.get("vram_free_mb", 0) >= (est_need_mb + reserve)
 
 
 def is_offline():
@@ -1714,7 +1874,11 @@ def add_custom_provider(pid, label, url, env_name="", api_key="", models_list=No
     if api_key and env:
         os.environ[env] = str(api_key).strip()
         try:
-            existing = open(CONFIG, encoding="utf-8").read().splitlines() if os.path.isfile(CONFIG) else []
+            if os.path.isfile(CONFIG):
+                with open(CONFIG, encoding="utf-8") as cf:
+                    existing = cf.read().splitlines()
+            else:
+                existing = []
             kept = [l for l in existing if not re.match(rf"\s*(?:export\s+)?{re.escape(env)}=", l)]
             kept.append(f"{env}={str(api_key).strip()}")
             with open(CONFIG, "w", encoding="utf-8") as f:
@@ -1756,6 +1920,8 @@ def profiles():
         "agent_models": _load("agent-models.json", {}),
         "offline_mode": is_offline(),
         "gpu": gpu_stats(),
+        "gpu_reserve_mb": gpu_reserve_mb(),
+        "vram_allocations": vram_allocations(),
     }
 
 
@@ -1925,6 +2091,8 @@ def status():
         "opencode": oc,
         "offline_mode": is_offline(),
         "gpu": gpu_stats(),
+        "gpu_reserve_mb": gpu_reserve_mb(),
+        "vram_allocations": vram_allocations(),
         "local_models": local_meta,
         "loaded_models": ollama_loaded() if local_meta else [],
         "usage": usage_summary().get("totals", {}),

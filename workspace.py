@@ -29,7 +29,8 @@ SEE_DEFAULT = ("Describe what this image shows. If it is a user interface, list 
 
 def _load(name):
     try:
-        return json.load(open(providers._state(name), encoding="utf-8"))
+        with open(providers._state(name), encoding="utf-8") as f:
+            return json.load(f)
     except (OSError, ValueError):
         return {}
 
@@ -117,7 +118,8 @@ def _clean_messages(messages):
 def _image_part(data_url):
     p = images.path_for(os.path.basename(data_url)) if str(data_url).startswith("/media/") else None
     if p:
-        raw = open(p, "rb").read()
+        with open(p, "rb") as imf:
+            raw = imf.read()
         data_url = (f"data:image/{images._sniff(raw).replace('jpg', 'jpeg')};base64,"
                     + base64.b64encode(raw).decode())
     m = IMAGE_RE.match(data_url or "")
@@ -529,7 +531,8 @@ def save_key(body):
         return {"ok": False, "msg": f"{cfg['label']} keys start with {cfg['prefix']}"}
     var = cfg["env"]
     try:
-        lines = open(CONFIG, encoding="utf-8").read().splitlines()
+        with open(CONFIG, encoding="utf-8") as cf:
+            lines = cf.read().splitlines()
     except FileNotFoundError:
         lines = []
     # Replace any earlier line for this variable, commented or not, as

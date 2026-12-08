@@ -25,8 +25,18 @@ def _db_path():
 
 
 def _open(path=None):
-    conn = sqlite3.connect(path or _db_path(), timeout=10)
+    target = path or _db_path()
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    conn = sqlite3.connect(target, timeout=15)
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+    except sqlite3.DatabaseError:
+        conn.close()
+        raise
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS memories (
@@ -561,4 +571,85 @@ def list_task_contexts(project=None, limit=20, db_path=None):
             "updated_at": r["updated_at"],
         })
     return out
+
+
+def check_integrity(repair=False, db_path=None):
+    """Verify SQLite B-tree + FTS5 integrity and optionally rebuild the FTS5 index cleanly."""
+    target = db_path or _db_path()
+    try:
+        conn = _open(target)
+    except sqlite3.DatabaseError as e:
+        return {"ok": False, "path": target, "error": str(e)}
+    try:
+        rows = conn.execute("PRAGMA integrity_check;").fetchall()
+        msgs = [r[0] for r in rows]
+        ok = len(msgs) == 1 and str(msgs[0]).lower() == "ok"
+        fts_ok = True
+        fts_err = ""
+        try:
+            conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('integrity-check');")
+        except sqlite3.DatabaseError as fe:
+            fts_ok = False
+            fts_err = str(fe)
+            if repair:
+                conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
+                conn.commit()
+                fts_ok = True
+                fts_err = "rebuilt"
+        return {
+            "ok": ok and fts_ok,
+            "path": target,
+            "sqlite_integrity": msgs,
+            "fts_ok": fts_ok,
+            "fts_note": fts_err,
+        }
+    finally:
+        conn.close()
+
+
+def backup_memory(dest_path=None, db_path=None):
+    """Create a consistent online SQLite backup copy (safe under active WAL writes)."""
+    src_path = db_path or _db_path()
+    if not dest_path:
+        bdir = os.path.join(os.path.dirname(os.path.abspath(src_path)), "backups")
+        os.makedirs(bdir, exist_ok=True)
+        dest_path = os.path.join(bdir, time.strftime("memory_os-%Y%m%d-%H%M%S.db"))
+    else:
+        os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+    tmp = dest_path + ".tmp"
+    src = _open(src_path)
+    try:
+        dst = sqlite3.connect(tmp, timeout=15)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+        os.replace(tmp, dest_path)
+    finally:
+        src.close()
+    return {"ok": True, "backup_path": dest_path, "size": os.path.getsize(dest_path)}
+
+
+def restore_memory(src_path, db_path=None):
+    """Validate an existing backup DB and atomically restore it over the active memory database."""
+    if not src_path or not os.path.isfile(src_path):
+        return {"ok": False, "error": f"backup not found: {src_path}"}
+    target = db_path or _db_path()
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    src = sqlite3.connect(src_path, timeout=15)
+    try:
+        chk = src.execute("PRAGMA integrity_check;").fetchone()
+        if not chk or str(chk[0]).lower() != "ok":
+            return {"ok": False, "error": f"backup integrity check failed: {chk}"}
+        dst = sqlite3.connect(target, timeout=15)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    check_integrity(repair=True, db_path=target)
+    security.audit_event("memory_restored", {"src": src_path, "target": target}, ok=True, actor="memory_os", risk="medium")
+    return {"ok": True, "restored_to": target, "from": src_path}
+
 

@@ -189,7 +189,10 @@ class Gateway(unittest.TestCase):
             for t in ("write_file", "edit_file", "run_command", "run_code"):
                 self.assertNotIn(t, seen["tools"])
             self.assertEqual(sent.call_args[0], (7, "**hi** there"))
-            saved = [json.load(open(os.path.join(chats, f))) for f in os.listdir(chats)]
+            saved = []
+            for f in os.listdir(chats):
+                with open(os.path.join(chats, f), encoding="utf-8") as fh:
+                    saved.append(json.load(fh))
             self.assertEqual(saved[0]["source"], "telegram")
         finally:
             shutil.rmtree(chats, ignore_errors=True)
@@ -221,13 +224,10 @@ class Gateway(unittest.TestCase):
         self.assertNotIn("<", sent[0])
 
     def test_only_one_gateway_runs(self):
-        first = open(os.path.join(self.tmp, ".gateway.lock"), "w")
         import fcntl
-        fcntl.flock(first, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
+        with open(os.path.join(self.tmp, ".gateway.lock"), "w", encoding="utf-8") as first:
+            fcntl.flock(first, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertIn("already running", tgbot.serve())
-        finally:
-            first.close()
 
 
 if __name__ == "__main__":

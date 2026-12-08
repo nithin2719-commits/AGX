@@ -302,7 +302,8 @@ def _image_out(meta, body, base):
     if body.get("response_format") == "url":
         item = {"url": base + meta["url"]}
     else:
-        item = {"b64_json": base64.b64encode(open(meta["path"], "rb").read()).decode()}
+        with open(meta["path"], "rb") as img_f:
+            item = {"b64_json": base64.b64encode(img_f.read()).decode()}
     item["revised_prompt"] = meta.get("final_prompt") or meta.get("prompt")
     return dict(item, agx={k: meta.get(k) for k in ("id", "url", "engine", "model", "width",
                                                      "height", "seed", "seconds")})

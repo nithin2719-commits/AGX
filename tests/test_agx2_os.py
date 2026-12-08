@@ -194,7 +194,8 @@ class TestAGX2OS(unittest.TestCase):
         # Write 24-byte global header + 1 packet record (16 + 4 bytes)
         ghdr = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
         phdr = struct.pack("<IIII", 1, 0, 4, 4) + b"\x45\x00\x00\x20"
-        open(pcap_file, "wb").write(ghdr + phdr)
+        with open(pcap_file, "wb") as pf:
+            pf.write(ghdr + phdr)
         with mock.patch("workspaces_os.shutil.which", return_value=None):
             forens = workspaces_os.cyber_inspect_artifact(pcap_file)
         self.assertTrue(forens["ok"])

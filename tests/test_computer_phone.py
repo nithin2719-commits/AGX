@@ -56,7 +56,8 @@ class ComputerControls(unittest.TestCase):
     def test_screenshot_lands_across_filesystems(self):
         with tempfile.TemporaryDirectory() as d:
             shot = os.path.join(d, "shot.png")
-            open(shot, "wb").write(b"png")
+            with open(shot, "wb") as sf:
+                sf.write(b"png")
             import errno
             def no_cross(a, b):
                 raise OSError(errno.EXDEV, "Invalid cross-device link")
@@ -330,10 +331,13 @@ class FreeUpSpace(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cache = os.path.join(d, "yay")
             os.makedirs(os.path.join(cache, "pkg", "src"))
-            open(os.path.join(cache, "pkg", "src", "a.tar"), "w").write("x" * 100)
-            open(os.path.join(cache, "top.log"), "w").write("y")
+            with open(os.path.join(cache, "pkg", "src", "a.tar"), "w", encoding="utf-8") as f:
+                f.write("x" * 100)
+            with open(os.path.join(cache, "top.log"), "w", encoding="utf-8") as f:
+                f.write("y")
             outside = os.path.join(d, "keep.txt")
-            open(outside, "w").write("keep")
+            with open(outside, "w", encoding="utf-8") as f:
+                f.write("keep")
             os.symlink(outside, os.path.join(cache, "link"))         # a link inside: removed, its target kept
             with mock.patch.dict(workspace.SPACE_CLEAN, {"yay": ("AUR build cache", "yay", cache)}):
                 self.assertTrue(workspace.space_clean({"key": "yay"})["ok"])

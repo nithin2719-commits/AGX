@@ -442,7 +442,8 @@ def remix(image, change, engine="auto", aspect=None, source="web"):
         p = path_for(os.path.basename(image))
         if not p:
             raise ImageError("that image is not in the gallery")
-        raw = open(p, "rb").read()
+        with open(p, "rb") as img_f:
+            raw = img_f.read()
         image = f"data:image/{_sniff(raw).replace('jpg', 'jpeg')};base64," + base64.b64encode(raw).decode()
     m = re.match(r"^data:image/[\w.+-]+;base64,(.+)$", image or "", re.S)
     if not m:

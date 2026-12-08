@@ -2397,7 +2397,9 @@ if __name__ == "__main__":
     if a[:1] == ["search"] and len(a) > 1:
         print(json.dumps(web_search(" ".join(a[1:])), indent=1))
     elif a[:1] == ["run"] and len(a) > 2:
-        print(json.dumps(run_code(a[1], open(a[2]).read()), indent=1))
+        with open(a[2], encoding="utf-8") as sf:
+            src = sf.read()
+        print(json.dumps(run_code(a[1], src), indent=1))
     elif a[:1] == ["skills"]:
         for k, v in skills().items():
             print(f"{k:16} {v['description']}")

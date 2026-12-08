@@ -19,7 +19,8 @@ CATALOG = os.path.join(BASE, "mcp-catalog.json")
 
 def catalog():
     try:
-        return json.load(open(CATALOG))
+        with open(CATALOG, encoding="utf-8") as f:
+            return json.load(f)
     except Exception:
         return {}
 
@@ -30,7 +31,8 @@ def proj_mcp(proj):
 
 def load(proj):
     try:
-        return json.load(open(proj_mcp(proj)))
+        with open(proj_mcp(proj), encoding="utf-8") as f:
+            return json.load(f)
     except Exception:
         return {"mcpServers": {}}
 
@@ -45,7 +47,8 @@ def enable(proj, sid):
         return f"no such server: {sid}"
     cfg = load(proj)
     cfg.setdefault("mcpServers", {})[sid] = cat[sid]["server"]
-    json.dump(cfg, open(proj_mcp(proj), "w"), indent=2)
+    with open(proj_mcp(proj), "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
     return f"enabled {sid} for {os.path.basename(proj)}"
 
 
@@ -53,7 +56,8 @@ def disable(proj, sid):
     cfg = load(proj)
     if sid in cfg.get("mcpServers", {}):
         del cfg["mcpServers"][sid]
-        json.dump(cfg, open(proj_mcp(proj), "w"), indent=2)
+        with open(proj_mcp(proj), "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
         return f"disabled {sid}"
     return f"{sid} was not enabled"
 

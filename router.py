@@ -76,7 +76,8 @@ def mem(proj):
 
 def read(p, limit=8000):
     try:
-        return open(p, encoding="utf-8", errors="replace").read()[:limit]
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return f.read()[:limit]
     except OSError:
         return ""
 
@@ -103,7 +104,8 @@ def classify(proj):
     bl = os.path.join(mem(proj), "backlog.md")
     if not os.path.exists(bl):
         sys.exit(f"no backlog at {bl}")
-    lines = open(bl, encoding="utf-8").read().splitlines()
+    with open(bl, encoding="utf-8") as f:
+        lines = f.read().splitlines()
     todo = [(i, l) for i, l in enumerate(lines)
             if l.startswith("- [ ] ") and not re.match(r"- \[ \] \((S|L)\) ", l)]
     if not todo:
@@ -129,7 +131,8 @@ def classify(proj):
         tag = verdict.get(idx, "L")
         lines[line_no] = f"- [ ] ({tag}) " + line[6:]
         n += 1
-    open(bl, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    with open(bl, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
     s = sum(1 for v in verdict.values() if v == "S")
     print(f"[{model}] tagged {n} task(s): {s} small, {n-s} large")
 
@@ -145,7 +148,8 @@ def do_small(proj):
     """Do the next (S) task with a free model and commit it."""
     proj = os.path.abspath(proj)
     bl = os.path.join(mem(proj), "backlog.md")
-    lines = open(bl, encoding="utf-8").read().splitlines()
+    with open(bl, encoding="utf-8") as f:
+        lines = f.read().splitlines()
     target = next((i for i, l in enumerate(lines) if l.startswith("- [ ] (S) ")), None)
     if target is None:
         print("no small tasks waiting (run: router.py classify <project>)")
@@ -180,7 +184,8 @@ def do_small(proj):
                   f"{body.count(chr(10))} lines): {rel}")
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        open(dest, "w", encoding="utf-8").write(body.rstrip() + "\n")
+        with open(dest, "w", encoding="utf-8") as df:
+            df.write(body.rstrip() + "\n")
         written.append(rel)
         print(f"  wrote {rel}")
     if not written:
@@ -188,7 +193,8 @@ def do_small(proj):
         return
 
     lines[target] = "- [x] (S) " + task
-    open(bl, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    with open(bl, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
     with open(os.path.join(mem(proj), "PROGRESS.md"), "a", encoding="utf-8") as f:
         f.write(f"- router({model.split('/')[-1]}) | {task} | files: {', '.join(written)}\n")
     subprocess.run(["git", "-C", proj, "add", "-A"], capture_output=True)
@@ -214,7 +220,8 @@ def see(args):
     parts = [{"type": "text", "text": question}]
     for path in images:
         mime = mimetypes.guess_type(path)[0] or "image/png"
-        data = base64.b64encode(open(path, "rb").read()).decode()
+        with open(path, "rb") as imf:
+            data = base64.b64encode(imf.read()).decode()
         parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}})
     try:
         out, model = providers.chat([{"role": "user", "content": parts}], tier="vision")

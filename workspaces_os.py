@@ -108,7 +108,8 @@ def _research_file():
 def research_notes(action="list", title="", url="", summary="", tags=None, note_id=""):
     path = _research_file()
     try:
-        rows = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as rf:
+            rows = json.load(rf)
         if not isinstance(rows, list):
             rows = []
     except (OSError, ValueError):
@@ -190,7 +191,8 @@ def cyber_hash(value, is_file=False):
         p = os.path.abspath(os.path.expanduser(value or ""))
         if not os.path.isfile(p):
             return {"ok": False, "error": "file not found"}
-        data = open(p, "rb").read(20_000_000)
+        with open(p, "rb") as hf:
+            data = hf.read(20_000_000)
     else:
         raw = (value or "").strip()
         guesses = []
@@ -306,7 +308,8 @@ def cyber_inspect_artifact(path):
     p = os.path.abspath(os.path.expanduser(path or ""))
     if not os.path.isfile(p):
         return {"ok": False, "error": "artifact file not found"}
-    data = open(p, "rb").read(10_000_000)
+    with open(p, "rb") as af:
+        data = af.read(10_000_000)
     pcap = _pcap_summary(data)
     strings = re.findall(rb"[\x20-\x7e]{6,120}", data[:500_000])
     exif_out = ""
@@ -342,7 +345,8 @@ def cyber_analyze_logs(text_or_path, limit=40):
     """Extract error patterns, HTTP statuses, auth failures, and IP frequencies from logs."""
     raw = text_or_path or ""
     if len(raw) < 260 and os.path.isfile(os.path.expanduser(raw)):
-        raw = open(os.path.expanduser(raw), encoding="utf-8", errors="replace").read(1_000_000)
+        with open(os.path.expanduser(raw), encoding="utf-8", errors="replace") as lf:
+            raw = lf.read(1_000_000)
     lines = raw.splitlines()
     errs = [l[:220] for l in lines if re.search(r"\b(error|fail|denied|unauthorized|exception|traceback|invalid|40[134]|50\d)\b", l, re.I)]
     ips = Counter(re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", raw))
@@ -362,7 +366,8 @@ def cyber_challenges(action="list", cid="", name="", category="misc", status="op
     os.makedirs(d, exist_ok=True)
     fp = os.path.join(d, "challenges.json")
     try:
-        rows = json.load(open(fp, encoding="utf-8"))
+        with open(fp, encoding="utf-8") as cf:
+            rows = json.load(cf)
         if not isinstance(rows, list):
             rows = []
     except (OSError, ValueError):
@@ -459,7 +464,8 @@ def _personal_file():
 def _load_personal():
     default = {"tasks": [], "notes": [], "preferences": {}}
     try:
-        d = json.load(open(_personal_file(), encoding="utf-8"))
+        with open(_personal_file(), encoding="utf-8") as pf:
+            d = json.load(pf)
         if isinstance(d, dict):
             default.update(d)
     except (OSError, ValueError):

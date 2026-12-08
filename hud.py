@@ -38,7 +38,11 @@ APP_ALIASES = {
 }
 
 _ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]+$")
-_VALID_VOICE_STATES = {"idle", "listening", "thinking", "speaking", "error", "offline", "starting"}
+_VALID_VOICE_STATES = {
+    "idle", "connecting", "listening", "speech_detected", "transcribing",
+    "thinking", "speaking", "interrupted", "recovering", "error",
+    "closed", "offline", "starting",
+}
 _TRACE_LOCK = threading.Lock()
 _RECENT_TRACES = []
 
@@ -335,9 +339,14 @@ def _sys_metrics():
         for base in ("/sys/class/power_supply/BAT0", "/sys/class/power_supply/BAT1"):
             cap = os.path.join(base, "capacity")
             if os.path.isfile(cap):
-                out["battery"] = int(open(cap).read().strip())
+                with open(cap, encoding="utf-8") as cf:
+                    out["battery"] = int(cf.read().strip())
                 st_f = os.path.join(base, "status")
-                out["power_status"] = open(st_f).read().strip() if os.path.isfile(st_f) else ""
+                if os.path.isfile(st_f):
+                    with open(st_f, encoding="utf-8") as sf:
+                        out["power_status"] = sf.read().strip()
+                else:
+                    out["power_status"] = ""
                 break
     except Exception:
         pass
@@ -361,7 +370,7 @@ def snapshot():
     ext_ok = False
     try:
         import browser
-        ext_ok = browser.ext_connected()
+        ext_ok = browser.ext_connected_local() if hasattr(browser, "ext_connected_local") else browser.ext_connected()
     except Exception:
         pass
 

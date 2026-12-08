@@ -838,10 +838,11 @@ def serve(stop=None):
     address or webhook is needed. Only one gateway runs per AGX (a lock file),
     and Telegram itself allows only one reader per bot."""
     os.makedirs(STATE, exist_ok=True)
-    held = open(_path(".gateway.lock"), "w")
+    held = open(_path(".gateway.lock"), "w", encoding="utf-8")
     try:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
+        held.close()
         return "another gateway is already running"
     set_profile()
     offset, wait = None, 1
@@ -850,6 +851,7 @@ def serve(stop=None):
         return _read(stop, offset, wait)
     finally:
         GATEWAY.clear()
+        held.close()
 
 
 def _read(stop, offset, wait):

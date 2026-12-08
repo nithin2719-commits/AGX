@@ -47,6 +47,9 @@ def _open(db_file):
     os.makedirs(os.path.dirname(db_file), exist_ok=True)
     conn = sqlite3.connect(db_file, timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS docs ("
         "path TEXT PRIMARY KEY, mtime REAL, size INTEGER, kind TEXT, chunks INTEGER, indexed_at REAL)"

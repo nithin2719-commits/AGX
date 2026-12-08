@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import re
+import threading
 import time
 
 import agent
@@ -232,14 +233,16 @@ def _adapt_plan(step, ans, raw_res, steps, step_map, done_ids, goal, rid):
     return added
 
 
-def _default_step_runner(step, prompt, approve=None, cwd=None, project=None):
-    """Default AGX agent runner honoring agent permissions, policy, and profile routing."""
+def _default_step_runner(step, prompt, approve=None, cwd=None, project=None, run_id=""):
+    """Default AGX agent runner honoring agent permissions, policy, cancellation, and profile routing."""
     spec = agentsys.get_agent(step["agent"]) or {}
     tools = list(step.get("tools") or [])
     allow_w = bool(step.get("allow_write", spec.get("allow_write")))
     allow_e = bool(step.get("allow_exec", spec.get("allow_exec")))
 
     def scoped_approve(tool_name, args):
+        if run_id and security.is_cancelled(run_id):
+            return False
         ok, _ = security.check_tool_policy(
             tool_name, args, allowed_tools=tools if tools else None,
             allow_write=allow_w, allow_exec=allow_e, approve=approve,
@@ -253,6 +256,8 @@ def _default_step_runner(step, prompt, approve=None, cwd=None, project=None):
     for ev, val in agent.run(
         msgs, tools=tools, approve=scoped_approve, cwd=cwd, max_steps=6, project=project, quick=quick
     ):
+        if run_id and security.is_cancelled(run_id):
+            return {"answer": "".join(text_parts).strip(), "steps": steps_log, "error": "cancelled", "model": model_used, "cancelled": True}
         if ev == "model":
             model_used = val or (mcfg.get("model") or "")
         elif ev == "delta":
@@ -403,6 +408,7 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
     awaiting_approval = ""
     cancelled = False
     failed = False
+    state_lock = threading.Lock()
     t_run_start = time.time()
 
     def run_single(step):
@@ -410,14 +416,15 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
         role = step["agent"]
         if security.is_cancelled(rid):
             return False, "", "cancelled", {"cancelled": True}
-        findings_for_handoff = [
-            {"agent": step_map[d]["agent"], "claim": str(outputs.get(d, ""))[:300]}
-            for d in (step.get("depends_on") or []) if d in outputs and d in step_map
-        ]
-        dep_ctx = "\n\n".join(
-            f"[From {step_map[d]['agent']}/{d}]:\n{str(outputs.get(d, ''))[:1800]}"
-            for d in (step.get("depends_on") or []) if d in outputs and d in step_map
-        )
+        with state_lock:
+            findings_for_handoff = [
+                {"agent": step_map[d]["agent"], "claim": str(outputs.get(d, ""))[:300]}
+                for d in (step.get("depends_on") or []) if d in outputs and d in step_map
+            ]
+            dep_ctx = "\n\n".join(
+                f"[From {step_map[d]['agent']}/{d}]:\n{str(outputs.get(d, ''))[:1800]}"
+                for d in (step.get("depends_on") or []) if d in outputs and d in step_map
+            )
         if step.get("depends_on") and findings_for_handoff:
             agentsys.handoff(step_map[step["depends_on"][0]]["agent"], role, rid, plan.get("goal", ""), findings=findings_for_handoff)
         base_prompt = (
@@ -436,10 +443,13 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
             prompt = base_prompt if attempt == 0 else (
                 base_prompt + f"\n\nPrevious attempt #{attempt} failed verification ({last_err}). Fix the specific gap and return complete verified output."
             )
+            call_kw = {"approve": approve, "cwd": cwd, "project": proj or None}
+            if run_fn is _default_step_runner:
+                call_kw["run_id"] = rid
             try:
                 res = security.run_with_timeout(
                     run_fn, float(step.get("timeout_s") or step_timeout),
-                    step, prompt, approve=approve, cwd=cwd, project=proj or None,
+                    step, prompt, **call_kw,
                 )
             except TimeoutError as te:
                 res = {"answer": "", "error": str(te), "steps": [], "model": ""}
@@ -447,25 +457,28 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
                 res = {"answer": "", "error": str(exc), "steps": [], "model": ""}
             t1 = time.time()
             dt_ms = (t1 - t0) * 1000.0
+            if isinstance(res, dict) and res.get("cancelled"):
+                return False, "", "cancelled", {"cancelled": True}
             ans = (res.get("answer") or "").strip() if isinstance(res, dict) else ""
             ok, reason = verify_output(step, ans, res if isinstance(res, dict) else {})
             model_used = (res.get("model") or "") if isinstance(res, dict) else ""
             tools_used = list(res.get("steps") or []) if isinstance(res, dict) else []
             agentsys.record_agent_perf(role, ok=ok, duration_ms=dt_ms, error="" if ok else reason,
                                        task=step["title"], run_id=rid, model=model_used)
-            timeline.append({
-                "step_id": sid,
-                "title": step["title"],
-                "agent": role,
-                "attempt": attempt + 1,
-                "started_at": round(t0, 3),
-                "ended_at": round(t1, 3),
-                "duration_ms": round(dt_ms, 1),
-                "model": model_used,
-                "tools": tools_used,
-                "ok": ok,
-                "error": "" if ok else reason,
-            })
+            with state_lock:
+                timeline.append({
+                    "step_id": sid,
+                    "title": step["title"],
+                    "agent": role,
+                    "attempt": attempt + 1,
+                    "started_at": round(t0, 3),
+                    "ended_at": round(t1, 3),
+                    "duration_ms": round(dt_ms, 1),
+                    "model": model_used,
+                    "tools": tools_used,
+                    "ok": ok,
+                    "error": "" if ok else reason,
+                })
             if ok:
                 agentsys.send_message(role, "supervisor", f"completed:{sid}", ans[:800], run_id=rid)
                 agentsys.record_finding(rid, role, ans[:700], evidence=tools_used[:5], topic=sid, verdict="ok")

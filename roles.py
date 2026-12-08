@@ -76,7 +76,8 @@ def one_liner(role):
     if not p:
         return ""
     try:
-        txt = open(p, encoding="utf-8", errors="replace").read(4000)
+        with open(p, encoding="utf-8", errors="replace") as f:
+            txt = f.read(4000)
     except OSError:
         return ""
     m = re.search(r"^description:\s*(.+)$", txt, re.M)
@@ -94,7 +95,8 @@ def definition(role, limit=4000):
     if not p:
         return ""
     try:
-        return open(p, encoding="utf-8", errors="replace").read()[:limit]
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return f.read()[:limit]
     except OSError:
         return ""
 
@@ -105,7 +107,8 @@ def roles_file(proj):
 
 def get(proj):
     try:
-        return json.load(open(roles_file(proj)))
+        with open(roles_file(proj), encoding="utf-8") as f:
+            return json.load(f)
     except Exception:
         return {"claude": "", "agy": ""}
 
@@ -113,7 +116,8 @@ def get(proj):
 def set_roles(proj, claude_role, agy_role):
     d = {"claude": claude_role or "", "agy": agy_role or ""}
     os.makedirs(os.path.dirname(roles_file(proj)), exist_ok=True)
-    json.dump(d, open(roles_file(proj), "w"), indent=2)
+    with open(roles_file(proj), "w", encoding="utf-8") as f:
+        json.dump(d, f, indent=2)
     return d
 
 

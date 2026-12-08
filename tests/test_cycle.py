@@ -20,7 +20,8 @@ class CycleCount(unittest.TestCase):
     meeting was ever held. Run its real count line on a few backlogs."""
 
     def count(self, text):
-        line = next(l.strip() for l in open(os.path.join(HERE, "cycle.sh"), encoding="utf-8") if l.strip().startswith("LEFT="))
+        with open(os.path.join(HERE, "cycle.sh"), encoding="utf-8") as cf:
+            line = next(l.strip() for l in cf if l.strip().startswith("LEFT="))
         line = line.split("   #")[0]                     # its trailing comment would swallow the rest
         with tempfile.TemporaryDirectory() as d:
             bl = os.path.join(d, "backlog.md")

@@ -395,18 +395,18 @@ def scheduler(every=30):
     scheduler runs at a time (a second dashboard, say a test copy, does not
     start routines twice)."""
     os.makedirs(ROUTINES, exist_ok=True)
-    held = open(os.path.join(ROUTINES, ".scheduler.lock"), "w")
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return
-    while True:
+    with open(os.path.join(ROUTINES, ".scheduler.lock"), "w", encoding="utf-8") as held:
         try:
-            for r in due():
-                threading.Thread(target=run_now, args=(r["slug"],), daemon=True).start()
-        except Exception:
-            pass                                    # one bad routine never stops the others
-        time.sleep(every)
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        while True:
+            try:
+                for r in due():
+                    threading.Thread(target=run_now, args=(r["slug"],), daemon=True).start()
+            except Exception:
+                pass                                    # one bad routine never stops the others
+            time.sleep(every)
 
 
 def start_scheduler():

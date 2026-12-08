@@ -109,6 +109,7 @@ def save_workflow(wf):
         "schedule_spec": wf.get("schedule_spec") or (prev or {}).get("schedule_spec"),
         "next_run": wf.get("next_run") or (prev or {}).get("next_run"),
         "condition": str(wf.get("condition") or "")[:200],
+        "requires_approval": bool(wf.get("requires_approval", (prev or {}).get("requires_approval", False))),
         "approved": bool(wf.get("approved", (prev or {}).get("approved", False))),
         "approved_at": float(wf.get("approved_at") or (prev or {}).get("approved_at") or 0.0),
         "version": next_ver,
@@ -381,7 +382,8 @@ def run_workflow(wf_or_id, goal="", approve=None, runner=None, cwd=None, project
     wf = get_workflow(wf_or_id) if isinstance(wf_or_id, str) else wf_or_id
     if not wf:
         return {"ok": False, "error": f"workflow not found: {wf_or_id}"}
-    if require_approval and not wf.get("approved") and wf.get("id") not in TEMPLATES:
+    need_approval = bool(require_approval or wf.get("requires_approval"))
+    if need_approval and not wf.get("approved") and wf.get("id") not in TEMPLATES:
         return {
             "ok": False,
             "awaiting_approval": True,
@@ -405,15 +407,25 @@ def run_workflow(wf_or_id, goal="", approve=None, runner=None, cwd=None, project
             ),
             "condition": n.get("condition", ""),
             "retry_max": int(n.get("retry_max", 1)),
+            "optional": bool(n.get("optional", False)),
+            "required": bool(n.get("required", not n.get("optional", False))),
         })
 
     base_runner = runner or supervisor._default_step_runner
     observed_outputs = {}
     skipped_nodes = []
+    failed_required_nodes = []
 
     def gated_runner(step, prompt, **kw):
         sid = step["id"]
-        cond = step.get("condition") or node_meta.get(sid, {}).get("condition") or ""
+        meta = node_meta.get(sid, {})
+        # If an upstream dependency failed, this node cannot falsely succeed.
+        for dep in (step.get("depends_on") or []):
+            if dep in failed_required_nodes:
+                err_msg = f"upstream required node '{dep}' failed"
+                failed_required_nodes.append(sid)
+                return {"answer": "", "error": err_msg, "steps": []}
+        cond = step.get("condition") or meta.get("condition") or ""
         if cond and not _eval_node_condition(cond, step.get("depends_on"), observed_outputs):
             if sid not in skipped_nodes:
                 skipped_nodes.append(sid)
@@ -421,8 +433,11 @@ def run_workflow(wf_or_id, goal="", approve=None, runner=None, cwd=None, project
             observed_outputs[sid] = out_msg
             return {"answer": out_msg, "skipped": True, "error": "", "steps": []}
         res = base_runner(step, prompt, **kw)
-        if isinstance(res, dict) and res.get("answer"):
-            observed_outputs[sid] = res["answer"]
+        if isinstance(res, dict):
+            if res.get("answer"):
+                observed_outputs[sid] = res["answer"]
+            if res.get("error") and not meta.get("optional", False) and sid not in failed_required_nodes:
+                failed_required_nodes.append(sid)
         return res
 
     t0 = time.time()
@@ -430,6 +445,16 @@ def run_workflow(wf_or_id, goal="", approve=None, runner=None, cwd=None, project
     plan = {"plan_id": rid, "goal": g, "project": project or "", "steps": steps}
     res = supervisor.execute_plan(plan, approve=approve, runner=gated_runner, cwd=cwd, project=project,
                                   run_id=rid, pause_after=pause_after)
+    for st in res.get("steps") or []:
+        sid = st.get("id")
+        if st.get("status") == "failed" and not node_meta.get(sid, {}).get("optional", False):
+            if sid not in failed_required_nodes:
+                failed_required_nodes.append(sid)
+    if failed_required_nodes:
+        res["ok"] = False
+        if res.get("status") == "completed":
+            res["status"] = "failed"
+        res["failed_nodes"] = list(failed_required_nodes)
     res["workflow_id"] = wf.get("id")
     res["workflow_name"] = wf.get("name")
     res["version"] = int(wf.get("version") or 1)
@@ -442,9 +467,10 @@ def run_workflow(wf_or_id, goal="", approve=None, runner=None, cwd=None, project
         "status": res.get("status"),
         "ok": bool(res.get("ok")),
         "skipped_nodes": skipped_nodes,
+        "failed_nodes": failed_required_nodes,
         "duration_ms": round((time.time() - t0) * 1000.0, 1),
         "ts": time.time(),
     })
-    security.audit_event("workflow_run", {"workflow": wf.get("id"), "status": res.get("status"), "skipped": skipped_nodes}, ok=res.get("ok", False), actor="workflows")
+    security.audit_event("workflow_run", {"workflow": wf.get("id"), "status": res.get("status"), "skipped": skipped_nodes, "failed": failed_required_nodes}, ok=res.get("ok", False), actor="workflows")
     return res
 

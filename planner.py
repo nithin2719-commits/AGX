@@ -36,7 +36,8 @@ from crewai import Agent, Task, Crew, LLM  # noqa: E402
 
 def read(path, limit=6000):
     try:
-        return open(path, encoding="utf-8", errors="replace").read()[:limit]
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()[:limit]
     except OSError:
         return ""
 
@@ -157,7 +158,8 @@ def plan(proj, n=5):
         except Exception:
             pass
         parts += [f"## {label}", body or "(no output)", ""]
-    open(disc_path, "w", encoding="utf-8").write("\n".join(parts))
+    with open(disc_path, "w", encoding="utf-8") as df:
+        df.write("\n".join(parts))
 
     tasks = [l.strip() for l in out.splitlines() if l.strip().startswith("- [ ]")]
     if not tasks:

@@ -315,17 +315,17 @@ def poll_once(now=None):
 
 def watcher_loop(every=20):
     os.makedirs(WATCHERS, exist_ok=True)
-    held = open(os.path.join(WATCHERS, ".watcher.lock"), "w")
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return
-    while True:
+    with open(os.path.join(WATCHERS, ".watcher.lock"), "w", encoding="utf-8") as held:
         try:
-            poll_once()
-        except Exception:
-            pass
-        time.sleep(every)
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        while True:
+            try:
+                poll_once()
+            except Exception:
+                pass
+            time.sleep(every)
 
 
 def start_watchers():
