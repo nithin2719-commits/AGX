@@ -74,7 +74,9 @@ class VoiceUnitTests(unittest.TestCase):
         self.assertIn(b"RIFFdemo", captured["body"])
 
     def test_synthesize_fallback_chain(self):
-        with patch.object(voice, "_tts_edge_bytes", side_effect=RuntimeError("no edge")), \
+        with patch.object(voice, "_kokoro_ready", return_value=False), \
+             patch.object(voice, "_piper_ready", return_value=False), \
+             patch.object(voice, "_tts_edge_bytes", side_effect=RuntimeError("no edge")), \
              patch.object(voice, "_tts_groq_bytes", side_effect=RuntimeError("terms")), \
              patch.object(voice, "_tts_espeak_bytes", return_value=(b"WAV", "audio/wav", "wav")):
             data, mime, ext = voice.synthesize("hello world")

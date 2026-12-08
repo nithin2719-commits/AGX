@@ -13,7 +13,9 @@ Zero hard external dependencies at import time:
 - Playback: interruptible `mpv`, `ffplay`, `paplay`, or `aplay`.
 """
 import asyncio
+import ctypes
 from dataclasses import dataclass, field
+import glob
 import importlib.util
 import io
 import json
@@ -34,42 +36,150 @@ import urllib.request
 import uuid
 import wave
 
+import gc
+
 import providers
 
 GROQ_STT_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_TTS_URL = "https://api.groq.com/openai/v1/audio/speech"
+DEFAULT_MODELS_DIR = os.path.expanduser(
+    os.environ.get("AGX_MODELS_DIR") or "~/.local/share/agx/models"
+)
+DEFAULT_LOCAL_STT_MODEL = os.environ.get("AGX_WHISPER_MODEL", "small.en")
 DEFAULT_STT_MODEL = os.environ.get("AGX_STT_MODEL", "whisper-large-v3")
 DEFAULT_STT_FALLBACK_MODEL = "whisper-large-v3-turbo"
 DEFAULT_STT_LANGUAGE = os.environ.get("AGX_STT_LANG", "en")
 DEFAULT_STT_PROMPT = (
     "AGX personal AI assistant voice conversation. Terms: AGX, Hyprland, Ollama, "
-    "VRAM, RTX 3070 Ti, Groq, Git, Python, TypeScript, Arch Linux, Command Center."
+    "Faster-Whisper, Kokoro, CUDA, RTX 3070 Ti, VRAM, Groq, Git, Python, TypeScript, "
+    "Arch Linux, PipeWire, Command Center, pytest, systemd."
 )
 DEFAULT_EDGE_VOICE = os.environ.get("AGX_VOICE_EDGE", "en-US-AriaNeural")
 DEFAULT_GROQ_VOICE = os.environ.get("AGX_VOICE_GROQ", "autumn")
 DEFAULT_PIPER_VOICE = os.environ.get("AGX_VOICE_PIPER", "")
 DEFAULT_KOKORO_VOICE = os.environ.get("AGX_VOICE_KOKORO", "af_heart")
+DEFAULT_KOKORO_MODEL = os.environ.get("AGX_KOKORO_VARIANT", "kokoro-v1.0.int8")
 WAKE_WORDS = tuple(w.strip().lower() for w in os.environ.get("AGX_WAKE_WORDS", "agx,hey agx,computer").split(",") if w.strip())
 ACTIVATION_MODES = ("push_to_talk", "wake_word", "continuous", "text_fallback")
+VERBOSITY_MODES = ("concise", "balanced", "detailed")
 
 VOICE_SYSTEM = (
-    "You are AGX in live voice mode. Reply in concise, natural spoken sentences "
-    "(1 to 3 sentences unless the user asks for detail). Do not use markdown "
-    "tables, bullet symbols, or code fences unless specifically asked for code."
+    "You are AGX in live conversational voice mode. Answer naturally in concise spoken "
+    "sentences (1 to 3 sentences unless detail is requested). Adapt depth to the user's "
+    "question, avoid repetitive greetings or filler, read paths or commands clearly when "
+    "needed, and never claim a tool or task succeeded before execution confirms it. "
+    "Do not use markdown tables, bullet symbols, code fences, or citation brackets unless explicitly asked."
 )
+
+VOICE_SYSTEM_BY_VERBOSITY = {
+    "concise": VOICE_SYSTEM,
+    "balanced": (
+        "You are AGX in live conversational voice mode. Answer naturally in clear spoken "
+        "paragraphs (2 to 5 sentences) tailored to technical accuracy. Avoid repetitive greetings "
+        "and avoid reading long structured dumps verbatim. Never claim an action succeeded before it runs."
+    ),
+    "detailed": (
+        "You are AGX in live conversational voice mode. Give thorough, clear spoken technical "
+        "explanations organized logically without markdown tables, raw URLs, or citation brackets. "
+        "Confirm actual results accurately."
+    ),
+}
+
+VOICE_STATES = (
+    "IDLE",
+    "CONNECTING",
+    "LISTENING",
+    "SPEECH_DETECTED",
+    "TRANSCRIBING",
+    "THINKING",
+    "SPEAKING",
+    "INTERRUPTED",
+    "RECOVERING",
+    "ERROR",
+    "CLOSED",
+)
+
+_VOICE_TRANSITIONS = {
+    "IDLE": {"CONNECTING", "LISTENING", "RECOVERING", "ERROR", "CLOSED"},
+    "CONNECTING": {"LISTENING", "IDLE", "RECOVERING", "ERROR", "CLOSED"},
+    "LISTENING": {"SPEECH_DETECTED", "TRANSCRIBING", "THINKING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
+    "SPEECH_DETECTED": {"TRANSCRIBING", "LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
+    "TRANSCRIBING": {"THINKING", "LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
+    "THINKING": {"SPEAKING", "LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
+    "SPEAKING": {"LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
+    "INTERRUPTED": {"LISTENING", "SPEECH_DETECTED", "TRANSCRIBING", "IDLE", "RECOVERING", "ERROR", "CLOSED"},
+    "RECOVERING": {"IDLE", "CONNECTING", "LISTENING", "ERROR", "CLOSED"},
+    "ERROR": {"RECOVERING", "IDLE", "CONNECTING", "LISTENING", "CLOSED"},
+    "CLOSED": {"CONNECTING", "RECOVERING", "IDLE"},
+}
+
+WHISPER_VRAM_EST_MB = {
+    "tiny.en": 260,
+    "tiny": 260,
+    "base.en": 350,
+    "base": 350,
+    "small.en": 650,
+    "small": 650,
+    "medium.en": 1650,
+    "medium": 1650,
+    "large-v3": 3400,
+    "large-v3-turbo": 1850,
+}
+
+KOKORO_VOICES = [
+    "af_heart", "af_bella", "af_nicole", "af_sarah", "af_sky",
+    "am_adam", "am_michael", "bf_emma", "bf_isabella", "bm_george", "bm_lewis",
+]
+EDGE_VOICES = ["en-US-AriaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural", "en-IN-NeerjaNeural"]
+GROQ_VOICES = ["autumn", "diana", "hannah", "austin", "daniel", "troy"]
+
+QWEN3_TTS_EVALUATION = {
+    "model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+    "enabled_by_default": False,
+    "reason": "Disabled by default: requires ~2.38 GB checkpoint plus PyTorch/torchaudio/transformers==4.57.3 (~3 GB) stack; Kokoro-82M INT8 (115 MB ONNX) leaves ~7.3 GB free VRAM for CUDA Whisper and Ollama.",
+    "license": "Apache-2.0",
+}
 
 
 def _voice_cfg_path():
     return os.path.join(providers.STATE, "voice_config.json")
 
 
+def _voice_session_path():
+    return os.path.join(providers.STATE, "voice_session.json")
+
+
+def _models_dir(cfg=None):
+    base = (cfg or {}).get("model_storage_path") or os.environ.get("AGX_MODELS_DIR") or DEFAULT_MODELS_DIR
+    return os.path.abspath(os.path.expanduser(str(base)))
+
+
 def voice_config():
     cfg = {
         "activation_mode": "push_to_talk",
-        "voice": DEFAULT_EDGE_VOICE,
-        "tts_engine": "auto",
+        "stt_provider": "auto",
         "stt_model": DEFAULT_STT_MODEL,
+        "local_stt_model": DEFAULT_LOCAL_STT_MODEL,
         "stt_language": DEFAULT_STT_LANGUAGE,
+        "tts_provider": "auto",
+        "tts_engine": "auto",
+        "tts_model": DEFAULT_KOKORO_MODEL,
+        "model_storage_path": _models_dir(),
+        "device": os.environ.get("AGX_VOICE_DEVICE", "auto"),
+        "compute_type": os.environ.get("AGX_VOICE_COMPUTE", "auto"),
+        "gpu_reserve_mb": providers.gpu_reserve_mb() if hasattr(providers, "gpu_reserve_mb") else 768,
+        "sample_rate": 16000,
+        "vad_threshold": 0.014,
+        "vad_threshold_pcm": 260.0,
+        "vad_silence_ms": 900,
+        "voice": DEFAULT_EDGE_VOICE,
+        "speech_rate": 1.0,
+        "verbosity": "concise",
+        "chunk_size": 140,
+        "offline_mode": False,
+        "cloud_fallback": True,
+        "session_timeout_s": 300,
+        "mic_device_id": "",
         "spoken_notifications": False,
         "offline_fallback": True,
     }
@@ -80,31 +190,338 @@ def voice_config():
             cfg.update(loaded)
     except (OSError, ValueError):
         pass
+    if cfg.get("tts_provider") and cfg["tts_provider"] != "auto" and cfg.get("tts_engine") == "auto":
+        cfg["tts_engine"] = cfg["tts_provider"]
+    if cfg.get("tts_engine") and cfg["tts_engine"] != "auto" and cfg.get("tts_provider") == "auto":
+        cfg["tts_provider"] = cfg["tts_engine"]
     return cfg
 
 
 def set_voice_config(updates):
     cfg = voice_config()
-    if "activation_mode" in updates and updates["activation_mode"] in ACTIVATION_MODES:
-        cfg["activation_mode"] = updates["activation_mode"]
-    for k in ("voice", "tts_engine", "stt_model", "stt_language", "spoken_notifications", "offline_fallback"):
-        if k in updates:
-            cfg[k] = updates[k]
+    u = dict(updates or {})
+    if "activation_mode" in u and u["activation_mode"] in ACTIVATION_MODES:
+        cfg["activation_mode"] = u["activation_mode"]
+    if "verbosity" in u and u["verbosity"] in VERBOSITY_MODES:
+        cfg["verbosity"] = u["verbosity"]
+    if "speech_rate" in u:
+        try:
+            cfg["speech_rate"] = round(max(0.6, min(1.8, float(u["speech_rate"]))), 2)
+        except (TypeError, ValueError):
+            pass
+    if "chunk_size" in u:
+        try:
+            cfg["chunk_size"] = max(60, min(400, int(u["chunk_size"])))
+        except (TypeError, ValueError):
+            pass
+    if "vad_silence_ms" in u:
+        try:
+            cfg["vad_silence_ms"] = max(350, min(3000, int(u["vad_silence_ms"])))
+        except (TypeError, ValueError):
+            pass
+    if "vad_threshold" in u:
+        try:
+            cfg["vad_threshold"] = round(max(0.004, min(0.25, float(u["vad_threshold"]))), 4)
+        except (TypeError, ValueError):
+            pass
+    if "vad_threshold_pcm" in u:
+        try:
+            cfg["vad_threshold_pcm"] = round(max(60.0, min(4000.0, float(u["vad_threshold_pcm"]))), 1)
+        except (TypeError, ValueError):
+            pass
+    if "gpu_reserve_mb" in u:
+        try:
+            cfg["gpu_reserve_mb"] = max(256, min(4096, int(u["gpu_reserve_mb"])))
+        except (TypeError, ValueError):
+            pass
+    if "session_timeout_s" in u:
+        try:
+            cfg["session_timeout_s"] = max(30, min(3600, int(u["session_timeout_s"])))
+        except (TypeError, ValueError):
+            pass
+    if "sample_rate" in u:
+        try:
+            sr = int(u["sample_rate"])
+            if sr in (8000, 16000, 22050, 24000, 44100, 48000):
+                cfg["sample_rate"] = sr
+        except (TypeError, ValueError):
+            pass
+    str_keys = (
+        "voice", "tts_engine", "tts_provider", "tts_model", "stt_provider",
+        "stt_model", "local_stt_model", "stt_language", "model_storage_path",
+        "device", "compute_type", "mic_device_id",
+    )
+    for k in str_keys:
+        if k in u and u[k] is not None:
+            cfg[k] = str(u[k]).strip()
+    if "tts_provider" in u and "tts_engine" not in u:
+        cfg["tts_engine"] = cfg["tts_provider"]
+    elif "tts_engine" in u and "tts_provider" not in u:
+        cfg["tts_provider"] = cfg["tts_engine"]
+    for bk in ("spoken_notifications", "offline_fallback", "offline_mode", "cloud_fallback"):
+        if bk in u:
+            cfg[bk] = bool(u[bk])
     os.makedirs(providers.STATE, exist_ok=True)
-    with open(_voice_cfg_path(), "w", encoding="utf-8") as f:
+    tmp = _voice_cfg_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
+    os.replace(tmp, _voice_cfg_path())
     return cfg
 
 
 def available_voices():
     return {
-        "edge-tts": ["en-US-AriaNeural", "en-US-GuyNeural", "en-GB-SoniaNeural", "en-IN-NeerjaNeural"],
-        "groq": ["autumn", "diana", "hannah", "austin", "daniel", "troy"],
-        "kokoro": ["af_heart", "af_bella", "am_adam", "bf_emma"],
+        "kokoro": list(KOKORO_VOICES),
+        "edge-tts": list(EDGE_VOICES),
+        "groq": list(GROQ_VOICES),
         "offline": ["espeak-ng"] if _which("espeak-ng", "espeak") else [],
-        "stt_models": ["whisper-large-v3", "whisper-large-v3-turbo", "faster-whisper"],
+        "stt_models": ["small.en", "medium.en", "large-v3", "whisper-large-v3", "whisper-large-v3-turbo"],
+        "tts_models": ["kokoro-v1.0.int8", "kokoro-v1.0"],
         "languages": ["en", "auto"],
     }
+
+
+class VoiceSessionError(RuntimeError):
+    pass
+
+
+class VoiceSessionManager:
+    """Explicit single-active conversational voice state machine with recovery & cancellation."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._sessions = {}
+        self._active_id = ""
+        self._load_persisted()
+
+    def _load_persisted(self):
+        try:
+            with open(_voice_session_path(), encoding="utf-8") as f:
+                snap = json.load(f)
+            if isinstance(snap, dict) and snap.get("session_id"):
+                st = str(snap.get("state") or "IDLE").upper()
+                if st not in VOICE_STATES:
+                    st = "IDLE"
+                if st not in ("IDLE", "CLOSED"):
+                    snap["recovered_from"] = st
+                    snap["state"] = "RECOVERING"
+                    snap["active_run_id"] = ""
+                    snap["updated_at"] = time.time()
+                self._sessions[snap["session_id"]] = snap
+                if snap["state"] != "CLOSED":
+                    self._active_id = snap["session_id"]
+        except (OSError, ValueError):
+            pass
+
+    def _persist(self, sess):
+        try:
+            os.makedirs(providers.STATE, exist_ok=True)
+            tmp = _voice_session_path() + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(sess, f, indent=2)
+            os.replace(tmp, _voice_session_path())
+        except OSError:
+            pass
+
+    def _sync_hud(self, state, detail="", level=0.0):
+        st_map = {
+            "IDLE": "idle",
+            "CONNECTING": "starting",
+            "LISTENING": "listening",
+            "SPEECH_DETECTED": "listening",
+            "TRANSCRIBING": "thinking",
+            "THINKING": "thinking",
+            "SPEAKING": "speaking",
+            "INTERRUPTED": "interrupted",
+            "RECOVERING": "recovering",
+            "ERROR": "error",
+            "CLOSED": "idle",
+        }
+        try:
+            import hud
+            hud.set_voice_state(st_map.get(state, "idle"), detail=detail, level=level)
+        except Exception:
+            pass
+        try:
+            import security
+            security.emit_os_event("voice.state", {"state": state, "detail": str(detail or "")[:100]}, agent="voice")
+        except Exception:
+            pass
+
+    def expire_stale(self):
+        cfg = voice_config()
+        ttl = float(cfg.get("session_timeout_s") or 300)
+        now = time.time()
+        closed_ids = []
+        with self._lock:
+            for sid, sess in list(self._sessions.items()):
+                if sess["state"] not in ("IDLE", "CLOSED") and (now - float(sess.get("updated_at") or 0)) > ttl:
+                    sess["state"] = "CLOSED"
+                    sess["close_reason"] = "session timeout"
+                    sess["updated_at"] = now
+                    if self._active_id == sid:
+                        self._active_id = ""
+                    closed_ids.append(sid)
+                    self._persist(sess)
+        if closed_ids:
+            self._sync_hud("CLOSED", detail="session timeout")
+        return closed_ids
+
+    def start_session(self, session_id=None, client_id="web", chat_id="", stt_model="", tts_model=""):
+        self.expire_stale()
+        now = time.time()
+        cfg = voice_config()
+        with self._lock:
+            if self._active_id and self._active_id in self._sessions:
+                prev = self._sessions[self._active_id]
+                if prev["state"] != "CLOSED" and (not session_id or self._active_id != session_id):
+                    prev["state"] = "CLOSED"
+                    prev["close_reason"] = "superseded by new session"
+                    prev["updated_at"] = now
+                    prev["epoch"] = int(prev.get("epoch", 0)) + 1
+            sid = str(session_id or f"vs_{int(now * 1000)}_{os.urandom(2).hex()}")[:64]
+            sess = self._sessions.get(sid)
+            if sess and sess.get("state") != "CLOSED":
+                prev_st = sess["state"]
+                sess["state"] = "RECOVERING" if prev_st != "IDLE" else "CONNECTING"
+                sess["updated_at"] = now
+            else:
+                sess = {
+                    "session_id": sid,
+                    "client_id": str(client_id or "web")[:40],
+                    "chat_id": str(chat_id or "")[:64],
+                    "state": "CONNECTING",
+                    "epoch": int(current_epoch()),
+                    "turns": 0,
+                    "barge_ins": 0,
+                    "paused": False,
+                    "muted": False,
+                    "active_run_id": "",
+                    "selected_stt_model": stt_model or cfg.get("local_stt_model") or cfg.get("stt_model"),
+                    "selected_tts_model": tts_model or cfg.get("tts_model") or "kokoro-v1.0.int8",
+                    "stt_device": cfg.get("device") or "auto",
+                    "last_partial": "",
+                    "last_transcript": "",
+                    "last_metrics": {},
+                    "error": "",
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            self._sessions[sid] = sess
+            self._active_id = sid
+            self._persist(sess)
+            snap = dict(sess)
+        self._sync_hud(snap["state"], detail=f"session {sid}")
+        return snap
+
+    def transition(self, session_id, new_state, detail="", error="", active_run_id=None, **meta):
+        target = str(new_state or "").upper()
+        if target not in VOICE_STATES:
+            raise VoiceSessionError(f"invalid voice session state: {target}")
+        now = time.time()
+        with self._lock:
+            sess = self._sessions.get(session_id)
+            if not sess:
+                sess = self.start_session(session_id=session_id)
+                sess = self._sessions[session_id]
+            cur = sess["state"]
+            if target != cur and target not in _VOICE_TRANSITIONS.get(cur, set()):
+                raise VoiceSessionError(f"invalid voice transition {cur} -> {target}")
+            sess["state"] = target
+            sess["updated_at"] = now
+            if error or target == "ERROR":
+                sess["error"] = str(error or detail or "")[:200]
+            elif target != "ERROR":
+                sess["error"] = ""
+            if active_run_id is not None:
+                sess["active_run_id"] = str(active_run_id or "")[:64]
+            for k, v in meta.items():
+                if v is not None:
+                    sess[k] = v
+            if target == "CLOSED" and self._active_id == session_id:
+                self._active_id = ""
+            self._persist(sess)
+            snap = dict(sess)
+        self._sync_hud(target, detail=detail or error)
+        return snap
+
+    def get_session(self, session_id=None):
+        self.expire_stale()
+        with self._lock:
+            sid = session_id or self._active_id
+            if not sid:
+                return None
+            s = self._sessions.get(sid)
+            return dict(s) if s else None
+
+    def recover_session(self, session_id=None):
+        with self._lock:
+            sid = session_id or self._active_id
+            sess = self._sessions.get(sid) if sid else None
+            if not sess:
+                return None
+            if sess["state"] in ("RECOVERING", "ERROR", "CONNECTING", "TRANSCRIBING", "THINKING", "SPEAKING", "SPEECH_DETECTED"):
+                sess["state"] = "LISTENING" if not sess.get("paused") else "IDLE"
+                sess["active_run_id"] = ""
+                sess["updated_at"] = time.time()
+                self._persist(sess)
+            snap = dict(sess)
+        self._sync_hud(snap["state"], detail="recovered")
+        return snap
+
+    def interrupt(self, session_id=None, reason="barge-in"):
+        run_id = ""
+        with self._lock:
+            sid = session_id or self._active_id
+            sess = self._sessions.get(sid) if sid else None
+            if sess:
+                sess["barge_ins"] = int(sess.get("barge_ins", 0)) + 1
+                run_id = sess.get("active_run_id") or ""
+                if sess["state"] != "CLOSED":
+                    sess["state"] = "INTERRUPTED"
+                sess["updated_at"] = time.time()
+                self._persist(sess)
+        killed = stop_speaking()
+        if run_id:
+            try:
+                import security
+                security.request_cancel(run_id, reason=reason)
+            except Exception:
+                pass
+        with self._lock:
+            sess = self._sessions.get(sid) if sid else None
+            if sess:
+                sess["epoch"] = current_epoch()
+                sess["active_run_id"] = ""
+                self._persist(sess)
+                snap = dict(sess)
+            else:
+                snap = {"session_id": sid or "", "state": "INTERRUPTED", "epoch": current_epoch()}
+        self._sync_hud("INTERRUPTED", detail=reason)
+        return {"ok": True, "stopped": bool(killed), "epoch": current_epoch(), "session": snap}
+
+    def close_session(self, session_id=None, reason="ended"):
+        sid = session_id or self._active_id
+        if sid:
+            self.interrupt(sid, reason=reason)
+        with self._lock:
+            sess = self._sessions.get(sid) if sid else None
+            if sess:
+                sess["state"] = "CLOSED"
+                sess["close_reason"] = reason
+                sess["active_run_id"] = ""
+                sess["updated_at"] = time.time()
+                self._persist(sess)
+                snap = dict(sess)
+            else:
+                snap = None
+            if self._active_id == sid:
+                self._active_id = ""
+        self._sync_hud("CLOSED", detail=reason)
+        return {"ok": True, "session": snap}
+
+
+SESSIONS = VoiceSessionManager()
 
 
 # ------------------------------------------------------------------ Pipecat-style duplex frames
@@ -198,6 +615,11 @@ def _has_pkg(name):
         return False
 
 
+def _voice_offline(cfg=None):
+    c = cfg or voice_config()
+    return bool(c.get("offline_mode")) or (providers.is_offline() if hasattr(providers, "is_offline") else False)
+
+
 def _has_edge_tts():
     return bool(shutil.which("edge-tts")) or _has_pkg("edge_tts")
 
@@ -215,7 +637,8 @@ def _piper_ready():
 
 
 def _kokoro_ready():
-    return bool(os.environ.get("AGX_KOKORO_MODEL") and (_has_pkg("kokoro") or _has_pkg("kokoro_onnx")))
+    mp, _vp = _kokoro_paths()
+    return bool(mp and (_has_pkg("kokoro") or _has_pkg("kokoro_onnx")))
 
 
 def _has_silero_vad():
@@ -231,8 +654,120 @@ def _wyoming_url(kind="stt"):
     return (os.environ.get(env) or "").strip()
 
 
+def list_installed_models(cfg=None):
+    """Inspect external speech model directory (~/.local/share/agx/models) and return installed assets."""
+    c = cfg or voice_config()
+    base = _models_dir(c)
+    manifest_p = os.path.join(base, "manifest.json")
+    manifest = {}
+    try:
+        with open(manifest_p, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (OSError, ValueError):
+        manifest = {}
+
+    whisper_dir = os.path.join(base, "whisper")
+    whisper_installed = {}
+    if os.path.isdir(whisper_dir):
+        for name in sorted(os.listdir(whisper_dir)):
+            p = os.path.join(whisper_dir, name)
+            if os.path.isdir(p) and os.path.isfile(os.path.join(p, "model.bin")):
+                total = 0
+                for root, _dirs, files in os.walk(p):
+                    for fn in files:
+                        try:
+                            total += os.path.getsize(os.path.join(root, fn))
+                        except OSError:
+                            pass
+                whisper_installed[name] = {
+                    "path": p,
+                    "bytes": total,
+                    "est_vram_mb": WHISPER_VRAM_EST_MB.get(name, 650),
+                }
+
+    kokoro_dir = os.path.join(base, "kokoro")
+    kokoro_installed = {}
+    if os.path.isdir(kokoro_dir):
+        for fn in sorted(os.listdir(kokoro_dir)):
+            fp = os.path.join(kokoro_dir, fn)
+            if os.path.isfile(fp) and fn.endswith((".onnx", ".bin")):
+                try:
+                    sz = os.path.getsize(fp)
+                except OSError:
+                    sz = 0
+                kokoro_installed[fn] = {"path": fp, "bytes": sz}
+
+    return {
+        "models_dir": base,
+        "manifest_path": manifest_p if os.path.isfile(manifest_p) else "",
+        "manifest": manifest,
+        "whisper": whisper_installed,
+        "kokoro": kokoro_installed,
+    }
+
+
+def model_status():
+    """Return full AGX 3.1 voice model inventory, active loaded state, and GPU VRAM governor stats."""
+    cfg = voice_config()
+    inv = list_installed_models(cfg)
+    km, kv = _kokoro_paths(cfg)
+    w_req = cfg.get("local_stt_model") or DEFAULT_LOCAL_STT_MODEL
+    w_path = local_whisper_path(w_req, cfg=cfg)
+    return {
+        "models_dir": inv["models_dir"],
+        "installed": inv,
+        "stt": {
+            "provider": cfg.get("stt_provider", "auto"),
+            "configured_local_model": w_req,
+            "configured_cloud_model": cfg.get("stt_model", DEFAULT_STT_MODEL),
+            "local_path": w_path,
+            "local_ready": bool(_has_faster_whisper() and w_path),
+            "loaded": _WHISPER_MODEL is not None,
+            "loaded_meta": dict(_WHISPER_META) if _WHISPER_MODEL is not None else {},
+            "est_vram_mb": WHISPER_VRAM_EST_MB.get(w_req, 650),
+        },
+        "tts": {
+            "provider": cfg.get("tts_provider", "auto"),
+            "configured_model": cfg.get("tts_model", DEFAULT_KOKORO_MODEL),
+            "kokoro_model": km,
+            "kokoro_voices": kv,
+            "kokoro_ready": _kokoro_ready(),
+            "loaded": _KOKORO_INST is not None,
+            "est_vram_mb": 0,
+            "qwen3_tts": dict(QWEN3_TTS_EVALUATION),
+        },
+        "gpu": providers.gpu_stats() if hasattr(providers, "gpu_stats") else None,
+        "vram_allocations": providers.vram_allocations() if hasattr(providers, "vram_allocations") else {},
+    }
+
+
+def health_check():
+    """Return structured voice subsystem readiness, device/CUDA state, and session diagnostics."""
+    st = status()
+    ms = model_status()
+    cuda_libs = _preload_cuda_libs()
+    sess = SESSIONS.get_session()
+    stt_ok = bool(st.get("stt_engines"))
+    tts_ok = bool(st.get("tts"))
+    return {
+        "ok": stt_ok and tts_ok,
+        "stt_ready": stt_ok,
+        "tts_ready": tts_ok,
+        "local_first_ready": bool(ms["stt"]["local_ready"] and ms["tts"]["kokoro_ready"]),
+        "offline_mode": _voice_offline(),
+        "cuda_libs_loaded": len(cuda_libs),
+        "session": sess,
+        "status": st,
+        "models": ms,
+        "timestamp": time.time(),
+    }
+
+
 def status():
-    """Return a dict describing available recording, VAD, wake-word, STT, TTS, and playback backends."""
+    """Return a dict describing available recording, VAD, wake-word, STT, TTS, VRAM, and session state."""
+    cfg = voice_config()
+    offline = _voice_offline(cfg)
+    cloud_ok = (not offline) and bool(cfg.get("cloud_fallback", True))
     rec = _which("pw-record", "arecord", "ffmpeg")
     play = _which("mpv", "ffplay", "paplay", "aplay")
     groq_key = bool(providers.key_for("groq"))
@@ -251,7 +786,7 @@ def status():
         stt_chain.append("localai")
     if _wyoming_url("stt"):
         stt_chain.append("wyoming")
-    if groq_key:
+    if groq_key and cloud_ok:
         stt_chain.append(DEFAULT_STT_MODEL)
 
     tts_chain = []
@@ -263,9 +798,9 @@ def status():
         tts_chain.append("wyoming")
     if has_lai_tts:
         tts_chain.append("localai")
-    if edge:
+    if edge and cloud_ok:
         tts_chain.append("edge-tts")
-    if groq_key:
+    if groq_key and cloud_ok:
         tts_chain.append("groq")
     if espeak:
         tts_chain.append("espeak-ng")
@@ -276,6 +811,9 @@ def status():
         hud_st = hud.get_voice_state()
     except Exception:
         pass
+
+    gpu = providers.gpu_stats() if hasattr(providers, "gpu_stats") else None
+    sess = SESSIONS.get_session() if "SESSIONS" in globals() else {}
 
     return {
         "recorder": os.path.basename(rec) if rec else "",
@@ -289,6 +827,13 @@ def status():
         "wake_word": "openwakeword" if _has_openwakeword() else "phrase",
         "wake_words": list(WAKE_WORDS),
         "hud_state": hud_st.get("state") or "idle",
+        "offline": offline,
+        "gpu": gpu,
+        "local_stt_model": cfg.get("local_stt_model", DEFAULT_LOCAL_STT_MODEL),
+        "local_stt_ready": bool(_has_faster_whisper() and local_whisper_path(cfg.get("local_stt_model"), cfg=cfg)),
+        "kokoro_ready": _kokoro_ready(),
+        "voice_config": cfg,
+        "session": sess,
     }
 
 
@@ -308,18 +853,21 @@ def match_wake_word(text, words=WAKE_WORDS):
 
 
 def clean_for_speech(text):
-    """Strip markdown, URLs, and code blocks so TTS reads naturally."""
+    """Strip markdown, URLs, citations, debug markers, and code blocks so TTS reads naturally."""
     if not text:
         return ""
     s = re.sub(r"```[\s\S]*?```", " I put the code on screen. ", text)
     s = re.sub(r"`([^`]+)`", r"\1", s)
     s = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", s)
     s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"【[^】]*】", "", s)
+    s = re.sub(r"\[(?:tool|step|trace|source|cite|debug)[^\]]*\]", "", s, flags=re.I)
     s = re.sub(r"https?://\S+", "", s)
     s = re.sub(r"^#{1,6}\s+", "", s, flags=re.M)
     s = re.sub(r"[*_~>|]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
 
 
 def pcm_rms(pcm_bytes):
@@ -487,22 +1035,292 @@ def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=2
 
 _WHISPER_MODEL = None
 _WHISPER_LOCK = threading.Lock()
+_WHISPER_MODEL = None
+_WHISPER_KEY = None
+_WHISPER_META = {}
+_CUDA_LIBS = []
 
 
-def _stt_faster_whisper(audio_bytes, language="", filename="audio.wav"):
-    global _WHISPER_MODEL
+def _preload_cuda_libs():
+    """Preload PyPI nvidia-cublas-cu12 libraries so CTranslate2 finds libcublas.so.12 on CUDA 13 hosts."""
+    global _CUDA_LIBS
+    if _CUDA_LIBS:
+        return list(_CUDA_LIBS)
+    roots = list(sys.path)
+    repo_venv = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".venv", "lib")
+    if os.path.isdir(repo_venv):
+        roots.extend(glob.glob(os.path.join(repo_venv, "python*", "site-packages")))
+    loaded = []
+    seen = set()
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        pat = os.path.join(root, "nvidia", "cublas", "lib", "libcublas*.so.12")
+        for so in sorted(glob.glob(pat)):
+            if so in seen:
+                continue
+            seen.add(so)
+            try:
+                ctypes.CDLL(so, mode=ctypes.RTLD_GLOBAL)
+                loaded.append(so)
+            except OSError:
+                pass
+    _CUDA_LIBS = loaded
+    return list(_CUDA_LIBS)
+
+
+def local_whisper_path(model_name=None, cfg=None):
+    """Return local Faster-Whisper model directory if installed on disk, else ''."""
+    req = str(model_name or (cfg or voice_config()).get("local_stt_model") or DEFAULT_LOCAL_STT_MODEL).strip()
+    if not req:
+        return ""
+    if os.path.isdir(req) and os.path.isfile(os.path.join(req, "model.bin")):
+        return req
+    wdir = os.path.join(_models_dir(cfg), "whisper")
+    direct = os.path.join(wdir, req)
+    if os.path.isdir(direct) and os.path.isfile(os.path.join(direct, "model.bin")):
+        return direct
+    for snap in sorted(glob.glob(os.path.join(wdir, f"models--Systran--faster-whisper-{req}", "snapshots", "*"))):
+        if os.path.isdir(snap) and os.path.isfile(os.path.join(snap, "model.bin")):
+            return snap
+    return ""
+
+
+def unload_stt_model():
+    """Release cached Faster-Whisper model and its governor allocation."""
+    global _WHISPER_MODEL, _WHISPER_KEY, _WHISPER_META
     with _WHISPER_LOCK:
-        if _WHISPER_MODEL is None:
-            from faster_whisper import WhisperModel  # type: ignore
-            model_name = os.environ.get("AGX_WHISPER_MODEL", "base.en")
-            _WHISPER_MODEL = WhisperModel(model_name, device="cpu", compute_type="int8")
+        was_loaded = _WHISPER_MODEL is not None
+        _WHISPER_MODEL = None
+        _WHISPER_KEY = None
+        _WHISPER_META = {}
+    try:
+        providers.release_vram_allocation("voice_stt")
+    except Exception:
+        pass
+    if was_loaded:
+        gc.collect()
+    return was_loaded
+
+
+def unload_models():
+    """Unload both local STT and local TTS speech models (shutdown / VRAM relief)."""
+    u_stt = unload_stt_model()
+    u_tts = unload_tts_model()
+    return {"stt_unloaded": u_stt, "tts_unloaded": u_tts}
+
+
+def _resolve_whisper_spec(model=None, cfg=None):
+    c = cfg or voice_config()
+    req = str(model or os.environ.get("AGX_WHISPER_MODEL") or c.get("local_stt_model") or DEFAULT_LOCAL_STT_MODEL).strip()
+    if req.startswith("whisper-large"):
+        req = str(c.get("local_stt_model") or DEFAULT_LOCAL_STT_MODEL).strip()
+    est_mb = int(WHISPER_VRAM_EST_MB.get(req, 650))
+    local_dir = local_whisper_path(req, cfg=c)
+    return req, local_dir, est_mb
+
+
+def _load_whisper_model(model=None, cfg=None):
+    """Load or return cached Faster-Whisper model governed by RTX 3070 Ti VRAM headroom."""
+    global _WHISPER_MODEL, _WHISPER_KEY, _WHISPER_META
+    c = cfg or voice_config()
+    req, local_dir, est_mb = _resolve_whisper_spec(model=model, cfg=c)
+    offline = _voice_offline(c)
+    allow_hub = os.environ.get("AGX_WHISPER_ALLOW_HUB") == "1" and not offline
+    if not local_dir and not allow_hub:
+        raise FileNotFoundError(
+            f"Faster-Whisper model '{req}' is not installed under {os.path.join(_models_dir(c), 'whisper')}. "
+            f"Run scripts/install_voice_models.py --download --whisper {req}"
+        )
+    source = local_dir or req
+    req_dev = (os.environ.get("AGX_VOICE_DEVICE") or c.get("device") or "auto").strip().lower()
+    req_ctype = (os.environ.get("AGX_VOICE_COMPUTE") or c.get("compute_type") or "auto").strip().lower()
+
+    with _WHISPER_LOCK:
+        if _WHISPER_MODEL is not None and _WHISPER_KEY and _WHISPER_KEY[0] == source:
+            if req_dev == "auto" or _WHISPER_META.get("device") == req_dev:
+                return _WHISPER_MODEL, dict(_WHISPER_META)
+
+        from faster_whisper import WhisperModel  # type: ignore
+
+        dev = req_dev
+        reason = ""
+        if dev in ("auto", "cuda"):
+            _preload_cuda_libs()
+            headroom = providers.ensure_vram_headroom(
+                est_mb,
+                exclude_components=("voice_stt",),
+                allow_unload_ollama=True,
+            )
+            if headroom.get("gpu_present") and headroom.get("device_recommendation") == "cuda" and headroom.get("ok"):
+                dev = "cuda"
+                ctype = "int8_float16" if req_ctype == "auto" else req_ctype
+            else:
+                reason = headroom.get("reason") or "insufficient VRAM headroom"
+                if req_dev == "cuda":
+                    raise RuntimeError(f"Insufficient VRAM for Whisper '{req}' ({est_mb} MB needed): {reason}")
+                dev = "cpu"
+                ctype = "int8" if req_ctype == "auto" else req_ctype
+        else:
+            dev = "cpu"
+            ctype = "int8" if req_ctype == "auto" else req_ctype
+
+        # Release previous Whisper instance before loading a replacement
+        _WHISPER_MODEL = None
+        t0 = time.monotonic()
+        cpu_threads = min(8, os.cpu_count() or 4)
+        try:
+            inst = WhisperModel(
+                source,
+                device=dev,
+                compute_type=ctype,
+                cpu_threads=cpu_threads,
+                local_files_only=not allow_hub,
+            )
+        except Exception as cuda_err:
+            if dev == "cuda" and req_dev == "auto":
+                reason = f"CUDA init fallback ({cuda_err})"
+                dev = "cpu"
+                ctype = "int8"
+                inst = WhisperModel(
+                    source,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=cpu_threads,
+                    local_files_only=not allow_hub,
+                )
+            else:
+                raise
+
+        load_ms = round((time.monotonic() - t0) * 1000, 1)
+        alloc_mb = est_mb if dev == "cuda" else 0
+        _WHISPER_MODEL = inst
+        _WHISPER_KEY = (source, dev, ctype)
+        _WHISPER_META = {
+            "model": req,
+            "path": source,
+            "device": dev,
+            "compute_type": ctype,
+            "est_vram_mb": alloc_mb,
+            "load_ms": load_ms,
+            "fallback_reason": reason,
+        }
+        try:
+            providers.register_vram_allocation(
+                "voice_stt",
+                req,
+                alloc_mb,
+                device=dev,
+                unload_cb=unload_stt_model,
+            )
+        except Exception:
+            pass
+        return _WHISPER_MODEL, dict(_WHISPER_META)
+
+
+def _decode_audio_mono_16k(audio_bytes):
+    """Decode WAV (any rate/channels) or compressed audio into 16 kHz mono float32 ndarray."""
+    if not audio_bytes:
+        return None
+    try:
+        import numpy as np  # type: ignore
+    except ImportError:
+        return None
+
+    if audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+        try:
+            with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                nc = wf.getnchannels()
+                sw = wf.getsampwidth()
+                sr = wf.getframerate()
+                pcm = wf.readframes(wf.getnframes())
+            if not pcm:
+                return np.zeros((0,), dtype="float32")
+            if sw == 1:
+                samples = (np.frombuffer(pcm, dtype="uint8").astype("float32") - 128.0) / 128.0
+            elif sw == 2:
+                samples = np.frombuffer(pcm, dtype="<i2").astype("float32") / 32768.0
+            elif sw == 4:
+                samples = np.frombuffer(pcm, dtype="<i4").astype("float32") / 2147483648.0
+            else:
+                return None
+            if nc > 1:
+                samples = samples[: (len(samples) // nc) * nc].reshape(-1, nc).mean(axis=1)
+            if sr and sr != 16000 and len(samples) > 1:
+                ratio = float(sr) / 16000.0
+                out_n = max(1, int(len(samples) / ratio))
+                idx = np.arange(out_n, dtype="float32") * ratio
+                i0 = np.clip(np.floor(idx).astype("int64"), 0, len(samples) - 1)
+                i1 = np.clip(i0 + 1, 0, len(samples) - 1)
+                frac = idx - i0
+                samples = (samples[i0] * (1.0 - frac) + samples[i1] * frac).astype("float32")
+            return np.ascontiguousarray(samples, dtype="float32")
+        except Exception:
+            return None
+
+    try:
+        import av  # type: ignore
+        resampler = av.audio.resampler.AudioResampler(format="s16", layout="mono", rate=16000)
+        parts = []
+        with av.open(io.BytesIO(audio_bytes), mode="r") as container:
+            for frame in container.decode(audio=0):
+                for rf in resampler.resample(frame):
+                    parts.append(rf.to_ndarray().reshape(-1))
+            for rf in resampler.resample(None):
+                parts.append(rf.to_ndarray().reshape(-1))
+        if not parts:
+            return np.zeros((0,), dtype="float32")
+        pcm16 = np.concatenate(parts)
+        return np.ascontiguousarray(pcm16.astype("float32") / 32768.0)
+    except Exception:
+        return None
+
+
+def _stt_faster_whisper(audio_bytes, language="", filename="audio.wav", model=None,
+                        prompt=DEFAULT_STT_PROMPT, partial=False):
+    inst, _meta = _load_whisper_model(model=model)
+    lang = language or None
+    arr = _decode_audio_mono_16k(audio_bytes)
+    beam = 1 if partial else 3
+    best = 1 if partial else 3
+    vad = False if partial else True
+    kwargs = {
+        "language": lang,
+        "beam_size": beam,
+        "best_of": best,
+        "vad_filter": vad,
+        "condition_on_previous_text": False if partial else True,
+        "temperature": 0.0,
+    }
+    if prompt:
+        kwargs["initial_prompt"] = prompt[:440]
+
+    def _collect(segs):
+        kept = []
+        for s in segs:
+            txt = (getattr(s, "text", "") or "").strip()
+            if not txt:
+                continue
+            nsp = float(getattr(s, "no_speech_prob", 0.0) or 0.0)
+            alp = float(getattr(s, "avg_logprob", -0.2) or -0.2)
+            if nsp > 0.85 and alp < -1.25:
+                continue
+            kept.append(txt)
+        return " ".join(kept).strip()
+
+    if arr is not None:
+        if len(arr) < 400:
+            return ""
+        segs, _ = inst.transcribe(arr, **kwargs)
+        return _collect(segs)
+
     ext = os.path.splitext(filename)[1] or ".wav"
     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
         tf.write(audio_bytes)
         tmp = tf.name
     try:
-        segs, _ = _WHISPER_MODEL.transcribe(tmp, language=language or None, beam_size=3, vad_filter=True)
-        return " ".join((s.text or "").strip() for s in segs).strip()
+        segs, _ = inst.transcribe(tmp, **kwargs)
+        return _collect(segs)
     finally:
         try:
             os.unlink(tmp)
@@ -552,7 +1370,7 @@ def _multipart_audio_stt(url, api_key, model, audio_bytes, filename, content_typ
         + audio_bytes
         + f"\r\n--{boundary}--\r\n".encode()
     )
-    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "User-Agent": "agx/0.14"}
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "User-Agent": "agx/3.1"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=b"".join(parts), headers=headers)
@@ -650,7 +1468,8 @@ def _stt_localai(audio_bytes, filename="audio.wav", content_type="audio/wav", la
 
 _STT_PHANTOMS = {
     "thanks for watching", "thanks for watching!", "thank you for watching",
-    "thank you for watching.", "subtitles by the amara.org community",
+    "thank you for watching.", "please subscribe", "like and subscribe",
+    "subtitles by the amara.org community",
 }
 
 
@@ -675,52 +1494,162 @@ def _is_silent_wav(audio_bytes):
     return pcm_rms(pcm) < 12.0
 
 
-def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
-               model=None, language=None, engine="auto", prompt=DEFAULT_STT_PROMPT):
-    """Transcribe audio via local Whisper/LocalAI/Wyoming or Groq Whisper (`whisper-large-v3` -> `whisper-large-v3-turbo`)."""
+def warmup_models(load_stt=True, load_tts=True, cfg=None):
+    """Warm up installed local Whisper + Kokoro models and verify end-to-end audio/STT health."""
+    c = cfg or voice_config()
+    out = {"ok": True, "stt": {}, "tts": {}, "vram_before": providers.gpu_stats(ttl=0.0)}
+    sample_audio = b""
+    if load_tts:
+        try:
+            t0 = time.monotonic()
+            _k = _get_kokoro(c)
+            load_ms = round((time.monotonic() - t0) * 1000, 1)
+            t1 = time.monotonic()
+            sample_audio, _, _ = _tts_kokoro_bytes("AGX voice warmup check.", voice=c.get("voice") or DEFAULT_KOKORO_VOICE, speed=1.0)
+            synth_ms = round((time.monotonic() - t1) * 1000, 1)
+            out["tts"] = {"ok": bool(sample_audio), "engine": "kokoro", "load_ms": load_ms, "synth_ms": synth_ms, "wav_bytes": len(sample_audio)}
+        except Exception as e:
+            out["tts"] = {"ok": False, "error": str(e)}
+            out["ok"] = False
+
+    if load_stt:
+        try:
+            _inst, meta = _load_whisper_model(cfg=c)
+            trans_ms = None
+            transcript = ""
+            if sample_audio:
+                t2 = time.monotonic()
+                transcript = _stt_faster_whisper(sample_audio, language=c.get("stt_language") or "en")
+                trans_ms = round((time.monotonic() - t2) * 1000, 1)
+            out["stt"] = {
+                "ok": True,
+                "engine": "faster-whisper",
+                "model": meta.get("model"),
+                "device": meta.get("device"),
+                "compute_type": meta.get("compute_type"),
+                "load_ms": meta.get("load_ms"),
+                "transcribe_ms": trans_ms,
+                "transcript": transcript,
+            }
+        except Exception as e:
+            out["stt"] = {"ok": False, "error": str(e)}
+            out["ok"] = False
+    out["vram_after"] = providers.gpu_stats(ttl=0.0)
+    return out
+
+
+def transcribe_incremental(audio_bytes, partial=False, filename="audio.wav", content_type="audio/wav",
+                           model=None, language=None, engine="auto", prompt=DEFAULT_STT_PROMPT):
+    """Run incremental partial or final STT and return structured result + engine/latency telemetry."""
+    t0 = time.monotonic()
     if not audio_bytes or _is_silent_wav(audio_bytes):
-        return ""
+        return {"text": "", "final": not partial, "engine": "silence-gate", "model": "", "device": "", "ms": 0.0}
+
     cfg = voice_config()
-    stt_mod = str(model or cfg.get("stt_model") or DEFAULT_STT_MODEL)
     raw_lang = cfg.get("stt_language", DEFAULT_STT_LANGUAGE) if language is None else language
     lang = "" if str(raw_lang or "").strip().lower() in ("", "auto") else str(raw_lang).strip()
-    eng = (engine or "auto").lower()
-    if eng == "faster-whisper" or (eng in ("auto", "local") and _has_faster_whisper()):
+    eng = (engine if (engine and engine != "auto") else (cfg.get("stt_provider") or "auto")).lower()
+    offline = _voice_offline(cfg)
+    cloud_ok = (not offline) and bool(cfg.get("cloud_fallback", True))
+
+    req_model = str(model or "").strip()
+    local_mod = req_model if (req_model and not req_model.startswith("whisper-large")) else str(cfg.get("local_stt_model") or DEFAULT_LOCAL_STT_MODEL)
+    cloud_mod = req_model if req_model.startswith(("whisper-large", "distil-whisper")) else str(cfg.get("stt_model") or DEFAULT_STT_MODEL)
+
+    errors = []
+
+    if eng in ("faster-whisper", "local") or (eng == "auto" and _has_faster_whisper()):
         try:
-            return _clean_stt_text(_stt_faster_whisper(audio_bytes, language=lang, filename=filename))
-        except Exception:
-            if eng in ("faster-whisper", "local") and not providers.key_for("groq"):
-                raise
+            txt = _clean_stt_text(_stt_faster_whisper(
+                audio_bytes, language=lang, filename=filename, model=local_mod, prompt=prompt, partial=partial
+            ))
+            meta = dict(_WHISPER_META)
+            return {
+                "text": txt,
+                "final": not partial,
+                "engine": "faster-whisper",
+                "model": meta.get("model") or local_mod,
+                "device": meta.get("device") or "cpu",
+                "ms": round((time.monotonic() - t0) * 1000, 1),
+            }
+        except Exception as e:
+            errors.append(f"faster-whisper: {e}")
+            if eng == "faster-whisper":
+                raise RuntimeError(str(e)) from e
+
     if eng == "whisper.cpp" or (eng in ("auto", "local") and _whisper_cli_bin() and os.environ.get("AGX_WHISPER_CPP_MODEL")):
         try:
-            return _clean_stt_text(_stt_whisper_cli(audio_bytes, language=lang, filename=filename))
-        except Exception:
+            txt = _clean_stt_text(_stt_whisper_cli(audio_bytes, language=lang, filename=filename))
+            return {
+                "text": txt, "final": not partial, "engine": "whisper.cpp",
+                "model": os.path.basename(os.environ.get("AGX_WHISPER_CPP_MODEL", "")),
+                "device": "cpu", "ms": round((time.monotonic() - t0) * 1000, 1),
+            }
+        except Exception as e:
+            errors.append(f"whisper.cpp: {e}")
             if eng == "whisper.cpp":
                 raise
+
     if eng == "wyoming" or (eng in ("auto", "local") and _wyoming_url("stt")):
         try:
-            return _clean_stt_text(_stt_wyoming(audio_bytes, language=lang))
-        except Exception:
+            txt = _clean_stt_text(_stt_wyoming(audio_bytes, language=lang))
+            return {
+                "text": txt, "final": not partial, "engine": "wyoming",
+                "model": "wyoming", "device": "remote", "ms": round((time.monotonic() - t0) * 1000, 1),
+            }
+        except Exception as e:
+            errors.append(f"wyoming: {e}")
             if eng == "wyoming":
                 raise
+
+    if eng == "localai" or (eng in ("auto", "local") and providers.localai_up()):
+        try:
+            txt = _clean_stt_text(_stt_localai(audio_bytes, filename=filename, content_type=content_type, language=lang))
+            return {
+                "text": txt, "final": not partial, "engine": "localai",
+                "model": "whisper-1", "device": "localai", "ms": round((time.monotonic() - t0) * 1000, 1),
+            }
+        except Exception as e:
+            errors.append(f"localai: {e}")
+            if eng == "localai":
+                raise
+
     key = providers.key_for("groq")
-    if eng in ("auto", "groq") and key:
-        models_try = [stt_mod]
-        if stt_mod != DEFAULT_STT_FALLBACK_MODEL:
+    if eng == "groq" and not cloud_ok:
+        raise RuntimeError("Offline mode is active; cloud STT 'groq' is disabled.")
+    if (eng == "groq" or (eng == "auto" and cloud_ok)) and key:
+        models_try = [cloud_mod]
+        if cloud_mod != DEFAULT_STT_FALLBACK_MODEL:
             models_try.append(DEFAULT_STT_FALLBACK_MODEL)
         last_err = None
         for gm in models_try:
             try:
-                return _clean_stt_text(
+                txt = _clean_stt_text(
                     _multipart_audio_stt(GROQ_STT_URL, key, gm, audio_bytes, filename, content_type, lang, prompt=prompt)
                 )
+                return {
+                    "text": txt, "final": not partial, "engine": "groq",
+                    "model": gm, "device": "cloud", "ms": round((time.monotonic() - t0) * 1000, 1),
+                }
             except RuntimeError as e:
                 last_err = e
                 continue
         raise RuntimeError(f"Groq {last_err}" if str(last_err).startswith("STT HTTP") else str(last_err)) from last_err
-    if eng == "localai" or (eng in ("auto", "local") and providers.localai_up()):
-        return _clean_stt_text(_stt_localai(audio_bytes, filename=filename, content_type=content_type, language=lang))
-    raise RuntimeError("No STT backend ready (install faster-whisper, start LocalAI/Wyoming, or set GROQ_API_KEY).")
+
+    if errors:
+        raise RuntimeError("No STT backend ready: " + "; ".join(errors))
+    raise RuntimeError("No STT backend ready (install faster-whisper models, start LocalAI/Wyoming, or configure GROQ_API_KEY).")
+
+
+def transcribe(audio_bytes, filename="audio.wav", content_type="audio/wav",
+               model=None, language=None, engine="auto", prompt=DEFAULT_STT_PROMPT):
+    """Transcribe audio via local Faster-Whisper CUDA/CPU, whisper.cpp, Wyoming, LocalAI, or Groq Whisper."""
+    res = transcribe_incremental(
+        audio_bytes, partial=False, filename=filename, content_type=content_type,
+        model=model, language=language, engine=engine, prompt=prompt,
+    )
+    return res["text"]
+
 
 
 def transcribe_file(path, model=None, language=None, engine="auto"):
@@ -734,13 +1663,110 @@ def transcribe_file(path, model=None, language=None, engine="auto"):
                       model=model, language=language, engine=engine)
 
 
-def _tts_edge_bytes(text, voice=DEFAULT_EDGE_VOICE):
+_KOKORO_LOCK = threading.Lock()
+_KOKORO_INST = None
+_KOKORO_KEY = None
+
+
+def _kokoro_paths(cfg=None):
+    """Resolve local Kokoro model & voices paths (explicit env or auto-discovered)."""
+    if "AGX_KOKORO_MODEL" in os.environ:
+        env_m = (os.environ.get("AGX_KOKORO_MODEL") or "").strip()
+        if not env_m:
+            return "", ""
+        env_v = (os.environ.get("AGX_KOKORO_VOICES") or "").strip() or os.path.join(os.path.dirname(env_m), "voices-v1.0.bin")
+        if os.path.isfile(env_m) and os.path.isfile(env_v):
+            return env_m, env_v
+        return "", ""
+
+    c = cfg or voice_config()
+    root = os.path.join(_models_dir(c), "kokoro")
+    variant = str(c.get("tts_model") or DEFAULT_KOKORO_MODEL).strip()
+    candidates = []
+    if variant:
+        fn = variant if variant.endswith(".onnx") else f"{variant}.onnx"
+        candidates.append(os.path.join(root, fn))
+    candidates.extend([
+        os.path.join(root, "kokoro-v1.0.int8.onnx"),
+        os.path.join(root, "kokoro-v1.0.onnx"),
+    ])
+    voices_p = (os.environ.get("AGX_KOKORO_VOICES") or "").strip() or os.path.join(root, "voices-v1.0.bin")
+    if not os.path.isfile(voices_p):
+        return "", ""
+    for mp in candidates:
+        if os.path.isfile(mp):
+            return mp, voices_p
+    return "", ""
+
+
+def unload_tts_model():
+    """Release cached local Kokoro TTS instance and unregister governor allocation."""
+    global _KOKORO_INST, _KOKORO_KEY
+    with _KOKORO_LOCK:
+        was_loaded = _KOKORO_INST is not None
+        _KOKORO_INST = None
+        _KOKORO_KEY = None
+    try:
+        providers.release_vram_allocation("voice_tts")
+    except Exception:
+        pass
+    if was_loaded:
+        gc.collect()
+    return was_loaded
+
+
+def _get_kokoro(cfg=None):
+    global _KOKORO_INST, _KOKORO_KEY
+    model_path, voices_path = _kokoro_paths(cfg)
+    if not model_path or not voices_path:
+        raise RuntimeError("Kokoro model files missing (run scripts/install_voice_models.py --download)")
+    key = (model_path, voices_path)
+    with _KOKORO_LOCK:
+        if _KOKORO_INST is None or _KOKORO_KEY != key:
+            from kokoro_onnx import Kokoro  # type: ignore
+            _KOKORO_INST = Kokoro(model_path, voices_path)
+            _KOKORO_KEY = key
+            try:
+                providers.register_vram_allocation(
+                    "voice_tts",
+                    os.path.basename(model_path),
+                    0,
+                    device="cpu",
+                    unload_cb=unload_tts_model,
+                )
+            except Exception:
+                pass
+        return _KOKORO_INST
+
+
+def _voice_for_engine(engine, requested=""):
+    """Map a configured voice string safely onto the selected TTS backend."""
+    v = (requested or "").strip()
+    eng = (engine or "").lower()
+    if eng == "kokoro":
+        return v if v in KOKORO_VOICES else DEFAULT_KOKORO_VOICE
+    if eng in ("edge", "edge-tts"):
+        if v and ("Neural" in v or v in EDGE_VOICES or re.match(r"^[a-z]{2}-[A-Z]{2}-", v)):
+            return v
+        return DEFAULT_EDGE_VOICE
+    if eng == "groq":
+        return v.lower() if v.lower() in GROQ_VOICES else DEFAULT_GROQ_VOICE
+    if eng == "piper":
+        return v if (v and os.path.isfile(v)) else DEFAULT_PIPER_VOICE
+    return v
+
+
+def _tts_edge_bytes(text, voice=DEFAULT_EDGE_VOICE, speed=1.0):
     """Synthesize MP3 bytes using edge-tts (in-process or CLI)."""
+    pct = int(round((float(speed or 1.0) - 1.0) * 100))
+    pct = max(-50, min(100, pct))
+    rate_str = f"{pct:+d}%"
     try:
         import edge_tts
 
         async def _run():
-            comm = edge_tts.Communicate(text, voice)
+            kw = {"rate": rate_str} if pct != 0 else {}
+            comm = edge_tts.Communicate(text, voice, **kw)
             chunks = []
             async for msg in comm.stream():
                 if msg.get("type") == "audio":
@@ -755,8 +1781,10 @@ def _tts_edge_bytes(text, voice=DEFAULT_EDGE_VOICE):
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
             tmp = tf.name
         try:
-            subprocess.run([exe, "--voice", voice, "--text", text, "--write-media", tmp],
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+            cmd = [exe, "--voice", voice, "--text", text, "--write-media", tmp]
+            if pct != 0:
+                cmd.extend(["--rate", rate_str])
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
             with open(tmp, "rb") as f:
                 return f.read(), "audio/mpeg", "mp3"
         finally:
@@ -783,7 +1811,7 @@ def _tts_groq_bytes(text, voice=DEFAULT_GROQ_VOICE):
         headers={
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
-            "User-Agent": "agx/0.14",
+            "User-Agent": "agx/3.1",
         },
     )
     try:
@@ -794,15 +1822,16 @@ def _tts_groq_bytes(text, voice=DEFAULT_GROQ_VOICE):
         raise RuntimeError(f"Groq TTS HTTP {e.code}: {msg}") from e
 
 
-def _tts_espeak_bytes(text):
+def _tts_espeak_bytes(text, speed=1.0):
     """Synthesize WAV bytes offline using espeak-ng."""
     exe = _which("espeak-ng", "espeak")
     if not exe:
         raise RuntimeError("espeak-ng is not installed")
+    wpm = str(int(max(90, min(320, round(170 * float(speed or 1.0))))))
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
         tmp = tf.name
     try:
-        subprocess.run([exe, "-s", "170", "-w", tmp, text],
+        subprocess.run([exe, "-s", wpm, "-w", tmp, text],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
         with open(tmp, "rb") as f:
             return f.read(), "audio/wav", "wav"
@@ -841,15 +1870,12 @@ def _tts_piper_bytes(text, voice_path=DEFAULT_PIPER_VOICE):
     return buf.getvalue(), "audio/wav", "wav"
 
 
-def _tts_kokoro_bytes(text, voice=DEFAULT_KOKORO_VOICE):
-    """Synthesize WAV bytes offline via Kokoro / kokoro-onnx."""
-    model_path = (os.environ.get("AGX_KOKORO_MODEL") or "").strip()
-    voices_path = (os.environ.get("AGX_KOKORO_VOICES") or "").strip()
-    if not model_path:
-        raise RuntimeError("AGX_KOKORO_MODEL is not set")
-    from kokoro_onnx import Kokoro  # type: ignore
-    k = Kokoro(model_path, voices_path or os.path.join(os.path.dirname(model_path), "voices-v1.0.bin"))
-    samples, sr = k.create(text, voice=voice or DEFAULT_KOKORO_VOICE, speed=1.0, lang="en-us")
+def _tts_kokoro_bytes(text, voice=DEFAULT_KOKORO_VOICE, speed=1.0):
+    """Synthesize WAV bytes offline via cached Kokoro-82M (`kokoro-onnx`)."""
+    k = _get_kokoro()
+    v = _voice_for_engine("kokoro", voice)
+    spd = max(0.6, min(1.8, float(speed or 1.0)))
+    samples, sr = k.create(text, voice=v, speed=spd, lang="en-us")
     pcm = (samples * 32767.0).clip(-32768, 32767).astype("<i2").tobytes()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -860,12 +1886,19 @@ def _tts_kokoro_bytes(text, voice=DEFAULT_KOKORO_VOICE):
     return buf.getvalue(), "audio/wav", "wav"
 
 
+def _tts_qwen3_bytes(text, voice=""):
+    """Optional Qwen3-TTS backend (disabled by default due to ~5 GB runtime/checkpoint footprint)."""
+    if os.environ.get("AGX_QWEN3_TTS_ENABLED") != "1":
+        raise RuntimeError(QWEN3_TTS_EVALUATION["reason"])
+    raise RuntimeError("Qwen3-TTS package/model is not configured in the active runtime; Kokoro-82M is active.")
+
+
 def _tts_localai_bytes(text, voice="alloy"):
     """Synthesize audio via LocalAI /v1/audio/speech."""
     model = next((mid for mid in providers.localai_models(include_audio=True)
                   if re.search(r"tts|piper|kokoro|bark|xtts", mid, re.I)), "tts-1")
     payload = json.dumps({"model": model, "input": text[:4000], "voice": voice or "alloy"}).encode()
-    headers = {"Content-Type": "application/json", "User-Agent": "agx/0.14"}
+    headers = {"Content-Type": "application/json", "User-Agent": "agx/3.1"}
     key = providers.key_for("localai")
     if key:
         headers["Authorization"] = f"Bearer {key}"
@@ -913,14 +1946,23 @@ def _tts_wyoming_bytes(text, voice=""):
     return buf.getvalue(), "audio/wav", "wav"
 
 
-def synthesize(text, engine="auto", voice=""):
+def synthesize(text, engine="auto", voice="", speed=None):
     """Synthesize speech audio. Returns (bytes, content_type, ext)."""
     spoken = clean_for_speech(text)
     if not spoken:
         return b"", "audio/wav", "wav"
 
-    if engine and engine != "auto":
-        order = [engine]
+    cfg = voice_config()
+    spd = float(speed if speed is not None else cfg.get("speech_rate") or 1.0)
+    req_voice = (voice or cfg.get("voice") or "").strip()
+    eng = (engine or cfg.get("tts_provider") or cfg.get("tts_engine") or "auto").lower()
+    offline = _voice_offline(cfg)
+    cloud_ok = (not offline) and bool(cfg.get("cloud_fallback", True))
+
+    if eng and eng != "auto":
+        if offline and eng in ("edge", "edge-tts", "groq"):
+            raise RuntimeError(f"Offline mode is active; cloud TTS '{eng}' is disabled.")
+        order = [eng]
     else:
         order = []
         if _kokoro_ready():
@@ -931,28 +1973,56 @@ def synthesize(text, engine="auto", voice=""):
             order.append("wyoming")
         if os.environ.get("AGX_LOCALAI_TTS") == "1" and providers.localai_up():
             order.append("localai")
-        order.extend(["edge", "groq", "espeak"])
+        if cloud_ok:
+            order.extend(["edge", "groq"])
+        order.append("espeak")
 
     errors = []
-    for eng in order:
+    for e in order:
         try:
-            if eng == "kokoro":
-                return _tts_kokoro_bytes(spoken, voice or DEFAULT_KOKORO_VOICE)
-            if eng == "piper":
-                return _tts_piper_bytes(spoken, voice or DEFAULT_PIPER_VOICE)
-            if eng == "wyoming":
-                return _tts_wyoming_bytes(spoken, voice)
-            if eng == "localai":
-                return _tts_localai_bytes(spoken, voice or "alloy")
-            if eng in ("edge", "edge-tts"):
-                return _tts_edge_bytes(spoken, voice or DEFAULT_EDGE_VOICE)
-            if eng == "groq":
-                return _tts_groq_bytes(spoken, voice or DEFAULT_GROQ_VOICE)
-            if eng in ("espeak", "espeak-ng"):
-                return _tts_espeak_bytes(spoken)
-        except Exception as e:
-            errors.append(f"{eng}: {e}")
+            v = _voice_for_engine(e, req_voice)
+            if e == "kokoro":
+                return _tts_kokoro_bytes(spoken, v, speed=spd)
+            if e == "piper":
+                return _tts_piper_bytes(spoken, v)
+            if e == "wyoming":
+                return _tts_wyoming_bytes(spoken, v)
+            if e == "localai":
+                return _tts_localai_bytes(spoken, v or "alloy")
+            if e in ("edge", "edge-tts"):
+                return _tts_edge_bytes(spoken, v, speed=spd)
+            if e == "groq":
+                return _tts_groq_bytes(spoken, v)
+            if e in ("espeak", "espeak-ng"):
+                return _tts_espeak_bytes(spoken, speed=spd)
+            if e == "qwen3-tts":
+                return _tts_qwen3_bytes(spoken, v)
+        except Exception as exc:
+            errors.append(f"{e}: {exc}")
     raise RuntimeError("All TTS engines failed: " + "; ".join(errors))
+
+
+def synthesize_stream(sentences, engine="auto", voice="", speed=None, cancel_check=None, epoch=None):
+    """Synthesize sentence chunks sequentially in deterministic order with cancellation."""
+    ep = current_epoch() if epoch is None else epoch
+    for idx, sent in enumerate(sentences or ()):
+        if (cancel_check and cancel_check()) or ep != current_epoch():
+            return
+        cleaned = clean_for_speech(sent)
+        if not cleaned or len(cleaned) < 2:
+            continue
+        data, ctype, ext = synthesize(cleaned, engine=engine, voice=voice, speed=speed)
+        if (cancel_check and cancel_check()) or ep != current_epoch():
+            return
+        if data:
+            yield {
+                "seq": idx,
+                "epoch": ep,
+                "text": cleaned,
+                "audio": data,
+                "content_type": ctype,
+                "ext": ext,
+            }
 
 
 # ------------------------------------------------------------------ interruptible playback & streaming TTS
@@ -1010,7 +2080,7 @@ def play_audio(audio_bytes, ext="mp3", epoch=None):
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp, wav_tmp], check=True)
             cmd = ["paplay", wav_tmp]
         else:
-            raise RuntimeError("No audio player found (install mpv, ffmpeg, or pulseaudio-utils).")
+            raise RuntimeError("No audio player found (install mpv, ffplay, or pulseaudio-utils).")
 
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with _PLAY_LOCK:
@@ -1034,10 +2104,10 @@ def play_audio(audio_bytes, ext="mp3", epoch=None):
                     pass
 
 
-def speak(text, engine="auto", voice=""):
+def speak(text, engine="auto", voice="", speed=None):
     """Synthesize and play text aloud."""
     ep = current_epoch()
-    data, _, ext = synthesize(text, engine=engine, voice=voice)
+    data, _, ext = synthesize(text, engine=engine, voice=voice, speed=speed)
     if data:
         try:
             import hud
@@ -1054,29 +2124,45 @@ def speak(text, engine="auto", voice=""):
                 pass
 
 
-def split_sentences(buffer, keep_remainder=False):
+def split_sentences(buffer, keep_remainder=False, max_chars=0):
     """Split streaming text into speakable sentence chunks, returning (sentences, tail)."""
     parts = re.split(r"(?<=[.!?])\s+|\n+", buffer)
     if not parts:
         return [], ""
     if keep_remainder:
         tail = parts.pop()
-        return [p.strip() for p in parts if p.strip()], tail
+        out = [p.strip() for p in parts if p.strip()]
+        if max_chars and len(tail) >= max_chars:
+            clause = re.match(r"^(.{35,}?[,;:])\s+(.*)$", tail, re.S)
+            if clause:
+                out.append(clause.group(1).strip())
+                tail = clause.group(2)
+        return out, tail
     return [p.strip() for p in parts if p.strip()], ""
 
 
 class StreamingSpeaker:
-    """Pipecat/Jarvis-Linux sentence-pipelined TTS synthesizer & player with barge-in."""
+    """Pipecat-style sentence-pipelined TTS synthesizer & ordered player with barge-in."""
 
-    def __init__(self, engine="auto", voice="", synth_fn=None, play_fn=None):
+    def __init__(self, engine="auto", voice="", synth_fn=None, play_fn=None, speed=None, chunk_chars=0, on_chunk=None):
         self.engine = engine
         self.voice = voice
-        self._synth = synth_fn or (lambda s: synthesize(s, engine=self.engine, voice=self.voice))
+        self.speed = speed
+        self.chunk_chars = int(chunk_chars or 0)
+        self._on_chunk = on_chunk
+        if synth_fn is not None:
+            self._synth = synth_fn
+        elif speed is not None:
+            self._synth = lambda s: synthesize(s, engine=self.engine, voice=self.voice, speed=self.speed)
+        else:
+            self._synth = lambda s: synthesize(s, engine=self.engine, voice=self.voice)
         self._play = play_fn or play_audio
         self._epoch = current_epoch()
         self._buf = ""
+        self._lock = threading.Lock()
         self._sent_q = queue.Queue()
         self._audio_q = queue.Queue()
+        self._seq = 0
         self._aborted = False
         self._first_failed = False
         self._done_evt = threading.Event()
@@ -1088,8 +2174,9 @@ class StreamingSpeaker:
     def feed(self, token):
         if self._aborted or self._epoch != current_epoch() or not token:
             return
-        self._buf += token
-        sentences, self._buf = split_sentences(self._buf, keep_remainder=True)
+        with self._lock:
+            self._buf += token
+            sentences, self._buf = split_sentences(self._buf, keep_remainder=True, max_chars=self.chunk_chars)
         for s in sentences:
             cleaned = clean_for_speech(s)
             if cleaned and len(cleaned) > 1:
@@ -1106,8 +2193,15 @@ class StreamingSpeaker:
                     continue
                 try:
                     data, _ctype, ext = self._synth(item)
+                    if self._aborted or self._epoch != current_epoch():
+                        continue
                     if data:
-                        self._audio_q.put((data, ext, item))
+                        self._audio_q.put((idx, data, ext, item))
+                        if self._on_chunk:
+                            try:
+                                self._on_chunk(idx, data, ext, item, self._epoch)
+                            except Exception:
+                                pass
                 except Exception:
                     if idx == 0:
                         self._first_failed = True
@@ -1124,7 +2218,7 @@ class StreamingSpeaker:
                     break
                 if self._aborted or self._epoch != current_epoch():
                     continue
-                data, ext, text = item
+                _seq, data, ext, text = item
                 try:
                     import hud
                     hud.set_voice_state("speaking", detail=text[:60])
@@ -1145,9 +2239,11 @@ class StreamingSpeaker:
         self._done_evt.wait(timeout=2)
 
     def finish(self):
-        if not self._aborted and self._buf.strip():
-            rem = clean_for_speech(self._buf.strip())
+        with self._lock:
+            rem_raw = self._buf.strip()
             self._buf = ""
+        if not self._aborted and rem_raw:
+            rem = clean_for_speech(rem_raw)
             if rem and len(rem) > 1:
                 self._sent_q.put(rem)
         self._sent_q.put(None)
@@ -1156,25 +2252,100 @@ class StreamingSpeaker:
 
 
 # ------------------------------------------------------------------ Agent + LLM routing
-def _voice_approve(kind, args):
-    """Voice-mode approver: allows read-only/safe ops automatically, blocks dangerous cmds."""
+def _voice_approve(kind, args, ask_fn=None, perm_mode="auto"):
+    """Enforce identical security/approval rules as text mode; never bypass approval gates via voice."""
     import agent
+    import security
+    mode = str(perm_mode or "auto").lower()
+    if mode not in ("auto", "ask", "plan"):
+        mode = "auto"
+    if mode == "plan":
+        security.audit_event("voice_policy_deny", {"kind": kind, "reason": "plan mode read-only"}, ok=False, actor="voice", risk="medium")
+        return False
+
     if kind == "run_command":
-        return not agent.is_dangerous_command(args.get("command", ""))
+        cmd = (args or {}).get("command", "")
+        if agent.is_dangerous_command(cmd):
+            security.audit_event("voice_blocked_dangerous", {"cmd": cmd[:120]}, ok=False, actor="voice", risk="high")
+            return False
+        if mode == "auto" and agent.is_safe_command(cmd):
+            return True
+        if callable(ask_fn):
+            return bool(ask_fn(kind, args))
+        security.audit_event("voice_approval_denied", {"kind": kind, "cmd": cmd[:120]}, ok=False, actor="voice", risk="high")
+        return False
+
     if kind == "computer":
-        return args.get("action") not in ("sleep", "reboot", "poweroff")
-    return kind in ("browser", "mcp", "write_file", "edit_file", "make_dir")
+        act = str((args or {}).get("action") or "").lower()
+        sensitive_comp = ("sleep", "reboot", "poweroff", "launch", "type_text", "press_key", "clipboard_set")
+        if mode == "auto" and act not in sensitive_comp:
+            return True
+        if callable(ask_fn):
+            return bool(ask_fn(kind, args))
+        security.audit_event("voice_approval_denied", {"kind": kind, "action": act}, ok=False, actor="voice", risk="medium")
+        return False
+
+    if kind == "browser":
+        if mode == "auto":
+            return True
+        return bool(ask_fn(kind, args)) if callable(ask_fn) else False
+
+    if kind in ("write_file", "edit_file", "make_dir", "run_code", "mcp") or str(kind).startswith("mcp__"):
+        if callable(ask_fn):
+            return bool(ask_fn(kind, args))
+        security.audit_event("voice_approval_denied", {"kind": kind, "reason": "explicit confirmation required"}, ok=False, actor="voice", risk="medium")
+        return False
+
+    return False
 
 
-def stream_fast(history, text, use_tools=True, quick=True):
-    """Stream real AGX assistant/tool events: yields ('model'|'tool'|'tool_done'|'delta'|'error', val)."""
-    msgs = [{"role": "system", "content": VOICE_SYSTEM}] + list(history) + [{"role": "user", "content": text}]
+def _voice_system_prompt(cfg=None):
+    v = str((cfg or voice_config()).get("verbosity") or "concise").lower()
+    return VOICE_SYSTEM_BY_VERBOSITY.get(v, VOICE_SYSTEM)
+
+
+def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=None, cancel_check=None, project=None, session_id=None):
+    """Stream real AGX assistant/tool events with cancellation and security policy parity."""
+    cfg = voice_config()
+    sys_prompt = _voice_system_prompt(cfg)
+    hist = list(history or [])
+    if project:
+        try:
+            import memory_os
+            mem = memory_os.select_context(text, budget_chars=900, project=project).get("text") or ""
+            if mem:
+                sys_prompt = sys_prompt + f"\n\nRelevant workspace memory:\n{mem}"
+        except Exception:
+            pass
+    msgs = [{"role": "system", "content": sys_prompt}] + hist + [{"role": "user", "content": text}]
+
+    def _is_cancelled():
+        if cancel_check and cancel_check():
+            return True
+        if run_id:
+            try:
+                import security
+                return security.is_cancelled(run_id)
+            except Exception:
+                pass
+        return False
+
+    if session_id:
+        try:
+            SESSIONS.transition(session_id, "THINKING", detail=text[:80], active_run_id=run_id or "")
+        except Exception:
+            pass
+
     if use_tools:
         try:
             import agent
             tools = tuple(t for t in agent.TOOLS if t not in ("run_code",))
             got_model = False
-            for kind, val in agent.run(msgs, tools=tools, approve=_voice_approve, max_steps=8, quick=quick):
+            approver = approve if callable(approve) else (lambda k, a: _voice_approve(k, a))
+            for kind, val in agent.run(msgs, tools=tools, approve=approver, max_steps=8, quick=quick, project=project):
+                if _is_cancelled():
+                    yield "error", "voice turn interrupted"
+                    return
                 if kind == "model":
                     got_model = True
                 if kind in ("tool", "tool_done"):
@@ -1190,18 +2361,32 @@ def stream_fast(history, text, use_tools=True, quick=True):
         except Exception:
             pass
 
-    offline = providers.is_offline() if hasattr(providers, "is_offline") else False
-    fast_order = ["ollama", "localai"] if offline else [
-        "groq", "cerebras", "nvidia", "openrouter", "gemini", "opencode", "ollama", "localai"
-    ]
+    if _is_cancelled():
+        yield "error", "voice turn interrupted"
+        return
+
+    offline = bool(cfg.get("offline_mode")) or (providers.is_offline() if hasattr(providers, "is_offline") else False)
+    if offline or not cfg.get("cloud_fallback", True):
+        fast_order = ["ollama", "localai"]
+    else:
+        fast_order = ["groq", "cerebras", "nvidia", "openrouter", "gemini", "opencode", "ollama", "localai"]
     for prov in fast_order:
-        if not providers.ready(prov) or providers.cooling(prov):
+        if _is_cancelled():
+            yield "error", "voice turn interrupted"
+            return
+        if not providers.ready(prov) or providers.cooling(prov) or (hasattr(providers, "circuit_open") and providers.circuit_open(prov)):
             continue
         for tier in ("small", "big"):
             for m in providers.candidates(prov, tier):
+                if _is_cancelled():
+                    yield "error", "voice turn interrupted"
+                    return
                 try:
                     yield "model", f"{prov}/{m}"
                     for piece in providers.call_stream(prov, m, msgs, 0.3):
+                        if _is_cancelled():
+                            yield "error", "voice turn interrupted"
+                            return
                         if piece:
                             yield "delta", piece
                     return
@@ -1210,12 +2395,12 @@ def stream_fast(history, text, use_tools=True, quick=True):
     raise RuntimeError("No voice LLM provider is available right now.")
 
 
-def ask_fast(history, text, use_tools=True):
+def ask_fast(history, text, use_tools=True, approve=None, run_id=None, project=None, session_id=None):
     """Run one voice turn against AGX tools/LLM and return (reply, provider, model)."""
     t0 = time.monotonic()
     parts = []
     prov, model, err = "", "", ""
-    for kind, val in stream_fast(history, text, use_tools=use_tools):
+    for kind, val in stream_fast(history, text, use_tools=use_tools, approve=approve, run_id=run_id, project=project, session_id=session_id):
         if kind == "model" and isinstance(val, str):
             if "/" in val:
                 prov, _, model = val.partition("/")
@@ -1247,22 +2432,41 @@ def notify_spoken(message, force=False):
     return speak(msg, engine=cfg.get("tts_engine") or "auto", voice=cfg.get("voice") or "")
 
 
-def voice_execute(text, history=None, approve=None, runner=None):
+def voice_execute(text, history=None, approve=None, runner=None, run_id=None, project=None, session_id=None):
     """Route a spoken request either through the Central Supervisor (complex workflows) or direct voice turn."""
     raw = (text or "").strip()
     if not raw:
         return {"ok": False, "error": "empty voice command"}
+    approver = approve if callable(approve) else (lambda k, a: _voice_approve(k, a))
     try:
         import supervisor
-        analysis = supervisor.analyze_request(raw)
+        analysis = supervisor.analyze_request(raw, project=project)
         if analysis["complexity"] == "complex" or any(w in raw.lower() for w in ("plan ", "workflow", "delegate", "audit ", "investigate ")):
-            res = supervisor.supervise(raw, approve=approve or _voice_approve, runner=runner, execute=True)
-            spoken = clean_for_speech(res.get("answer") or "Task completed.")[:600]
-            return {"ok": res.get("ok", False), "mode": "supervisor", "text": spoken,
-                    "run_id": res.get("run_id"), "steps": len(res.get("steps") or [])}
+            rid = run_id or f"vsup_{int(time.time() * 1000)}"
+            if session_id:
+                try:
+                    SESSIONS.transition(session_id, "THINKING", detail=f"supervisor:{rid}", active_run_id=rid)
+                except Exception:
+                    pass
+            res = supervisor.supervise(raw, project=project, approve=approver, runner=runner, execute=True, run_id=rid)
+            out_txt = res.get("answer") or res.get("consolidated") or res.get("error") or (
+                "Approval required before executing this step." if res.get("status") == "awaiting_approval" else "Task finished."
+            )
+            spoken = clean_for_speech(out_txt)[:600]
+            return {
+                "ok": bool(res.get("ok")),
+                "mode": "supervisor",
+                "status": res.get("status"),
+                "awaiting_approval": bool(res.get("status") == "awaiting_approval"),
+                "pending_approval": res.get("pending_approval", ""),
+                "text": spoken,
+                "raw_text": out_txt,
+                "run_id": res.get("run_id"),
+                "steps": len(res.get("steps") or []),
+            }
     except Exception:
         pass
-    reply, prov, model = ask_fast(list(history or []), raw, use_tools=True)
+    reply, prov, model = ask_fast(list(history or []), raw, use_tools=True, approve=approver, run_id=run_id, project=project, session_id=session_id)
     return {"ok": True, "mode": "agent", "text": reply, "provider": prov, "model": model}
 
 
