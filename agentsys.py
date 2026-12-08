@@ -212,14 +212,26 @@ def get_agent(agent_id):
     return None
 
 
+def _history_path():
+    return os.path.join(_state_dir(), "agent_history.jsonl")
+
+
+def _findings_path():
+    return os.path.join(_state_dir(), "agent_findings.jsonl")
+
+
 def set_agent_state(agent_id, state="idle", task="", run_id="", model=""):
-    """Update live execution telemetry for an agent atomically."""
+    """Update live execution telemetry and workload count for an agent atomically."""
     with _LOCK:
         st = _load("agents_state.json", {})
         if not isinstance(st, dict):
             st = {}
-        cur = st.get(agent_id) or {"runs": 0, "successes": 0, "failures": 0, "total_ms": 0.0}
+        cur = st.get(agent_id) or {"runs": 0, "successes": 0, "failures": 0, "total_ms": 0.0, "active_tasks": 0}
         cur["state"] = state
+        if state in ("running", "retrying"):
+            cur["active_tasks"] = max(1, int(cur.get("active_tasks", 0)) + (1 if cur.get("current_task") != str(task or "")[:180] else 0))
+        elif state in ("idle", "error", "paused", "cancelled"):
+            cur["active_tasks"] = 0
         cur["current_task"] = str(task or "")[:180]
         cur["run_id"] = str(run_id or "")[:64]
         if model:
@@ -227,11 +239,12 @@ def set_agent_state(agent_id, state="idle", task="", run_id="", model=""):
         cur["updated_at"] = time.time()
         st[agent_id] = cur
         _save("agents_state.json", st)
+    security.emit_os_event("agent.state", {"state": state, "task": str(task or "")[:140], "model": model}, run_id=str(run_id or ""), agent=agent_id)
     return cur
 
 
-def record_agent_perf(agent_id, ok, duration_ms=0.0, error=""):
-    """Record completion/failure stats for performance tracking."""
+def record_agent_perf(agent_id, ok, duration_ms=0.0, error="", task="", run_id="", model=""):
+    """Record completion/failure stats and append structured execution history."""
     with _LOCK:
         st = _load("agents_state.json", {})
         if not isinstance(st, dict):
@@ -246,13 +259,57 @@ def record_agent_perf(agent_id, ok, duration_ms=0.0, error=""):
             cur["failures"] = int(cur.get("failures", 0)) + 1
             cur["state"] = "error"
             cur["last_error"] = str(error or "")[:200]
+        cur["active_tasks"] = 0
         cur["total_ms"] = round(float(cur.get("total_ms", 0.0)) + max(0.0, float(duration_ms)), 1)
         cur["avg_ms"] = round(cur["total_ms"] / max(cur["runs"], 1), 1)
+        prev_task = cur.get("current_task", "")
+        prev_run = cur.get("run_id", "")
+        prev_model = cur.get("model", "")
         cur["current_task"] = ""
         cur["updated_at"] = time.time()
         st[agent_id] = cur
         _save("agents_state.json", st)
+        rec = {
+            "ts": cur["updated_at"],
+            "agent": agent_id,
+            "run_id": str(run_id or prev_run or ""),
+            "task": str(task or prev_task or "")[:160],
+            "model": str(model or prev_model or ""),
+            "ok": bool(ok),
+            "duration_ms": round(max(0.0, float(duration_ms)), 1),
+            "error": str(error or "")[:200],
+        }
+        try:
+            with open(_history_path(), "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
     return cur
+
+
+def agent_history(agent_id=None, run_id=None, limit=50):
+    """Return persistent agent execution history newest-first."""
+    try:
+        with open(_history_path(), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for raw in reversed(lines):
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if agent_id and rec.get("agent") != agent_id:
+            continue
+        if run_id and rec.get("run_id") != run_id:
+            continue
+        out.append(rec)
+        if len(out) >= max(1, min(int(limit or 50), 200)):
+            break
+    return out
 
 
 def list_agents():
@@ -281,6 +338,7 @@ def list_agents():
             "default_profile": sp.get("default_profile", "balanced"),
             "model_override": mcfg or None,
             "state": rt.get("state", "idle"),
+            "active_tasks": int(rt.get("active_tasks", 0)),
             "current_task": rt.get("current_task", ""),
             "run_id": rt.get("run_id", ""),
             "last_error": rt.get("last_error", ""),
@@ -292,11 +350,66 @@ def list_agents():
     return rows
 
 
-def send_message(from_agent, to_agent, subject, payload, run_id="default"):
-    """Record a structured agent-to-agent handoff/message cleanly."""
+_SPECIALIST_KEYWORDS = {
+    "debugging": ("bug", "error", "traceback", "exception", "fail", "failing", "crash", "fix", "regression"),
+    "code_review": ("review", "verify", "audit", "diff", "check", "quality", "lint"),
+    "coding": ("implement", "build", "create", "refactor", "write code", "patch", "function", "endpoint", "test"),
+    "forensics": ("pcap", "memory dump", "forensic", "carve", "exif", "binary", "hash", "artifact"),
+    "ctf_analysis": ("ctf", "exploit", "reverse", "pwn", "rop", "crypto", "cipher", "flag"),
+    "cybersecurity": ("security", "vuln", "owasp", "cve", "hardening", "defense"),
+    "osint": ("osint", "domain", "whois", "recon", "username", "metadata"),
+    "linux_admin": ("systemd", "service", "hyprland", "gpu", "vram", "disk", "arch", "pacman", "process"),
+    "data_analysis": ("csv", "json", "metric", "statistics", "trend", "benchmark", "profile"),
+    "documentation": ("doc", "readme", "report", "summary", "explain", "guide"),
+    "project_management": ("plan", "roadmap", "milestone", "todo", "coordinate", "prioritize"),
+    "research": ("research", "compare", "survey", "paper", "find", "map", "explore"),
+}
+
+
+def select_specialist(task_or_domain, exclude=(), prefer=()):
+    """Dynamically select the best available specialist by domain fit, workload, and historical reliability."""
+    text = str(task_or_domain or "").lower()
+    agents = list_agents()
+    best = None
+    best_score = -1e9
+    best_reason = ""
+    ex = set(exclude or ())
+    pref = set(prefer or ())
+    for a in agents:
+        aid = a["id"]
+        if aid in ex:
+            continue
+        score = 0.0
+        matched = []
+        if aid in pref:
+            score += 4.0
+            matched.append("preferred")
+        kws = _SPECIALIST_KEYWORDS.get(aid, ())
+        kw_hits = [k for k in kws if k in text]
+        score += len(kw_hits) * 2.5
+        if aid in text:
+            score += 3.0
+        if kw_hits:
+            matched.extend(kw_hits[:3])
+        if a["state"] in ("running", "retrying") or a["active_tasks"] > 0:
+            score -= 3.0 * max(1, a["active_tasks"])
+        if a["success_rate"] is not None:
+            score += (a["success_rate"] - 50.0) * 0.02
+        if score > best_score:
+            best_score = score
+            best = a
+            best_reason = f"matched {', '.join(matched)}" if matched else "best idle specialist"
+    if not best:
+        return "research", get_agent("research"), "fallback specialist"
+    return best["id"], get_agent(best["id"]), best_reason
+
+
+def send_message(from_agent, to_agent, subject, payload, run_id="default", kind="message"):
+    """Record a structured agent-to-agent handoff/discussion/finding message cleanly."""
     msg = {
         "id": f"m_{int(time.time() * 1000)}_{os.urandom(2).hex()}",
         "run_id": str(run_id or "default")[:64],
+        "kind": str(kind or "message")[:24],
         "from": str(from_agent or "supervisor")[:60],
         "to": str(to_agent or "supervisor")[:60],
         "subject": str(subject or "")[:120],
@@ -310,13 +423,15 @@ def send_message(from_agent, to_agent, subject, payload, run_id="default"):
                 f.write(json.dumps(msg, ensure_ascii=False) + "\n")
         except OSError:
             pass
+    security.emit_os_event("agent.message", {"from": msg["from"], "to": msg["to"], "subject": msg["subject"], "kind": msg["kind"]}, run_id=msg["run_id"], agent=msg["from"])
     return msg
 
 
 def read_messages(run_id=None, agent_id=None, limit=40):
     p = os.path.join(_state_dir(), "agent_messages.jsonl")
     try:
-        lines = open(p, encoding="utf-8", errors="replace").read().splitlines()
+        with open(p, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
     except OSError:
         return []
     out = []
@@ -338,9 +453,176 @@ def read_messages(run_id=None, agent_id=None, limit=40):
     return out
 
 
+def record_finding(run_id, agent_id, claim, evidence=None, confidence=0.8, topic="", verdict="finding"):
+    """Record a structured shared finding/evidence artifact for verification and conflict checks."""
+    rec = {
+        "id": f"f_{int(time.time() * 1000)}_{os.urandom(2).hex()}",
+        "run_id": str(run_id or "default")[:64],
+        "agent": str(agent_id or "agent")[:60],
+        "topic": str(topic or "general")[:120],
+        "verdict": str(verdict or "finding")[:32].lower(),
+        "claim": security.redact_secrets(str(claim or "")[:1200]),
+        "evidence": [security.redact_secrets(str(e)[:400]) for e in (evidence or [])[:10]],
+        "confidence": max(0.0, min(1.0, float(confidence))),
+        "ts": time.time(),
+    }
+    with _LOCK:
+        try:
+            with open(_findings_path(), "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+    send_message(agent_id, "all", f"finding:{rec['topic']}", {"verdict": rec["verdict"], "claim": rec["claim"][:400]}, run_id=rec["run_id"], kind="finding")
+    return rec
+
+
+def list_findings(run_id=None, topic=None, limit=50):
+    try:
+        with open(_findings_path(), encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for raw in reversed(lines):
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if run_id and rec.get("run_id") != run_id:
+            continue
+        if topic and topic.lower() not in str(rec.get("topic", "")).lower():
+            continue
+        out.append(rec)
+        if len(out) >= limit:
+            break
+    out.reverse()
+    return out
+
+
+_POS_VERDICTS = {"pass", "passed", "ok", "safe", "valid", "verified", "approved", "working"}
+_NEG_VERDICTS = {"fail", "failed", "unsafe", "invalid", "vulnerable", "rejected", "broken"}
+
+
+def detect_conflicts(findings):
+    """Detect opposing verdicts or mismatched key values across agent findings."""
+    items = list(findings or [])
+    conflicts = []
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            a, b = items[i], items[j]
+            if a.get("agent") == b.get("agent"):
+                continue
+            va = str(a.get("verdict") or "").lower()
+            vb = str(b.get("verdict") or "").lower()
+            ca = str(a.get("claim") or "").lower()
+            cb = str(b.get("claim") or "").lower()
+            same_topic = (a.get("topic") and a.get("topic") == b.get("topic")) or (
+                len(set(re.findall(r"[a-z0-9_]{3,}", ca)) & set(re.findall(r"[a-z0-9_]{3,}", cb))) >= 2
+            )
+            if not same_topic:
+                continue
+            pol_conflict = (va in _POS_VERDICTS and vb in _NEG_VERDICTS) or (va in _NEG_VERDICTS and vb in _POS_VERDICTS)
+            text_pol = (
+                (any(w in ca for w in ("passed", "safe", "no issue", "valid", "succeeded"))
+                 and any(w in cb for w in ("failed", "vulnerable", "broken", "invalid", "error")))
+                or (any(w in cb for w in ("passed", "safe", "no issue", "valid", "succeeded"))
+                    and any(w in ca for w in ("failed", "vulnerable", "broken", "invalid", "error")))
+            )
+            nums_a = set(re.findall(r"\b\d{2,}\b", ca))
+            nums_b = set(re.findall(r"\b\d{2,}\b", cb))
+            num_conflict = bool(nums_a and nums_b and nums_a != nums_b and a.get("topic") == b.get("topic"))
+            if pol_conflict or text_pol or num_conflict:
+                conflicts.append({
+                    "topic": a.get("topic") or b.get("topic") or "shared_subject",
+                    "agents": [a.get("agent"), b.get("agent")],
+                    "reason": "opposing_verdict" if (pol_conflict or text_pol) else "numeric_disagreement",
+                    "a": a,
+                    "b": b,
+                })
+    return conflicts
+
+
+def handoff(from_agent, to_agent, run_id, goal, artifacts=None, findings=None, notes=""):
+    """Construct and log a complete-context handoff bundle between two agents."""
+    bundle = {
+        "goal": str(goal or "")[:300],
+        "notes": security.redact_secrets(str(notes or "")[:1200]),
+        "artifacts": list(artifacts or [])[:15],
+        "findings": list(findings or [])[:10],
+    }
+    send_message(from_agent, to_agent, f"handoff:{from_agent}->{to_agent}", bundle, run_id=run_id, kind="handoff")
+    parts = [f"Handoff from {from_agent} to {to_agent}", f"Goal: {bundle['goal']}"]
+    if bundle["notes"]:
+        parts.append(f"Notes: {bundle['notes']}")
+    if bundle["artifacts"]:
+        parts.append("Artifacts: " + ", ".join(str(x) for x in bundle["artifacts"]))
+    if bundle["findings"]:
+        parts.append("Findings:\n" + "\n".join(
+            f"- [{f.get('agent', from_agent)}/{f.get('verdict', 'note')}] {f.get('claim', '')}"
+            for f in bundle["findings"]
+        ))
+    return {"prompt_context": "\n".join(parts), "bundle": bundle}
+
+
+def collaborate(topic, findings, reviewer_role="code_review", run_id="collab", runner=None, project=None):
+    """Run independent verification + conflict reconciliation across agent findings toward consensus."""
+    f_list = list(findings or [])
+    for f in f_list:
+        if not f.get("id"):
+            record_finding(run_id, f.get("agent", "worker"), f.get("claim", ""),
+                           evidence=f.get("evidence"), confidence=f.get("confidence", 0.8),
+                           topic=f.get("topic") or topic, verdict=f.get("verdict", "finding"))
+    conflicts = detect_conflicts(f_list)
+    digest = "\n".join(
+        f"- Agent `{f.get('agent', '?')}` ({f.get('verdict', 'finding')}, conf={f.get('confidence', 0.8)}): "
+        f"{f.get('claim', '')} [evidence: {'; '.join(f.get('evidence') or []) or 'none'}]"
+        for f in f_list
+    )
+    conflict_txt = "\n".join(
+        f"- CONFLICT ({c['reason']}) between {c['agents'][0]} and {c['agents'][1]}: "
+        f"A='{c['a'].get('claim', '')[:120]}' vs B='{c['b'].get('claim', '')[:120]}'"
+        for c in conflicts
+    )
+    review_prompt = (
+        f"Collaborative Verification & Critique on: {topic}\n\n"
+        f"Specialist Findings:\n{digest or '(none)'}\n\n"
+        + (f"Detected Conflicts Requiring Resolution:\n{conflict_txt}\n\n" if conflict_txt else "")
+        + "Independently evaluate evidence, resolve any contradictions explicitly, state whether findings are VERIFIED or NEEDS_FIX, and give a concise reconciled consensus."
+    )
+    if runner is not None:
+        res = runner(review_prompt, role=reviewer_role, conflicts=conflicts, findings=f_list)
+        review_text = (res.get("answer") or res.get("text") or "").strip() if isinstance(res, dict) else str(res or "").strip()
+        model_used = res.get("model", "") if isinstance(res, dict) else ""
+    else:
+        import router
+        out, model_used, _ = router.smart_chat(review_prompt, task="code" if "code" in reviewer_role else "reason", agent_role=reviewer_role)
+        review_text = (out or "").strip()
+
+    verified = bool(review_text) and ("NEEDS_FIX" not in review_text.upper() or not conflicts)
+    verdict = "verified" if ("VERIFIED" in review_text.upper() and "NEEDS_FIX" not in review_text.upper()) else ("needs_fix" if "NEEDS_FIX" in review_text.upper() else ("disputed" if conflicts else "verified"))
+    send_message(reviewer_role, "supervisor", f"consensus:{topic}", review_text[:1000], run_id=run_id, kind="consensus")
+    security.emit_os_event("agent.collaborate", {"topic": topic, "conflicts": len(conflicts), "verdict": verdict, "model": model_used}, run_id=run_id, agent=reviewer_role)
+    return {
+        "ok": True,
+        "topic": topic,
+        "run_id": run_id,
+        "reviewer": reviewer_role,
+        "model": model_used,
+        "findings_count": len(f_list),
+        "conflicts": conflicts,
+        "verdict": verdict,
+        "verified": verified,
+        "review": review_text,
+        "discussion": read_messages(run_id=run_id),
+    }
+
+
 def agent_remember(agent_id, fact, tags=None):
     return memory_os.add_memory(fact, scope="agent", subject=agent_id, tags=tags or [agent_id])
 
 
 def agent_recall(agent_id, query="", limit=6):
     return memory_os.search_memory(query, scope="agent", subject=agent_id, limit=limit)
+

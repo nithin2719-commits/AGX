@@ -17,12 +17,40 @@ import security
 BASE = os.path.dirname(os.path.abspath(__file__))
 
 _STOP_PHRASES = re.compile(r"^(?:error|failed|i cannot|cannot complete|unable to)\b", re.I)
+_DESTRUCTIVE_RE = re.compile(r"\b(?:delete|remove|wipe|drop\s+table|rm\s+-|shutdown|reboot|format|push\s+--force|deploy\s+prod|chmod\s+777)\b", re.I)
 
 
 def _state_dir():
     d = os.path.join(os.environ.get("AGX_STATE_DIR") or os.path.join(BASE, "state"), "supervisor")
     os.makedirs(d, exist_ok=True)
     return d
+
+
+def identify_gaps(goal, project=None, context=""):
+    """Identify missing information, ambiguous targets, or prior incomplete session context."""
+    text = (goal or "").strip()
+    low = text.lower()
+    gaps = []
+    if re.search(r"\b(this repo|this project|the repo|the codebase|our app)\b", low) and not project:
+        if not re.search(r"(/[A-Za-z0-9_.\-]+){2,}", text):
+            gaps.append({"kind": "missing_project", "severity": "info",
+                         "message": "Project slug or repository path not specified; will default to workspace discovery."})
+    if re.search(r"\b(the file|the log|the pcap|the dump|the binary|this script)\b", low):
+        if not re.search(r"(/[A-Za-z0-9_.\-]+|\b[A-Za-z0-9_\-]+\.(?:py|js|pcap|pcapng|log|json|db|bin|elf|png|jpg)\b)", text, re.I):
+            gaps.append({"kind": "missing_artifact", "severity": "warn",
+                         "message": "Specific file or artifact path not provided; initial triage must locate target files."})
+    if re.search(r"\b(the api|the site|the endpoint|the website)\b", low):
+        if not re.search(r"https?://|localhost|127\.0\.0\.1", low):
+            gaps.append({"kind": "missing_url", "severity": "warn",
+                         "message": "Target URL or host endpoint not provided."})
+    try:
+        prev = memory_os.resume_task_context(project=project or None)
+        if prev.get("ok") and (prev.get("context") or {}).get("next_steps"):
+            gaps.append({"kind": "prior_session", "severity": "info",
+                         "message": f"Prior session '{prev['context']['session_id']}' has pending next steps."})
+    except Exception:
+        pass
+    return gaps
 
 
 def analyze_request(goal, project=None, offline=None):
@@ -61,7 +89,7 @@ def analyze_request(goal, project=None, offline=None):
         "reasoning" if complexity == "complex" else
         "balanced"
     )
-    risk = "medium" if any(w in workspaces for w in ("dev", "cyber", "system")) else "low"
+    risk = "high" if _DESTRUCTIVE_RE.search(text) else ("medium" if any(w in workspaces for w in ("dev", "cyber", "system")) else "low")
     return {
         "goal": text,
         "complexity": complexity,
@@ -73,7 +101,8 @@ def analyze_request(goal, project=None, offline=None):
     }
 
 
-def _make_step(sid, title, role, depends_on=None, parallel_group="g1", prompt_hint="", verify_hint="nonempty"):
+def _make_step(sid, title, role, depends_on=None, parallel_group="g1", prompt_hint="",
+               verify_hint="nonempty", requires_approval=False, timeout_s=120.0):
     spec = agentsys.get_agent(role) or agentsys.get_agent("research")
     return {
         "id": sid,
@@ -87,24 +116,31 @@ def _make_step(sid, title, role, depends_on=None, parallel_group="g1", prompt_hi
         "profile": spec.get("default_profile", "balanced"),
         "prompt_hint": prompt_hint,
         "verify_hint": verify_hint,
+        "requires_approval": bool(requires_approval),
+        "timeout_s": float(timeout_s or 120.0),
         "retry_max": 1,
         "status": "pending",
     }
 
 
 def build_plan(goal, project=None, context="", offline=None, max_tasks=6):
-    """Build a structured, inspectable DAG plan matched to domain & actual AGX capabilities."""
+    """Build a structured, inspectable DAG plan matched to domain, gaps, workload, and AGX capabilities."""
     analysis = analyze_request(goal, project=project, offline=offline)
+    gaps = identify_gaps(goal, project=project, context=context)
     ws = analysis["workspaces"]
     comp = analysis["complexity"]
+    high_risk = analysis["risk"] == "high"
     steps = []
 
     if comp == "simple" and len(ws) == 1:
         role_map = {"dev": "coding", "research": "research", "cyber": "ctf_analysis",
                     "system": "linux_admin", "personal": "project_management"}
-        r = role_map.get(ws[0], "research")
+        r = role_map.get(ws[0]) or agentsys.select_specialist(goal)[0]
+        spec = agentsys.get_agent(r) or {}
+        need_ap = high_risk and bool(spec.get("allow_write") or spec.get("allow_exec"))
         steps.append(_make_step("s1", f"Execute task via {r}", r, [], "g1",
-                                f"Complete the request concisely using authorized tools: {goal}"))
+                                f"Complete the request concisely using authorized tools: {goal}",
+                                requires_approval=need_ap))
     else:
         if "cyber" in ws:
             steps.append(_make_step("triage", "Inspect artifacts & triage surface", "forensics", [], "g1",
@@ -121,7 +157,8 @@ def build_plan(goal, project=None, context="", offline=None, max_tasks=6):
                                         f"Check runtime dependencies, services, and resource limits for: {goal}"))
             deps_impl = ["map", "env"] if "system" in ws else ["map"]
             steps.append(_make_step("build", "Implement & debug changes", "coding", deps_impl, "g2",
-                                    f"Implement minimal modular code/commands needed for: {goal}"))
+                                    f"Implement minimal modular code/commands needed for: {goal}",
+                                    requires_approval=high_risk))
             steps.append(_make_step("verify", "Run checks, review & verify results", "code_review", ["build"], "g3",
                                     f"Review changes, check syntax/tests, and verify edge cases for: {goal}"))
         else:
@@ -142,7 +179,9 @@ def build_plan(goal, project=None, context="", offline=None, max_tasks=6):
     return {
         "plan_id": plan_id,
         "goal": goal[:500],
+        "project": project or "",
         "analysis": analysis,
+        "gaps": gaps,
         "context_preview": (memory_os.select_context(goal, budget_chars=1200, project=project).get("text") or ""),
         "steps": steps,
         "created_at": time.time(),
@@ -163,6 +202,36 @@ def verify_output(step, text, raw_res=None):
     return True, "ok"
 
 
+def _adapt_plan(step, ans, raw_res, steps, step_map, done_ids, goal, rid):
+    """Adjust downstream plan dynamically if an agent uncovers unexpected errors or artifacts."""
+    added = []
+    if len(steps) >= 10:
+        return added
+    existing_ids = set(step_map.keys())
+    sid = step["id"]
+    low = (ans or "").lower()
+    needs_dbg = ("[needs_debug]" in low or (
+        step["agent"] in ("research", "coding", "code_review")
+        and re.search(r"\b(unexpected regression|traceback|failing test|unhandled exception|syntaxerror)\b", low)
+    ))
+    dbg_id = f"adapt_dbg_{sid}"
+    if needs_dbg and dbg_id not in existing_ids and step["agent"] != "debugging":
+        new_step = _make_step(
+            dbg_id, f"Diagnose & fix issue discovered in {sid}", "debugging",
+            depends_on=[sid], parallel_group="adapt",
+            prompt_hint=f"Diagnose and resolve issue uncovered in {sid}: {ans[:400]}",
+        )
+        # Rewire uncompleted downstream steps that depended on `sid` to wait for debugging step
+        for other in steps:
+            if other["id"] not in done_ids and other["id"] != dbg_id and sid in (other.get("depends_on") or []):
+                other["depends_on"] = [dbg_id if d == sid else d for d in other["depends_on"]]
+        steps.append(new_step)
+        step_map[dbg_id] = new_step
+        added.append({"step": new_step, "reason": "unexpected failure/bug discovered"})
+        security.emit_os_event("supervisor.replan", {"added_step": dbg_id, "agent": "debugging", "after": sid}, run_id=rid)
+    return added
+
+
 def _default_step_runner(step, prompt, approve=None, cwd=None, project=None):
     """Default AGX agent runner honoring agent permissions, policy, and profile routing."""
     spec = agentsys.get_agent(step["agent"]) or {}
@@ -171,13 +240,12 @@ def _default_step_runner(step, prompt, approve=None, cwd=None, project=None):
     allow_e = bool(step.get("allow_exec", spec.get("allow_exec")))
 
     def scoped_approve(tool_name, args):
-        ok, reason = security.check_tool_policy(
+        ok, _ = security.check_tool_policy(
             tool_name, args, allowed_tools=tools if tools else None,
             allow_write=allow_w, allow_exec=allow_e, approve=approve,
         )
         return ok
 
-    # Respect per-agent configured model override cleanly
     mcfg = providers.agent_model(step["agent"])
     quick = step.get("profile") == "fast"
     text_parts, steps_log, err, model_used = [], [], "", ""
@@ -225,13 +293,16 @@ def list_runs(limit=25):
         if not fn.endswith(".json"):
             continue
         try:
-            rec = json.load(open(os.path.join(d, fn), encoding="utf-8"))
+            with open(os.path.join(d, fn), encoding="utf-8") as fh:
+                rec = json.load(fh)
             rows.append({
                 "run_id": rec.get("run_id"),
                 "goal": (rec.get("goal") or "")[:140],
+                "project": rec.get("project", ""),
                 "status": rec.get("status", "unknown"),
                 "completed_steps": len(rec.get("done_ids") or []),
                 "total_steps": len(rec.get("steps") or []),
+                "pending_approval": rec.get("pending_approval", ""),
                 "updated_at": rec.get("updated_at", 0),
             })
         except Exception:
@@ -241,34 +312,114 @@ def list_runs(limit=25):
     return rows
 
 
-def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_workers=3, run_id=None, pause_after=None):
-    """Execute a DAG plan with dependency ordering, safe concurrency, verification, retries, and checkpoints."""
+def approve_step(run_id, step_id=None, approve_all=False):
+    """Grant human checkpoint approval on a paused run so resume_run can continue."""
+    ckpt = load_checkpoint(run_id)
+    if not ckpt:
+        return {"ok": False, "error": "run not found"}
+    approved = list(ckpt.get("approved_ids") or [])
+    if approve_all:
+        for s in ckpt.get("steps") or []:
+            if s["id"] not in approved:
+                approved.append(s["id"])
+    else:
+        target = step_id or ckpt.get("pending_approval")
+        if target and target not in approved:
+            approved.append(target)
+    ckpt["approved_ids"] = approved
+    ckpt["pending_approval"] = ""
+    if ckpt.get("status") == "awaiting_approval":
+        ckpt["status"] = "paused"
+    ckpt["updated_at"] = time.time()
+    _save_checkpoint(run_id, ckpt)
+    security.audit_event("supervisor_approved", {"run_id": run_id, "approved_ids": approved}, actor="user", risk="medium")
+    security.emit_os_event("supervisor.approved", {"approved_ids": approved}, run_id=run_id)
+    return {"ok": True, "run_id": run_id, "approved_ids": approved, "status": ckpt["status"]}
+
+
+def cancel_run(run_id, reason="cancelled by user"):
+    """Request cancellation for a live run and mark persisted checkpoint if not finished."""
+    res = security.request_cancel(run_id, reason=reason)
+    ckpt = load_checkpoint(run_id)
+    if ckpt and ckpt.get("status") not in ("completed", "failed", "cancelled"):
+        ckpt["status"] = "cancelled"
+        ckpt["cancel_reason"] = str(reason or "cancelled")[:160]
+        ckpt["updated_at"] = time.time()
+        _save_checkpoint(run_id, ckpt)
+    return res
+
+
+def recover_interrupted_runs(stale_after_s=15.0):
+    """Detect orphaned runs left in `running` state after process crash and mark them `interrupted`."""
+    d = _state_dir()
+    now = time.time()
+    recovered = []
+    for fn in sorted(os.listdir(d), reverse=True):
+        if not fn.endswith(".json"):
+            continue
+        p = os.path.join(d, fn)
+        try:
+            with open(p, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except Exception:
+            continue
+        if rec.get("status") == "running" and (now - float(rec.get("updated_at") or 0)) >= stale_after_s:
+            rec["status"] = "interrupted"
+            rec["updated_at"] = now
+            _save_checkpoint(rec.get("run_id") or fn[:-5], rec)
+            recovered.append({"run_id": rec.get("run_id"), "goal": (rec.get("goal") or "")[:120], "done": len(rec.get("done_ids") or [])})
+    if recovered:
+        security.emit_os_event("supervisor.recovered_scan", {"count": len(recovered)})
+    return recovered
+
+
+def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_workers=3,
+                 run_id=None, pause_after=None, step_timeout=120.0, adaptive=True):
+    """Execute a DAG plan with dependency ordering, timeouts, adaptive replanning, approvals, cancellation, and checkpoints."""
     steps = [dict(s) for s in (plan.get("steps") or [])]
     if not steps:
         return {"ok": False, "error": "plan has no steps", "results": {}}
     rid = run_id or plan.get("plan_id") or f"sup_{int(time.time() * 1000)}"
+    proj = project or plan.get("project") or ""
     ckpt = load_checkpoint(rid) or {}
+    if ckpt.get("steps") and len(ckpt["steps"]) >= len(steps) and ckpt.get("adaptations"):
+        steps = [dict(s) for s in ckpt["steps"]]
     outputs = dict(ckpt.get("outputs") or {})
     done_ids = list(ckpt.get("done_ids") or [])
+    approved_ids = list(ckpt.get("approved_ids") or [])
+    timeline = list(ckpt.get("timeline") or [])
+    adaptations = list(ckpt.get("adaptations") or [])
     step_map = {s["id"]: s for s in steps}
     for s in steps:
         if s["id"] in done_ids:
             s["status"] = "done"
 
     run_fn = runner or _default_step_runner
-    mem_ctx = memory_os.select_context(plan.get("goal", ""), budget_chars=1800, project=project).get("text") or ""
+    mem_ctx = memory_os.select_context(plan.get("goal", ""), budget_chars=1800, project=proj or None).get("text") or ""
     security.audit_event("supervisor_start", {"run_id": rid, "goal": plan.get("goal", "")[:140], "steps": len(steps)}, actor="supervisor")
+    security.emit_os_event("supervisor.start", {"goal": plan.get("goal", "")[:140], "steps": len(steps)}, run_id=rid)
 
     paused = False
+    awaiting_approval = ""
+    cancelled = False
     failed = False
+    t_run_start = time.time()
 
     def run_single(step):
         sid = step["id"]
         role = step["agent"]
+        if security.is_cancelled(rid):
+            return False, "", "cancelled", {"cancelled": True}
+        findings_for_handoff = [
+            {"agent": step_map[d]["agent"], "claim": str(outputs.get(d, ""))[:300]}
+            for d in (step.get("depends_on") or []) if d in outputs and d in step_map
+        ]
         dep_ctx = "\n\n".join(
             f"[From {step_map[d]['agent']}/{d}]:\n{str(outputs.get(d, ''))[:1800]}"
-            for d in step.get("depends_on") or [] if d in outputs
+            for d in (step.get("depends_on") or []) if d in outputs and d in step_map
         )
+        if step.get("depends_on") and findings_for_handoff:
+            agentsys.handoff(step_map[step["depends_on"][0]]["agent"], role, rid, plan.get("goal", ""), findings=findings_for_handoff)
         base_prompt = (
             f"Overall Goal: {plan.get('goal', '')}\n"
             + (f"Shared Memory Context:\n{mem_ctx}\n\n" if mem_ctx else "")
@@ -278,23 +429,58 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
         max_try = max(1, int(step.get("retry_max", 1)) + 1)
         last_err = ""
         for attempt in range(max_try):
+            if security.is_cancelled(rid):
+                return False, "", security.cancel_reason(rid) or "cancelled", {"cancelled": True}
             t0 = time.time()
             agentsys.set_agent_state(role, "running" if attempt == 0 else "retrying", step["title"], run_id=rid)
             prompt = base_prompt if attempt == 0 else (
-                base_prompt + f"\n\nPrevious attempt failed verification ({last_err}). Fix the gap accurately."
+                base_prompt + f"\n\nPrevious attempt #{attempt} failed verification ({last_err}). Fix the specific gap and return complete verified output."
             )
-            res = run_fn(step, prompt, approve=approve, cwd=cwd, project=project)
-            dt_ms = (time.time() - t0) * 1000.0
-            ans = (res.get("answer") or "").strip()
-            ok, reason = verify_output(step, ans, res)
-            agentsys.record_agent_perf(role, ok=ok, duration_ms=dt_ms, error="" if ok else reason)
+            try:
+                res = security.run_with_timeout(
+                    run_fn, float(step.get("timeout_s") or step_timeout),
+                    step, prompt, approve=approve, cwd=cwd, project=proj or None,
+                )
+            except TimeoutError as te:
+                res = {"answer": "", "error": str(te), "steps": [], "model": ""}
+            except Exception as exc:
+                res = {"answer": "", "error": str(exc), "steps": [], "model": ""}
+            t1 = time.time()
+            dt_ms = (t1 - t0) * 1000.0
+            ans = (res.get("answer") or "").strip() if isinstance(res, dict) else ""
+            ok, reason = verify_output(step, ans, res if isinstance(res, dict) else {})
+            model_used = (res.get("model") or "") if isinstance(res, dict) else ""
+            tools_used = list(res.get("steps") or []) if isinstance(res, dict) else []
+            agentsys.record_agent_perf(role, ok=ok, duration_ms=dt_ms, error="" if ok else reason,
+                                       task=step["title"], run_id=rid, model=model_used)
+            timeline.append({
+                "step_id": sid,
+                "title": step["title"],
+                "agent": role,
+                "attempt": attempt + 1,
+                "started_at": round(t0, 3),
+                "ended_at": round(t1, 3),
+                "duration_ms": round(dt_ms, 1),
+                "model": model_used,
+                "tools": tools_used,
+                "ok": ok,
+                "error": "" if ok else reason,
+            })
             if ok:
                 agentsys.send_message(role, "supervisor", f"completed:{sid}", ans[:800], run_id=rid)
+                agentsys.record_finding(rid, role, ans[:700], evidence=tools_used[:5], topic=sid, verdict="ok")
+                security.emit_os_event("supervisor.step_done", {"step_id": sid, "agent": role, "model": model_used, "duration_ms": round(dt_ms, 1)}, run_id=rid, agent=role)
                 return True, ans, "", res
             last_err = reason
+            security.emit_os_event("supervisor.step_retry", {"step_id": sid, "attempt": attempt + 1, "error": reason}, run_id=rid, agent=role, level="warn")
+        security.emit_os_event("supervisor.step_failed", {"step_id": sid, "agent": role, "error": last_err}, run_id=rid, agent=role, level="error")
         return False, "", last_err, {}
 
-    while len(done_ids) < len(steps) and not failed and not paused:
+    while len(done_ids) < len(steps) and not failed and not paused and not awaiting_approval and not cancelled:
+        if security.is_cancelled(rid):
+            cancelled = True
+            break
+
         ready = [
             s for s in steps
             if s["id"] not in done_ids and s.get("status") != "failed"
@@ -302,6 +488,37 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
         ]
         if not ready:
             failed = True
+            break
+
+        # Enforce explicit human approval checkpoints before mutating/sensitive steps
+        blocked_gate = None
+        for s in ready:
+            if s.get("requires_approval") and s["id"] not in approved_ids:
+                if approve and approve(f"step:{s['id']}", {"title": s["title"], "agent": s["agent"], "goal": plan.get("goal", "")}):
+                    approved_ids.append(s["id"])
+                else:
+                    blocked_gate = s["id"]
+                    s["status"] = "awaiting_approval"
+                    break
+        if blocked_gate:
+            awaiting_approval = blocked_gate
+            _save_checkpoint(rid, {
+                "run_id": rid,
+                "goal": plan.get("goal", ""),
+                "project": proj,
+                "analysis": plan.get("analysis") or {},
+                "gaps": plan.get("gaps") or [],
+                "status": "awaiting_approval",
+                "pending_approval": blocked_gate,
+                "approved_ids": approved_ids,
+                "done_ids": done_ids,
+                "outputs": outputs,
+                "steps": steps,
+                "timeline": timeline,
+                "adaptations": adaptations,
+                "updated_at": time.time(),
+            })
+            security.emit_os_event("supervisor.awaiting_approval", {"step_id": blocked_gate}, run_id=rid, level="warn")
             break
 
         batch_results = {}
@@ -320,42 +537,99 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
 
         for s in ready:
             sid = s["id"]
-            ok, ans, err, _meta = batch_results[sid]
+            ok, ans, err, meta = batch_results[sid]
+            if isinstance(meta, dict) and meta.get("cancelled"):
+                s["status"] = "cancelled"
+                cancelled = True
+                continue
             if ok:
                 s["status"] = "done"
                 outputs[sid] = ans
                 if sid not in done_ids:
                     done_ids.append(sid)
+                if adaptive:
+                    added = _adapt_plan(s, ans, meta, steps, step_map, done_ids, plan.get("goal", ""), rid)
+                    adaptations.extend([{"after": sid, "added": a["step"]["id"], "reason": a["reason"]} for a in added])
             else:
                 s["status"] = "failed"
                 s["error"] = err
                 failed = True
+            st_now = (
+                "cancelled" if cancelled else
+                ("paused" if (pause_after and sid == pause_after and ok) else ("failed" if failed else "running"))
+            )
             _save_checkpoint(rid, {
                 "run_id": rid,
                 "goal": plan.get("goal", ""),
-                "status": "paused" if (pause_after and sid == pause_after and ok) else ("failed" if failed else "running"),
+                "project": proj,
+                "analysis": plan.get("analysis") or {},
+                "gaps": plan.get("gaps") or [],
+                "status": st_now,
+                "approved_ids": approved_ids,
                 "done_ids": done_ids,
                 "outputs": outputs,
                 "steps": steps,
+                "timeline": timeline,
+                "adaptations": adaptations,
                 "updated_at": time.time(),
             })
             if pause_after and sid == pause_after and ok:
                 paused = True
 
-    final_status = "paused" if paused else ("failed" if failed else "completed")
+    if cancelled:
+        final_status = "cancelled"
+        security.clear_cancel(rid)
+    elif awaiting_approval:
+        final_status = "awaiting_approval"
+    elif paused:
+        final_status = "paused"
+    elif failed:
+        final_status = "failed"
+    else:
+        final_status = "completed"
+
     consolidated = "\n\n".join(
         f"### {step_map[sid]['title']} ({step_map[sid]['agent']})\n{outputs[sid]}"
-        for sid in done_ids if sid in outputs
+        for sid in done_ids if sid in outputs and sid in step_map
     )
-    summary_answer = outputs.get(steps[-1]["id"], "") if (not failed and not paused and steps[-1]["id"] in outputs) else consolidated
+    last_step_id = steps[-1]["id"]
+    summary_answer = outputs.get(last_step_id, "") if (final_status == "completed" and last_step_id in outputs) else consolidated
+    findings = agentsys.list_findings(run_id=rid)
+    conflicts = agentsys.detect_conflicts(findings)
+    total_ms = round((time.time() - t_run_start) * 1000.0, 1)
+    models_used = sorted({t["model"] for t in timeline if t.get("model")})
+    tools_used = []
+    for t in timeline:
+        for tool in t.get("tools") or []:
+            if tool not in tools_used:
+                tools_used.append(tool)
+
+    summary_meta = {
+        "duration_ms": total_ms,
+        "models_used": models_used,
+        "tools_used": tools_used,
+        "steps_done": len(done_ids),
+        "steps_total": len(steps),
+        "adaptations_count": len(adaptations),
+        "conflicts_count": len(conflicts),
+    }
     record = {
         "ok": final_status == "completed",
         "run_id": rid,
         "goal": plan.get("goal", ""),
+        "project": proj,
+        "analysis": plan.get("analysis") or {},
+        "gaps": plan.get("gaps") or [],
         "status": final_status,
+        "pending_approval": awaiting_approval,
+        "approved_ids": approved_ids,
         "done_ids": done_ids,
         "outputs": outputs,
         "steps": steps,
+        "timeline": timeline,
+        "adaptations": adaptations,
+        "conflicts": conflicts,
+        "summary_meta": summary_meta,
         "answer": summary_answer or consolidated,
         "consolidated": consolidated,
         "messages": agentsys.read_messages(run_id=rid),
@@ -363,16 +637,49 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
     }
     _save_checkpoint(rid, record)
     if final_status == "completed":
-        memory_os.add_memory(f"Completed goal: {plan.get('goal', '')[:180]}", scope="task", subject=project or "agx")
-    security.audit_event("supervisor_finish", {"run_id": rid, "status": final_status, "done": len(done_ids)}, ok=(final_status != "failed"), actor="supervisor")
+        memory_os.save_task_context(
+            rid, project=proj or "agx", goal=plan.get("goal", ""),
+            summary=(summary_answer or consolidated)[:600],
+            next_steps=[], run_id=rid,
+        )
+    elif final_status in ("paused", "awaiting_approval"):
+        remaining = [s["title"] for s in steps if s["id"] not in done_ids]
+        memory_os.save_task_context(
+            rid, project=proj or "agx", goal=plan.get("goal", ""),
+            summary=f"Run {final_status}; {len(done_ids)}/{len(steps)} steps finished.",
+            next_steps=remaining, run_id=rid,
+        )
+    security.audit_event("supervisor_finish", {"run_id": rid, "status": final_status, "done": len(done_ids)}, ok=(final_status not in ("failed", "cancelled")), actor="supervisor")
+    security.emit_os_event("supervisor.finish", {"status": final_status, **summary_meta}, run_id=rid, level="info" if final_status == "completed" else "warn")
     return record
 
 
-def supervise(goal, project=None, cwd=None, approve=None, runner=None, execute=True, offline=None):
-    """End-to-end supervisor entry: analyze -> build plan -> optionally execute & consolidate."""
+def resume_run(run_id, approve=None, runner=None, cwd=None, project=None, max_workers=3, approve_pending=False):
+    """Resume a paused, interrupted, or approved run directly from its persisted checkpoint."""
+    ckpt = load_checkpoint(run_id)
+    if not ckpt:
+        return {"ok": False, "error": f"checkpoint not found for '{run_id}'"}
+    if approve_pending and ckpt.get("pending_approval"):
+        approve_step(run_id, ckpt["pending_approval"])
+        ckpt = load_checkpoint(run_id) or ckpt
+    plan = {
+        "plan_id": ckpt.get("run_id") or run_id,
+        "goal": ckpt.get("goal") or "",
+        "project": project or ckpt.get("project") or "",
+        "analysis": ckpt.get("analysis") or {},
+        "gaps": ckpt.get("gaps") or [],
+        "steps": ckpt.get("steps") or [],
+    }
+    return execute_plan(plan, approve=approve, runner=runner, cwd=cwd, project=plan["project"] or None,
+                        max_workers=max_workers, run_id=run_id)
+
+
+def supervise(goal, project=None, cwd=None, approve=None, runner=None, execute=True, offline=None, run_id=None):
+    """End-to-end supervisor entry: analyze -> identify gaps -> build plan -> execute & consolidate."""
     plan = build_plan(goal, project=project, offline=offline)
     if not execute:
         return {"ok": True, "planned_only": True, "plan": plan}
-    res = execute_plan(plan, approve=approve, runner=runner, cwd=cwd, project=project)
+    res = execute_plan(plan, approve=approve, runner=runner, cwd=cwd, project=project, run_id=run_id)
     res["plan"] = plan
     return res
+

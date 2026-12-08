@@ -12,6 +12,7 @@ import os
 import re
 import time
 
+import agentsys
 import providers
 
 CREW_PRESETS = {
@@ -45,6 +46,16 @@ CREW_PRESETS = {
         {"role": "Judge", "goal": "Synthesize the decisive final plan incorporating valid critiques",
          "task": "Reconcile the proposal and critique below into a final verified plan for: {goal}.\n\nDebate:\n{context}"},
     ],
+    "collaborative": [
+        {"role": "Investigator", "goal": "Collect primary facts, code references, and direct observations",
+         "task": "Investigate primary evidence and constraints for: {goal}."},
+        {"role": "Implementer", "goal": "Design or apply solution backed by investigated evidence",
+         "task": "Produce concrete solution steps based on findings for: {goal}.\n\nContext:\n{context}"},
+        {"role": "Critic", "goal": "Challenge weak assumptions, test failure modes, and check contradictions",
+         "task": "Independently critique and verify claims for: {goal}.\n\nContext:\n{context}"},
+        {"role": "Reviewer", "goal": "Reconcile evidence and issue final verified conclusion",
+         "task": "Reconcile findings and critiques, resolving any conflicts for: {goal}.\n\nContext:\n{context}"},
+    ],
 }
 
 
@@ -60,8 +71,8 @@ def _collect_agent_run(prompt, tools, cwd=None, max_steps=8, project=None, appro
     import agent
     text, steps, error, model = "", [], "", ""
     for kind, val in agent.run([{"role": "user", "content": prompt}],
-                               tools=tools, approve=approve, cwd=cwd,
-                               max_steps=max_steps, project=project):
+                              tools=tools, approve=approve, cwd=cwd,
+                              max_steps=max_steps, project=project):
         if kind == "delta":
             text += val
         elif kind == "model":
@@ -73,13 +84,14 @@ def _collect_agent_run(prompt, tools, cwd=None, max_steps=8, project=None, appro
     return {"text": text.strip(), "steps": steps, "error": error, "model": model}
 
 
-def run_crew(goal, roles=None, preset="research_build_review", cwd=None, project=None, runner=None):
-    """Execute a sequential multi-role agent crew with handoff context."""
+def run_crew(goal, roles=None, preset="research_build_review", cwd=None, project=None, runner=None, run_id=None):
+    """Execute a multi-role agent crew with full-context handoffs, shared findings, and conflict checks."""
     goal = (goal or "").strip()
     if not goal:
         return {"error": "a crew needs a non-empty goal"}
     import agent
     run_fn = runner or (lambda p, **kw: _collect_agent_run(p, tools=agent.HELPER_TOOLS, cwd=cwd, project=project, max_steps=6))
+    rid = run_id or f"crew_{int(time.time() * 1000)}"
 
     if isinstance(roles, list) and roles:
         stages = []
@@ -101,13 +113,30 @@ def run_crew(goal, roles=None, preset="research_build_review", cwd=None, project
         stages = CREW_PRESETS.get(key) or CREW_PRESETS["research_build_review"]
 
     transcript = []
+    findings = []
     context = "(Initial task — no prior specialist output yet.)"
+    prev_role = "supervisor"
     for stage in stages:
+        if transcript:
+            h = agentsys.handoff(
+                prev_role, stage["role"], rid, goal,
+                artifacts=transcript[-1].get("steps"), findings=findings[-4:],
+                notes=transcript[-1]["answer"][:600],
+            )
+            context_block = h["prompt_context"] + "\n\n" + context
+        else:
+            context_block = context
         prompt = (f"You are playing the role of **{stage['role']}**.\n"
                   f"Role objective: {stage['goal']}\n\n"
-                  + stage["task"].replace("{goal}", goal).replace("{context}", context[:8000]))
+                  + stage["task"].replace("{goal}", goal).replace("{context}", context_block[:8000]))
         res = run_fn(prompt, role=stage["role"], cwd=cwd, project=project)
         answer = (res.get("text") or "").strip() or f"(no output: {res.get('error') or 'empty'})"
+        verdict = "fail" if re.search(r"\b(failed|broken|vulnerable|invalid|needs_fix)\b", answer, re.I) else "ok"
+        f = agentsys.record_finding(
+            rid, stage["role"], answer[:800],
+            evidence=list(res.get("steps") or [])[:5], topic=goal[:80], verdict=verdict,
+        )
+        findings.append(f)
         transcript.append({
             "role": stage["role"],
             "goal": stage["goal"],
@@ -115,16 +144,45 @@ def run_crew(goal, roles=None, preset="research_build_review", cwd=None, project
             "steps": list(res.get("steps") or [])[:15],
             "model": res.get("model") or "",
         })
+        prev_role = stage["role"]
         context = "\n\n".join(f"### {t['role']}\n{t['answer'][:2500]}" for t in transcript)
 
+    conflicts = agentsys.detect_conflicts(findings)
     final = transcript[-1]["answer"] if transcript else ""
     return {
         "ok": True,
+        "run_id": rid,
         "goal": goal[:300],
         "preset": preset if not roles else "custom",
         "native_crewai": importlib.util.find_spec("crewai") is not None,
         "stages": transcript,
+        "findings": findings,
+        "conflicts": conflicts,
         "summary": final[:12000],
+    }
+
+
+def run_collaborative_crew(goal, roles=None, reviewer_role="code_review", cwd=None, project=None, runner=None):
+    """Run specialist investigations first, detect conflicts, and reconcile via independent reviewer verification."""
+    rid = f"collab_{int(time.time() * 1000)}"
+    selected_roles = list(roles or ["research", "coding"])
+    cr = run_crew(goal, roles=selected_roles, cwd=cwd, project=project, runner=runner, run_id=rid)
+    if not cr.get("ok"):
+        return cr
+    collab = agentsys.collaborate(
+        topic=goal[:160],
+        findings=cr.get("findings") or [],
+        reviewer_role=reviewer_role,
+        run_id=rid,
+        runner=runner,
+        project=project,
+    )
+    return {
+        **cr,
+        "collaboration": collab,
+        "verified": collab.get("verified", False),
+        "verdict": collab.get("verdict", ""),
+        "summary": collab.get("review") or cr.get("summary", ""),
     }
 
 
@@ -212,7 +270,8 @@ def run_graph(goal, nodes, edges=None, graph_id=None, cwd=None, project=None, ru
     state = {"graph_id": gid, "goal": goal[:400], "done_nodes": [], "outputs": {}, "phases": [], "updated_at": time.time()}
     if graph_id and os.path.isfile(state_file):
         try:
-            saved = json.loads(open(state_file, encoding="utf-8").read())
+            with open(state_file, encoding="utf-8") as sf:
+                saved = json.load(sf)
             if isinstance(saved, dict) and isinstance(saved.get("outputs"), dict):
                 state.update(saved)
         except Exception:

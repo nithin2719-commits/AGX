@@ -160,6 +160,126 @@ class TestAGX3PhaseBMemory(unittest.TestCase):
         self.assertEqual(resumed["context"]["next_steps"], ["Run integration tests"])
 
 
+import agentsys   # noqa: E402
+import crews      # noqa: E402
+import supervisor # noqa: E402
+
+
+class TestAGX3PhaseCAgentsAndSupervisor(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="agx3_p3_")
+        self.old_env = os.environ.get("AGX_STATE_DIR")
+        self.old_state = providers.STATE
+        os.environ["AGX_STATE_DIR"] = os.path.join(self.tmp.name, "state")
+        providers.STATE = os.environ["AGX_STATE_DIR"]
+        os.makedirs(providers.STATE, exist_ok=True)
+
+    def tearDown(self):
+        providers.STATE = self.old_state
+        if self.old_env is None:
+            os.environ.pop("AGX_STATE_DIR", None)
+        else:
+            os.environ["AGX_STATE_DIR"] = self.old_env
+        self.tmp.cleanup()
+
+    def test_workload_specialist_selection_history_and_collaboration(self):
+        # Busy debugging agent should yield when excluded or heavily loaded vs alternative
+        agentsys.set_agent_state("debugging", state="running", task="busy bug", run_id="r_busy")
+        aid, _sp, _why = agentsys.select_specialist("fix bug and review regression", exclude=("debugging",))
+        self.assertIn(aid, ("code_review", "coding"))
+        agentsys.record_agent_perf("coding", ok=True, duration_ms=123.4, task="build module", run_id="r1", model="ollama/agx-coder-fast")
+        hist = agentsys.agent_history("coding")
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["model"], "ollama/agx-coder-fast")
+
+        # Opposing agent findings should trigger conflict detection + collaborative reconciliation
+        findings = [
+            {"agent": "coding", "topic": "auth_check", "verdict": "pass", "claim": "Token validation passed all 5 unit tests", "evidence": ["pytest ok"]},
+            {"agent": "cybersecurity", "topic": "auth_check", "verdict": "fail", "claim": "Token validation failed algorithm none check (vulnerable)", "evidence": ["alg=none accepted"]},
+        ]
+        def fake_reviewer(prompt, **kw):
+            return {"answer": "VERIFIED conflict root cause: reject alg=none header before decode.", "model": "nvidia/nemotron"}
+
+        res = agentsys.collaborate("auth_check", findings, reviewer_role="code_review", run_id="c1", runner=fake_reviewer)
+        self.assertEqual(len(res["conflicts"]), 1)
+        self.assertEqual(res["verdict"], "verified")
+        self.assertTrue(len(res["discussion"]) >= 2)
+
+        def crew_runner(prompt, **kw):
+            role = kw.get("role", "worker")
+            return {"text": f"VERIFIED {role} observation on api latency 42ms", "model": "mock/m"}
+
+        cc = crews.run_collaborative_crew("Check API latency", roles=["research", "data_analysis"], runner=crew_runner)
+        self.assertTrue(cc["ok"])
+        self.assertTrue(cc["verified"])
+
+    def test_supervisor_gaps_adaptive_replan_approval_cancel_and_recovery(self):
+        gaps = supervisor.identify_gaps("Check the log and call the endpoint in this repo")
+        kinds = {g["kind"] for g in gaps}
+        self.assertIn("missing_project", kinds)
+        self.assertIn("missing_artifact", kinds)
+        self.assertIn("missing_url", kinds)
+
+        # Adaptive replan when research step discovers [NEEDS_DEBUG]
+        plan = {
+            "plan_id": "adapt_plan",
+            "goal": "Audit and fix server module",
+            "steps": [
+                supervisor._make_step("map", "Map repo", "research", [], "g1"),
+                supervisor._make_step("verify", "Verify fix", "code_review", ["map"], "g2", requires_approval=True),
+            ],
+        }
+        seen = []
+
+        def adapt_runner(step, prompt, **kw):
+            seen.append(step["id"])
+            if step["id"] == "map":
+                return {"answer": "[NEEDS_DEBUG] Found failing test traceback in server.py", "model": "mock/small", "steps": ["read_file"]}
+            return {"answer": f"Completed {step['id']} cleanly", "model": "mock/big", "steps": ["run_tests"]}
+
+        r1 = supervisor.execute_plan(plan, runner=adapt_runner, run_id="run_adapt_1")
+        self.assertEqual(r1["status"], "awaiting_approval")
+        self.assertEqual(r1["pending_approval"], "verify")
+        self.assertIn("adapt_dbg_map", seen)
+        self.assertTrue(any(a["added"] == "adapt_dbg_map" for a in r1["adaptations"]))
+        self.assertTrue(len(r1["timeline"]) >= 2)
+
+        ap = supervisor.approve_step("run_adapt_1", "verify")
+        self.assertTrue(ap["ok"])
+        r2 = supervisor.resume_run("run_adapt_1", runner=adapt_runner)
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["status"], "completed")
+        self.assertIn("verify", r2["done_ids"])
+
+        # Crash recovery marks stale 'running' checkpoint as 'interrupted'
+        supervisor._save_checkpoint("crashed_run", {
+            "run_id": "crashed_run", "goal": "Interrupted task", "status": "running",
+            "done_ids": ["s1"], "steps": [supervisor._make_step("s1", "One", "research")],
+            "updated_at": time.time() - 120.0,
+        })
+        rec = supervisor.recover_interrupted_runs(stale_after_s=10.0)
+        self.assertEqual(len(rec), 1)
+        self.assertEqual(supervisor.load_checkpoint("crashed_run")["status"], "interrupted")
+
+        # Cancellation propagation stops remaining steps cleanly
+        cplan = {
+            "plan_id": "cancel_plan",
+            "goal": "Cancel mid-flight",
+            "steps": [
+                supervisor._make_step("s1", "First", "research", [], "g1"),
+                supervisor._make_step("s2", "Second", "coding", ["s1"], "g2"),
+            ],
+        }
+        def cancel_runner(step, prompt, **kw):
+            supervisor.cancel_run("run_cancel_1", reason="abort requested")
+            return {"answer": "finished s1", "model": "mock/m"}
+
+        cr = supervisor.execute_plan(cplan, runner=cancel_runner, run_id="run_cancel_1")
+        self.assertEqual(cr["status"], "cancelled")
+        self.assertNotIn("s2", cr["done_ids"])
+
+
 if __name__ == "__main__":
     unittest.main()
+
 
