@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.1] - 2026-12-08
+
+### Security & Offline Enforcement
+- **Desktop Computer Action Guard (`security.py`, `voice.py`, `workspace.py`, `agent.py`)**: Fixed argument-suffixed bypass where `launch <app>` and `press_key <key>` escaped exact string matching against `sensitive_comp` in `auto` mode. Extracted `security.is_sensitive_computer_action()` (checking normalized full string and base token), included `clipboard_set` consistently in `workspace._run_with_asks`, and gated `agent.py` `clipboard_set` behind explicit approval.
+- **Strict Offline-First Enforcement (`providers.py`, `voice.py`, `scripts/install_voice_models.py`, `scripts/setup-voice.sh`)**:
+  - Enforced `is_offline()` directly inside `providers.ready()`, `providers.models()`, `providers.call()`, and `providers.call_stream()` for non-local providers via `_is_local_provider()`.
+  - Fixed `voice.stream_fast()` evaluating `_voice_offline()` only after `agent.run(...)`; offline voice mode now blocks cloud tool models cleanly before entering `agent.run()`.
+  - Added `--offline` and `AGX_OFFLINE=1` / `providers.is_offline()` checks to `scripts/install_voice_models.py` so missing weights fail loudly instead of contacting Hugging Face or GitHub, and removed silent error swallowing (`|| true`) in `scripts/setup-voice.sh`.
+
+### Voice Reliability & Latency
+- **Session Takeover Cancellation (`voice.py`)**: `VoiceSessionManager.start_session()` now cancels any superseded active session run (`security.request_cancel`) and bumps speech epoch (`stop_speaking()`) cleanly when a new session takes over.
+- **CPU Kokoro Tuning & First-Chunk Streaming (`voice.py`, `workspace.py`, `web/app.js`)**: Configured bounded CPU ONNX Runtime `SessionOptions` (`intra_op_num_threads`, default `4`, configurable via `AGX_KOKORO_THREADS`), tightened first-chunk clause splitting (`min(chunk_size, 75)` for `seq 0`), and added opt-in non-blocking background warmup when launching Live Voice from the browser (`warmup: true`).
+- **CLI Launcher Environment (`agx`)**: Dispatched `agx voice ...` subcommands through `.venv/bin/python` when present so local Faster-Whisper and Kokoro models work out of the box from CLI.
+
 ## [3.1.0] - 2026-12-08
 
 ### Added
