@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-08
+
+### Added
+- **Real-Time Conversational Voice (`voice.py`, `workspace.py`, `dashboard.py`, `web/`)**:
+  - Deployed real local neural speech models outside the Git repository under `~/.local/share/agx/models/`: **Faster-Whisper `small.en`** (CUDA `int8_float16`, CPU `int8` fallback) and **Kokoro-82M `kokoro-v1.0.int8.onnx`** (`kokoro-onnx` singleton). Evaluated `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` and left disabled by default (`AGX_QWEN3_TTS_ENABLED=0`) to preserve RTX 3070 Ti 8 GB VRAM for local LLMs and Whisper.
+  - Added pure-memory multi-rate/multi-channel WAV resampler (`_decode_audio_mono_16k`) and PyAV-19-safe fallback so audio decoding and STT never depend on system `ffmpeg`.
+  - Built explicit 11-state `VoiceSessionManager` (`IDLE`, `CONNECTING`, `LISTENING`, `SPEECH_DETECTED`, `TRANSCRIBING`, `THINKING`, `SPEAKING`, `INTERRUPTED`, `RECOVERING`, `ERROR`, `CLOSED`) with atomic persistence (`state/voice_session.json`), single active session enforcement, idle timeout cleanup, and restart/reload recovery.
+  - Added incremental partial + final STT (`transcribe_incremental`), deterministic sentence-pipelined TTS streaming (`synthesize_stream`), speed scaling, cross-engine voice mapping, `POST /api/voice/stream` (NDJSON incremental STT -> LLM -> ordered TTS chunks + Ask cards), `GET /api/voice/health`, `GET /api/voice/models`, `GET /api/voice/session`, and extended `agx voice health | models | warmup | unload | config` CLI commands.
+  - Upgraded the `#livevoice` web dock with live partial user transcripts, synced assistant captions, waveform visualization, mic device selection, voice/rate selectors, Pause/Resume/Mute/Interrupt/End controls, reload session recovery, echo-guarded active barge-in, and full Command Center (`#/os`) voice model/warmup/unload controls.
+- **GPU / VRAM Resource Governor (`providers.py`)**:
+  - Added centralized allocation tracking (`register_vram_allocation`, `release_vram_allocation`, `vram_allocations`), configurable VRAM headroom reservation (`gpu_reserve_mb`, default 768 MiB), automatic Ollama eviction on pressure, and CUDA `libcublas.so.12` preloading with clean CPU `int8` fallback.
+- **Voice Model Ops & Documentation**:
+  - Added `scripts/install_voice_models.py`, `scripts/setup-voice.sh`, `docs/VOICE.md`, and `tests/test_voice_realtime.py`.
+
+### Fixed
+- Eliminated all `ResourceWarning`s across production modules (`providers.py`, `hud.py`, `agent.py`, `workspaces_os.py`, `api.py`, `images.py`, `mcp.py`, `planner.py`, `roles.py`, `router.py`, `tgbot.py`, `routines.py`, `watchers.py`, `workspace.py`) and test suites.
+- **SQLite Reliability (`memory_os.py`, `knowledge.py`)**: enabled `WAL` journal mode, `synchronous=NORMAL`, `busy_timeout=10000`, `foreign_keys=ON`, `check_integrity(repair=...)`, online `backup_memory()`, and atomic `restore_memory()`.
+- **Workflow & Supervisor Integrity (`workflows.py`, `supervisor.py`)**: guaranteed failed required workflow nodes fail the workflow and block dependent downstream nodes, persisted/enforced `requires_approval` gates, added thread locking around shared supervisor execution outputs/timelines, and checked cancellation mid-stream.
+- **Voice Security Parity**: ensured voice-triggered mutating file, code, MCP, shell, and sensitive computer actions never bypass approval gates (`_voice_approve` + `_run_with_asks(..., voice_mode=True)`).
+- **Dashboard Lifecycle (`dashboard.py`, `hud.py`, `web/app.js`)**: added graceful `SIGTERM`/`SIGINT` shutdown that terminates SSE loops and unloads resident speech models, hardened SSE reconnection handling, and switched `hud.snapshot()` to local extension probe (`browser.ext_connected_local()`).
+
 ## [0.14.0] - 2026-12-07
 
 ### Added

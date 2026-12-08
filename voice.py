@@ -100,15 +100,15 @@ VOICE_STATES = (
 )
 
 _VOICE_TRANSITIONS = {
-    "IDLE": {"CONNECTING", "LISTENING", "RECOVERING", "ERROR", "CLOSED"},
-    "CONNECTING": {"LISTENING", "IDLE", "RECOVERING", "ERROR", "CLOSED"},
+    "IDLE": {"CONNECTING", "LISTENING", "TRANSCRIBING", "THINKING", "RECOVERING", "ERROR", "CLOSED"},
+    "CONNECTING": {"LISTENING", "TRANSCRIBING", "THINKING", "IDLE", "RECOVERING", "ERROR", "CLOSED"},
     "LISTENING": {"SPEECH_DETECTED", "TRANSCRIBING", "THINKING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
     "SPEECH_DETECTED": {"TRANSCRIBING", "LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
     "TRANSCRIBING": {"THINKING", "LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
     "THINKING": {"SPEAKING", "LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
     "SPEAKING": {"LISTENING", "IDLE", "INTERRUPTED", "RECOVERING", "ERROR", "CLOSED"},
-    "INTERRUPTED": {"LISTENING", "SPEECH_DETECTED", "TRANSCRIBING", "IDLE", "RECOVERING", "ERROR", "CLOSED"},
-    "RECOVERING": {"IDLE", "CONNECTING", "LISTENING", "ERROR", "CLOSED"},
+    "INTERRUPTED": {"LISTENING", "SPEECH_DETECTED", "TRANSCRIBING", "THINKING", "IDLE", "RECOVERING", "ERROR", "CLOSED"},
+    "RECOVERING": {"IDLE", "CONNECTING", "LISTENING", "TRANSCRIBING", "THINKING", "ERROR", "CLOSED"},
     "ERROR": {"RECOVERING", "IDLE", "CONNECTING", "LISTENING", "CLOSED"},
     "CLOSED": {"CONNECTING", "RECOVERING", "IDLE"},
 }
@@ -348,9 +348,9 @@ class VoiceSessionManager:
         except Exception:
             pass
 
-    def expire_stale(self):
+    def expire_stale(self, timeout_s=None):
         cfg = voice_config()
-        ttl = float(cfg.get("session_timeout_s") or 300)
+        ttl = float(timeout_s if timeout_s is not None else (cfg.get("session_timeout_s") or 300))
         now = time.time()
         closed_ids = []
         with self._lock:
@@ -367,10 +367,12 @@ class VoiceSessionManager:
             self._sync_hud("CLOSED", detail="session timeout")
         return closed_ids
 
-    def start_session(self, session_id=None, client_id="web", chat_id="", stt_model="", tts_model=""):
+    def start_session(self, session_id=None, client_id="web", chat_id="", stt_model="", tts_model="", mode="", device=""):
         self.expire_stale()
         now = time.time()
         cfg = voice_config()
+        act_mode = str(mode or cfg.get("activation_mode") or "continuous")[:40]
+        mic_dev = str(device or cfg.get("mic_device_id") or "")[:120]
         with self._lock:
             if self._active_id and self._active_id in self._sessions:
                 prev = self._sessions[self._active_id]
@@ -379,6 +381,7 @@ class VoiceSessionManager:
                     prev["close_reason"] = "superseded by new session"
                     prev["updated_at"] = now
                     prev["epoch"] = int(prev.get("epoch", 0)) + 1
+                    self._persist(prev)
             sid = str(session_id or f"vs_{int(now * 1000)}_{os.urandom(2).hex()}")[:64]
             sess = self._sessions.get(sid)
             if sess and sess.get("state") != "CLOSED":
@@ -390,7 +393,9 @@ class VoiceSessionManager:
                     "session_id": sid,
                     "client_id": str(client_id or "web")[:40],
                     "chat_id": str(chat_id or "")[:64],
-                    "state": "CONNECTING",
+                    "mode": act_mode,
+                    "device": mic_dev,
+                    "state": "IDLE",
                     "epoch": int(current_epoch()),
                     "turns": 0,
                     "barge_ins": 0,
@@ -454,22 +459,23 @@ class VoiceSessionManager:
             s = self._sessions.get(sid)
             return dict(s) if s else None
 
-    def recover_session(self, session_id=None):
+    def recover_session(self, session_id=None, detail="recovered"):
         with self._lock:
             sid = session_id or self._active_id
             sess = self._sessions.get(sid) if sid else None
             if not sess:
                 return None
-            if sess["state"] in ("RECOVERING", "ERROR", "CONNECTING", "TRANSCRIBING", "THINKING", "SPEAKING", "SPEECH_DETECTED"):
+            if sess["state"] in ("RECOVERING", "ERROR", "CONNECTING", "TRANSCRIBING", "THINKING", "SPEAKING", "SPEECH_DETECTED", "INTERRUPTED"):
                 sess["state"] = "LISTENING" if not sess.get("paused") else "IDLE"
                 sess["active_run_id"] = ""
                 sess["updated_at"] = time.time()
                 self._persist(sess)
             snap = dict(sess)
-        self._sync_hud(snap["state"], detail="recovered")
+        self._sync_hud(snap["state"], detail=detail)
         return snap
 
-    def interrupt(self, session_id=None, reason="barge-in"):
+    def interrupt(self, session_id=None, reason="barge-in", detail=None):
+        why = str(detail or reason or "barge-in")
         run_id = ""
         with self._lock:
             sid = session_id or self._active_id
@@ -485,7 +491,7 @@ class VoiceSessionManager:
         if run_id:
             try:
                 import security
-                security.request_cancel(run_id, reason=reason)
+                security.request_cancel(run_id, reason=why)
             except Exception:
                 pass
         with self._lock:
@@ -497,28 +503,31 @@ class VoiceSessionManager:
                 snap = dict(sess)
             else:
                 snap = {"session_id": sid or "", "state": "INTERRUPTED", "epoch": current_epoch()}
-        self._sync_hud("INTERRUPTED", detail=reason)
-        return {"ok": True, "stopped": bool(killed), "epoch": current_epoch(), "session": snap}
+        snap["stopped"] = bool(killed)
+        self._sync_hud("INTERRUPTED", detail=why)
+        return snap
 
-    def close_session(self, session_id=None, reason="ended"):
+    def close_session(self, session_id=None, reason="ended", detail=None):
+        why = str(detail or reason or "ended")
         sid = session_id or self._active_id
         if sid:
-            self.interrupt(sid, reason=reason)
+            self.interrupt(sid, reason=why)
         with self._lock:
             sess = self._sessions.get(sid) if sid else None
             if sess:
                 sess["state"] = "CLOSED"
-                sess["close_reason"] = reason
+                sess["close_reason"] = why
                 sess["active_run_id"] = ""
                 sess["updated_at"] = time.time()
                 self._persist(sess)
                 snap = dict(sess)
             else:
-                snap = None
+                snap = {"session_id": sid or "", "state": "CLOSED"}
             if self._active_id == sid:
                 self._active_id = ""
-        self._sync_hud("CLOSED", detail=reason)
-        return {"ok": True, "session": snap}
+        self._sync_hud("CLOSED", detail=why)
+        return snap
+
 
 
 SESSIONS = VoiceSessionManager()
