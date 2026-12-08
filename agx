@@ -93,6 +93,10 @@ esac
 [ -d "$here/.venv/bin" ] && PATH="$PATH:$here/.venv/bin"
 export PATH
 
+if [ "${1:-}" = "voice" ] && [ -x "$here/.venv/bin/python" ]; then
+  exec "$here/.venv/bin/python" "$here/agx.py" "$@"
+fi
+
 for py in /usr/bin/python3 python3; do
   command -v "$py" >/dev/null 2>&1 && exec "$py" "$here/agx.py" "$@"
 done

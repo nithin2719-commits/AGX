@@ -130,10 +130,22 @@ def _sha256(path):
     return h.hexdigest()
 
 
-def _download_file(url, dest):
+def _is_offline_mode(flag=False):
+    if flag or os.environ.get("AGX_OFFLINE", "").strip() == "1":
+        return True
+    try:
+        import providers
+        return providers.is_offline()
+    except Exception:
+        return False
+
+
+def _download_file(url, dest, offline=False):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     if os.path.isfile(dest) and os.path.getsize(dest) > 1024:
         return False
+    if _is_offline_mode(offline):
+        raise RuntimeError(f"Offline mode is active; refusing to download missing model file: {dest}")
     tmp = dest + ".part"
     req = urllib.request.Request(url, headers={"User-Agent": "AGX/3.1-installer"})
     with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
@@ -142,7 +154,7 @@ def _download_file(url, dest):
     return True
 
 
-def install_whisper(mdir, model_key="small.en"):
+def install_whisper(mdir, model_key="small.en", offline=False):
     if model_key not in WHISPER_MODELS:
         raise ValueError(f"Unknown whisper profile '{model_key}'. Choose from: {sorted(WHISPER_MODELS)}")
     spec = WHISPER_MODELS[model_key]
@@ -150,6 +162,8 @@ def install_whisper(mdir, model_key="small.en"):
     model_bin = os.path.join(dest, "model.bin")
     downloaded = False
     if not (os.path.isfile(model_bin) and os.path.getsize(model_bin) > 1024):
+        if _is_offline_mode(offline):
+            raise RuntimeError(f"Offline mode is active; refusing to download missing Whisper model '{model_key}' to {dest}")
         from huggingface_hub import snapshot_download
         os.makedirs(dest, exist_ok=True)
         snapshot_download(repo_id=spec["repo"], local_dir=dest)
@@ -170,7 +184,7 @@ def install_whisper(mdir, model_key="small.en"):
     return {"model": model_key, "path": dest, "downloaded": downloaded, "size_mb": mf["whisper"][model_key]["size_mb"]}
 
 
-def install_kokoro(mdir, variant="kokoro-v1.0.int8"):
+def install_kokoro(mdir, variant="kokoro-v1.0.int8", offline=False):
     if variant not in ("kokoro-v1.0.int8", "kokoro-v1.0"):
         raise ValueError(f"Unknown kokoro variant '{variant}'")
     kdir = os.path.join(mdir, "kokoro")
@@ -179,8 +193,8 @@ def install_kokoro(mdir, variant="kokoro-v1.0.int8"):
     v_spec = KOKORO_ASSETS["voices"]
     m_path = os.path.join(kdir, m_spec["file"])
     v_path = os.path.join(kdir, v_spec["file"])
-    dl_m = _download_file(m_spec["url"], m_path)
-    dl_v = _download_file(v_spec["url"], v_path)
+    dl_m = _download_file(m_spec["url"], m_path, offline=offline)
+    dl_v = _download_file(v_spec["url"], v_path, offline=offline)
     mf = load_manifest(mdir)
     mf.setdefault("kokoro", {})[variant] = {
         "model_path": m_path,
@@ -311,6 +325,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="Inspect packages, CUDA, and installed models")
     ap.add_argument("--download", action="store_true", help="Download missing models without redownloading existing files")
     ap.add_argument("--warmup", action="store_true", help="Warm up and self-test STT/TTS inference")
+    ap.add_argument("--offline", action="store_true", help="Fail instead of downloading missing files over network")
     ap.add_argument("--uninstall", action="store_true", help="Remove downloaded voice models cleanly")
     ap.add_argument("--yes", action="store_true", help="Confirm destructive uninstall")
     args = ap.parse_args()
@@ -325,10 +340,15 @@ def main():
         print(json.dumps({"ok": True, "uninstalled": mdir}, indent=2))
         return 0
 
-    out = {"models_dir": mdir}
+    offline = _is_offline_mode(args.offline)
+    out = {"models_dir": mdir, "offline": offline}
     if args.download or (not args.check and not args.warmup):
-        w_res = [install_whisper(mdir, k.strip()) for k in args.whisper.split(",") if k.strip()]
-        k_res = install_kokoro(mdir, variant=args.kokoro)
+        try:
+            w_res = [install_whisper(mdir, k.strip(), offline=offline) for k in args.whisper.split(",") if k.strip()]
+            k_res = install_kokoro(mdir, variant=args.kokoro, offline=offline)
+        except Exception as e:
+            print(json.dumps({"ok": False, "error": str(e), "models_dir": mdir, "offline": offline}, indent=2), file=sys.stderr)
+            return 1
         out["installed"] = {"whisper": w_res, "kokoro": k_res}
     if args.check or not (args.download or args.warmup):
         out["status"] = check_deployment(mdir)
