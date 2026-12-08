@@ -99,7 +99,7 @@ def safe_path(path, root):
     return None
 
 
-def _audit_path():
+def _state_dir():
     env = os.environ.get("AGX_STATE_DIR")
     if env:
         d = env
@@ -110,7 +110,11 @@ def _audit_path():
         except Exception:
             d = STATE
     os.makedirs(d, exist_ok=True)
-    return os.path.join(d, "audit.jsonl")
+    return d
+
+
+def _audit_path():
+    return os.path.join(_state_dir(), "audit.jsonl")
 
 
 def audit_event(event, detail=None, ok=True, actor="supervisor", risk="low"):
@@ -183,3 +187,146 @@ def check_tool_policy(tool_name, args=None, allowed_tools=None, allow_write=True
             return False, f"approval required or denied for '{name}'"
     audit_event("policy_allow", {"tool": name}, ok=True, risk="medium" if name in SENSITIVE_TOOLS else "low")
     return True, "allowed"
+
+
+# ------------------------------------------------------------------ reliability: cancellation, timeouts & live OS events
+_CANCEL_LOCK = threading.Lock()
+_CANCELLED = {}
+
+_EVENT_LOCK = threading.Lock()
+_EVENT_SUBS = []
+_EVENT_SEQ = 0
+
+
+def request_cancel(run_id, reason="cancelled by user"):
+    """Mark a run ID as cancelled and emit an OS event."""
+    rid = str(run_id or "").strip()
+    if not rid:
+        return {"ok": False, "error": "run_id required"}
+    with _CANCEL_LOCK:
+        _CANCELLED[rid] = str(reason or "cancelled by user")[:160]
+    audit_event("run_cancel_requested", {"run_id": rid, "reason": _CANCELLED[rid]}, ok=True, risk="medium")
+    emit_os_event("run.cancel_requested", {"reason": _CANCELLED[rid]}, run_id=rid, level="warn")
+    return {"ok": True, "run_id": rid, "reason": _CANCELLED[rid]}
+
+
+def is_cancelled(run_id):
+    rid = str(run_id or "").strip()
+    if not rid:
+        return False
+    with _CANCEL_LOCK:
+        return rid in _CANCELLED
+
+
+def cancel_reason(run_id):
+    rid = str(run_id or "").strip()
+    with _CANCEL_LOCK:
+        return _CANCELLED.get(rid, "")
+
+
+def clear_cancel(run_id):
+    rid = str(run_id or "").strip()
+    with _CANCEL_LOCK:
+        _CANCELLED.pop(rid, None)
+
+
+def run_with_timeout(fn, timeout_s=60.0, *args, **kwargs):
+    """Execute fn(*args, **kwargs) bounded by timeout_s seconds."""
+    import concurrent.futures
+    limit = float(timeout_s or 0)
+    if limit <= 0:
+        return fn(*args, **kwargs)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(fn, *args, **kwargs)
+    try:
+        res = fut.result(timeout=limit)
+        pool.shutdown(wait=False)
+        return res
+    except concurrent.futures.TimeoutError as exc:
+        fut.cancel()
+        pool.shutdown(wait=False)
+        audit_event("execution_timeout", {"timeout_s": limit, "fn": getattr(fn, "__name__", str(fn))}, ok=False, risk="medium")
+        raise TimeoutError(f"execution timed out after {limit:.1f}s") from exc
+
+
+def _events_path():
+    return os.path.join(_state_dir(), "os_events.jsonl")
+
+
+def emit_os_event(kind, data=None, run_id="", agent="", level="info"):
+    """Publish a secret-redacted real-time OS event to state/os_events.jsonl and SSE subscribers."""
+    global _EVENT_SEQ
+    import queue
+    with _EVENT_LOCK:
+        _EVENT_SEQ += 1
+        seq = _EVENT_SEQ
+        rec = {
+            "seq": seq,
+            "ts": round(time.time(), 3),
+            "time": time.strftime("%H:%M:%S"),
+            "kind": str(kind or "event")[:80],
+            "run_id": str(run_id or "")[:64],
+            "agent": str(agent or "")[:64],
+            "level": str(level or "info")[:16],
+            "data": redact_obj(data if data is not None else {}),
+        }
+        path = _events_path()
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > AUDIT_MAX_BYTES:
+                rotated = path + ".1"
+                if os.path.isfile(rotated):
+                    os.remove(rotated)
+                os.replace(path, rotated)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+        for q in list(_EVENT_SUBS):
+            try:
+                q.put_nowait(rec)
+            except queue.Full:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(rec)
+                except Exception:
+                    pass
+    return rec
+
+
+def subscribe_os_events():
+    import queue
+    q = queue.Queue(maxsize=256)
+    with _EVENT_LOCK:
+        _EVENT_SUBS.append(q)
+    return q
+
+
+def unsubscribe_os_events(q):
+    with _EVENT_LOCK:
+        if q in _EVENT_SUBS:
+            _EVENT_SUBS.remove(q)
+
+
+def recent_os_events(limit=80, run_id=""):
+    """Read recent persisted OS events in chronological order."""
+    path = _events_path()
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    rid = str(run_id or "").strip()
+    n = max(1, min(int(limit or 80), 400))
+    for raw in lines[-min(len(lines), n * 3):]:
+        if not raw.strip():
+            continue
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if rid and rec.get("run_id") != rid:
+            continue
+        out.append(rec)
+    return out[-n:]
+

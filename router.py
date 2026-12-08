@@ -34,6 +34,41 @@ def chat(prompt, tier="small", system="You are a precise, concise software assis
                  "(or start Ollama: systemctl start ollama)")
 
 
+def pick_model(task="general", prompt_chars=0, need_vision=False, agent_role=None, exclude=(), fast=None):
+    """Select (provider, model, reason) using context window, VRAM budget, latency, and agent preferences."""
+    return providers.pick_for_task(
+        task=task, prompt_chars=prompt_chars, need_vision=need_vision,
+        agent_role=agent_role, exclude=exclude, fast=fast,
+    )
+
+
+def smart_chat(prompt, task="quick", system="You are a precise, concise software assistant.",
+               agent_role=None, temperature=0.2, need_vision=False):
+    """Execute a chat call with intelligent task/agent routing and automatic fallback chain."""
+    msgs = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
+    total_chars = len(str(system or "")) + len(str(prompt or ""))
+    prov, model, reason = pick_model(task=task, prompt_chars=total_chars,
+                                     need_vision=need_vision, agent_role=agent_role)
+    errors = []
+    if prov and model:
+        try:
+            out = providers.call(prov, model, msgs, temperature=temperature)
+            return out, f"{prov}/{model}", reason
+        except providers.RateLimited as e:
+            providers.cool(prov, min(max(e.retry_after, 30), 3600))
+            errors.append(f"{prov}: rate limited")
+        except providers.ProviderError as e:
+            errors.append(f"{prov}/{model}: {str(e)[:120]}")
+    tier = "vision" if need_vision else ("big" if task in ("code", "reason", "cyber", "write") else "small")
+    try:
+        out, used = providers.chat(msgs, tier=tier, temperature=temperature)
+        return out, used, reason or f"Fallback chain on tier '{tier}'"
+    except providers.ProviderError as e:
+        if errors:
+            raise providers.ProviderError(f"{'; '.join(errors)}; {e}") from e
+        raise
+
+
 # ---------------------------------------------------------------- helpers
 def mem(proj):
     return os.path.join(os.path.abspath(proj), ".agent-team")
