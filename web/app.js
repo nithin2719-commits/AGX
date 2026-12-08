@@ -639,6 +639,7 @@ async function addProject(path) {
 // proved it can. Chats are kept in this browser only.
 const WS = {task: '', tier: 'big', model: '', log: [], image: null, busy: false, stick: true, state: null, sites: [],
   tools: STORE.get('agx.tools', true),
+  perm: ['auto', 'ask', 'plan'].includes(STORE.get('agx.perm', 'auto')) ? STORE.get('agx.perm', 'auto') : 'auto',
   rows: new Map(), id: null, project: null, mode: STORE.get('agx.mode', 'chat') === 'image' ? 'image' : 'chat'};
 // Image mode: which engine draws, the shape, and whether a fast model first
 // adds detail to the prompt. Kept per browser.
@@ -655,8 +656,8 @@ async function loadAssistant() {
 function renderAssistant() {
   const box = $('#assist');
   if (!box) return;
-  setHTML(box, `<p class="hint">On Auto the assistant can search the web (${esc(ASSIST.search || 'Wikipedia')}), read pages,
-      remember things and load skills. Code blocks get <b>Run</b>, sandboxed with no network.
+  setHTML(box, `<p class="hint">In <b>Auto</b> mode the assistant searches the web (${esc(ASSIST.search || 'Wikipedia')}), drives Chrome,
+      remembers things, runs non-dangerous commands, and loads skills without asking. Use <b>Shift+Tab</b> (or the header pill) to switch to Ask or Plan.
       ${ASSIST.sandbox ? '' : '<span class="is-warn">Install bubblewrap to run code.</span>'}</p>
     <h4 class="as-h">Memory</h4>
     ${(ASSIST.memory || []).length ? `<ol class="mem">${ASSIST.memory.map((m, k) => `<li><span>${esc(m)}</span>
@@ -874,7 +875,32 @@ function renderImgMenu() {
   $('#imenhance').checked = !!IMG.enhance;
 }
 function saveImg() { STORE.set('agx.img', IMG); renderImgMenu(); renderWhy(); }
-// Chat or Image: what the composer makes.
+// Chat or Image: what the composer makes, plus Auto / Plan / Ask permission mode.
+const PERM_ORDER = ['auto', 'plan', 'ask'];
+const PERM_META = {
+  auto: {short: 'Auto', pill: 'Auto mode', tip: 'Auto mode · runs non-dangerous commands & browser actions automatically · Shift+Tab'},
+  plan: {short: 'Plan', pill: 'Plan mode', tip: 'Plan mode · read-only exploration and planning · Shift+Tab'},
+  ask:  {short: 'Ask',  pill: 'Ask mode',  tip: 'Ask mode · confirms browser clicks, code & shell commands · Shift+Tab'},
+};
+function setPerm(mode) {
+  WS.perm = PERM_ORDER.includes(mode) ? mode : 'auto';
+  STORE.set('agx.perm', WS.perm);
+  const m = PERM_META[WS.perm];
+  const comp = $('#composer'), cp = $('#cperm'), hp = $('#chatperm');
+  if (comp) comp.dataset.perm = WS.perm;
+  if (cp) {
+    cp.dataset.perm = WS.perm;
+    cp.dataset.tip = m.tip;
+    cp.hidden = WS.mode === 'image';
+    setText($('#cperml'), m.short);
+  }
+  if (hp) {
+    hp.dataset.perm = WS.perm;
+    hp.dataset.tip = m.tip;
+    hp.hidden = WS.mode === 'image';
+    setText($('span', hp), m.pill);
+  }
+}
 function setMode(mode) {
   WS.mode = mode === 'image' ? 'image' : 'chat';
   STORE.set('agx.mode', WS.mode);
@@ -883,6 +909,7 @@ function setMode(mode) {
   $('#composer').classList.toggle('imgmode', img);
   $('#cmode').setAttribute('aria-controls', img ? 'imgmenu' : 'modemenu');
   $('#cattach').dataset.tip = img ? 'Remix a picture' : 'Attach an image';
+  setPerm(WS.perm);
   renderChatProject();               // the placeholder and greeting, for this mode and project
   closeMenu();
   renderTasks();
@@ -1368,10 +1395,11 @@ async function wsSend() {
   };
   const project = WS.project || undefined;
   let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project,
-    sites: WS.sites});
+    sites: WS.sites, mode: WS.perm});
   if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
     renderWsMsg(at);
-    got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project});
+    got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project,
+      sites: WS.sites, mode: WS.perm});
   }
   if (WS.stopped) {
     pending.stopped = true;
@@ -1934,6 +1962,7 @@ function kItems() {
   const inChat = run => () => { if (VIEW !== 'chat') go(WS.id ? '#/c/' + WS.id : '#/'); run(); };
   const out = [
     act('New chat', 'start fresh', 'pen', () => newChat(), 'Ctrl Shift O'),
+    act('Switch Auto / Plan / Ask mode', PERM_META[WS.perm].pill, 'sliders', inChat(() => DO.cyclePerm()), 'Shift Tab'),
     act('Draw a picture', 'the chat box in image mode', 'wand', () => DO.newImage()),
     act('Attach a file', 'pictures, code, text or PDFs', 'plus', inChat(() => DO.pickImage())),
     act('Talk instead of typing', SPEECH ? 'the mic in the chat box' : 'needs Chrome or Edge', 'mic', inChat(() => DO.mic())),
@@ -2628,6 +2657,12 @@ const DO = {
   },
   keyTest(btn) { wsCall(btn, {action: 'ws_key_test', provider: btn.closest('.prov').dataset.prov}); },
   setMode(btn) { setMode(btn.dataset.mode); $('#wsq').focus(); },
+  cyclePerm() {
+    const next = PERM_ORDER[(PERM_ORDER.indexOf(WS.perm) + 1) % PERM_ORDER.length];
+    setPerm(next);
+    toast(PERM_META[next].tip.replace(' · Shift+Tab', ''));
+    if (VIEW === 'chat') $('#wsq').focus();
+  },
   async artExec(btn) {
     const art = btn.closest('.artifact'), lang = art.dataset.lang, code = decode64(art.dataset.code);
     let out = $('.art-out', art);
@@ -2886,6 +2921,10 @@ document.addEventListener('keydown', e => {
     return;
   }
   const t = e.target, holder = t.closest && t.closest('[data-p]');
+  if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && VIEW === 'chat'
+      && WS.mode !== 'image' && !$$('.modal').some(m => !m.hidden)) {
+    e.preventDefault(); DO.cyclePerm(); return;
+  }
   if (t.id === 'wsq' && e.key === 'Tab' && !$('#slashmenu').hidden) {       // complete the first match
     e.preventDefault(); const b = $('#slashmenu .mm-item'); if (b) DO.slashPick(b); return;
   }
@@ -2936,10 +2975,29 @@ $('#wsq').addEventListener('paste', e => {
 addEventListener('hashchange', route);
 $('#rcq').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); rcSend(); } });
 $('#rcq').addEventListener('input', e => grow(e.target));
-WIDE.addEventListener('change', () => { document.body.classList.remove('side-open'); $('#sidescrim').hidden = true; });
-// Coming back to a tab left open for a while: the models may have changed.
+let _resizeT = 0;
+function syncViewport() {
+  railInd();
+  const openMenu = !$('#modemenu').hidden ? $('#modemenu') : !$('#imgmenu').hidden ? $('#imgmenu') : null;
+  if (openMenu) {
+    const r = $('.cwrap').getBoundingClientRect();
+    const above = r.top - 28, below = innerHeight - r.bottom - 28, down = below > above;
+    openMenu.classList.toggle('down', down);
+    openMenu.style.maxHeight = Math.max(200, Math.min(560, down ? below : above)) + 'px';
+  }
+  if (VIEW === 'chat') {
+    if (WS.stick) stickBottom(); else syncToBottom();
+  }
+}
+addEventListener('resize', () => { clearTimeout(_resizeT); _resizeT = setTimeout(syncViewport, 80); }, {passive: true});
+WIDE.addEventListener('change', () => { document.body.classList.remove('side-open'); $('#sidescrim').hidden = true; syncViewport(); });
+// Coming back to a tab left open or un-minimized: refresh live telemetry & models.
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && VIEW === 'chat') wsRefresh();
+  if (document.hidden) return;
+  tick();
+  syncViewport();
+  if (VIEW === 'chat') wsRefresh();
+  if (VIEW === 'computer') pcFetch();
 });
 
 // ---------------------------------------------------------------- refresh
@@ -2952,6 +3010,7 @@ async function tick() {
     const raw = await r.json();
     DATA = raw.projects || []; MODELS = raw.models || {}; SET = raw.settings || {}; CYCLE = raw.cycle || null;
     if (raw.who && raw.who !== WHO) { WHO = raw.who; STORE.set('agx.who', WHO); renderChatProject(); }
+    const ch = $('#chatchrome'); if (ch) ch.hidden = !raw.ext_connected;
     LOADED = true;
     const busy = DATA.reduce((n, p) => n + working(p).length, 0);
     bootLine('crew', busy ? `${plural(busy, 'agent')} working` : `claude · agy idle · ${plural(DATA.length, 'repo')}`, 'ok');
@@ -3895,6 +3954,7 @@ function gaugesArrive() {                     // with the CSS sweep of the arcs 
   loadWall();
   hudFetch();
   setMode(WS.mode);
+  setPerm(WS.perm);
   route();
   tick();
   loadChats();

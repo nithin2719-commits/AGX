@@ -810,3 +810,41 @@ class TestCodingTools(unittest.TestCase):
         self.assertFalse(agent.is_safe_command("touch foo"))
         self.assertFalse(agent.is_safe_command("ls > out.txt"))
         self.assertFalse(agent.is_safe_command("rm -rf /tmp/x"))
+
+    def test_computer_window_minimize_maximize_detection(self):
+        import json as _json
+        fake_clients = [
+            {"address": "0x111", "class": "google-chrome", "title": "Gmail",
+             "workspace": {"id": -99, "name": "special:minimized"}, "at": [0, 0], "size": [1280, 800],
+             "focusHistoryID": 1, "fullscreen": 0, "fullscreenClient": 0, "hidden": False, "floating": False},
+            {"address": "0x222", "class": "kitty", "title": "agx",
+             "workspace": {"id": 1, "name": "1"}, "at": [10, 40], "size": [800, 700],
+             "focusHistoryID": 0, "fullscreen": 1, "fullscreenClient": 1, "hidden": False, "floating": False},
+        ]
+        dispatched = []
+
+        def fake_run(cmd, **kw):
+            dispatched.append(cmd)
+            if cmd[:2] == ["hyprctl", "clients"]:
+                return mock.Mock(returncode=0, stdout=_json.dumps(fake_clients), stderr="")
+            if cmd[:2] == ["hyprctl", "activeworkspace"]:
+                return mock.Mock(returncode=0, stdout='{"id": 1, "name": "1"}', stderr="")
+            return mock.Mock(returncode=0, stdout="ok", stderr="")
+
+        with mock.patch("subprocess.run", fake_run):
+            wins = agent.computer({"action": "windows"})["windows"]
+            self.assertTrue(wins[0]["minimized"])
+            self.assertFalse(wins[0]["maximized"])
+            self.assertFalse(wins[1]["minimized"])
+            self.assertTrue(wins[1]["maximized"])
+
+            foc = agent.computer({"action": "focus", "text": "chrome"})
+            self.assertTrue(foc["ok"])
+            self.assertIn(["hyprctl", "dispatch", "movetoworkspacesilent", "1,address:0x111"], dispatched)
+            self.assertIn(["hyprctl", "dispatch", "focuswindow", "address:0x111"], dispatched)
+
+            agent.computer({"action": "maximize", "text": "chrome"})
+            self.assertIn(["hyprctl", "dispatch", "fullscreen", "1"], dispatched)
+
+            agent.computer({"action": "minimize", "text": "kitty"})
+            self.assertIn(["hyprctl", "dispatch", "movetoworkspacesilent", "special:minimized,address:0x222"], dispatched)

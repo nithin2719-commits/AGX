@@ -1,27 +1,164 @@
 // AGX Browser Control — Manifest V3 service worker
 // Polls AGX dashboard (/ext/next) and drives the user's active Chrome tab with
-// visual cursor + numbered [ref] badges + safety checks.
+// visual cursor + numbered [ref] badges + safety checks + minimize/maximize sync.
 
 let connected = false;
 let timer = null;
+let pollBusy = false;
+let waitAbort = null;
+let kickPending = false;
+const sessionTabs = new Set();
+const winStates = new Map();
 
 async function getCfg() {
-  const d = await chrome.storage.local.get(['url', 'token', 'enabled']);
+  const d = await chrome.storage.local.get(['url', 'token', 'enabled', 'autoMode']);
   return {
     url: (d.url || 'http://127.0.0.1:8765').replace(/\/+$/, ''),
     token: (d.token || '').trim(),
     enabled: d.enabled !== false,
+    autoMode: d.autoMode !== false,
   };
 }
 
+async function loadSessionTabs() {
+  try {
+    if (!chrome.storage || !chrome.storage.session) return;
+    const d = await chrome.storage.session.get(['agxSessionTabs']);
+    for (const id of d.agxSessionTabs || []) sessionTabs.add(id);
+  } catch {}
+}
+
+async function saveSessionTabs() {
+  try {
+    if (!chrome.storage || !chrome.storage.session) return;
+    await chrome.storage.session.set({agxSessionTabs: [...sessionTabs]});
+  } catch {}
+}
+
+function updateBadge(ok, cfg) {
+  try {
+    if (!chrome.action || !chrome.action.setBadgeText) return;
+    if (!cfg || !cfg.enabled) {
+      chrome.action.setBadgeText({text: ''}).catch(() => {});
+      return;
+    }
+    if (!ok) {
+      chrome.action.setBadgeText({text: '...'}).catch(() => {});
+      chrome.action.setBadgeBackgroundColor({color: '#475569'}).catch(() => {});
+      return;
+    }
+    chrome.action.setBadgeText({text: cfg.autoMode ? 'AUTO' : 'ON'}).catch(() => {});
+    chrome.action.setBadgeBackgroundColor({color: cfg.autoMode ? '#2563eb' : '#0284c7'}).catch(() => {});
+  } catch {}
+}
+
+function recordWinState(w) {
+  if (w && w.id != null && w.state && w.state !== 'minimized') {
+    winStates.set(w.id, w.state);
+  }
+}
+
 async function activeTab() {
-  const tabs = await chrome.tabs.query({active: true, lastFocusedWindow: true});
+  const pickTab = w => (w && w.tabs && (w.tabs.find(t => t.active) || w.tabs[0])) || null;
+  try {
+    const wins = await chrome.windows.getAll({populate: true, windowTypes: ['normal']});
+    for (const w of wins) recordWinState(w);
+    const focused = wins.find(w => w.focused && w.state !== 'minimized');
+    if (focused && pickTab(focused)) return pickTab(focused);
+    const last = await chrome.windows.getLastFocused({populate: true, windowTypes: ['normal']}).catch(() => null);
+    if (last && last.state !== 'minimized' && pickTab(last)) {
+      recordWinState(last);
+      return pickTab(last);
+    }
+    const visSession = wins.find(w => w.state !== 'minimized' && (w.tabs || []).some(t => t.active && sessionTabs.has(t.id)));
+    if (visSession && pickTab(visSession)) return pickTab(visSession);
+    const anyVis = wins.find(w => w.state !== 'minimized' && pickTab(w));
+    if (anyVis) return pickTab(anyVis);
+    const minSession = wins.find(w => (w.tabs || []).some(t => t.active && sessionTabs.has(t.id)));
+    if (minSession && pickTab(minSession)) return pickTab(minSession);
+    if (last && pickTab(last)) return pickTab(last);
+    const anyWin = wins.find(w => pickTab(w));
+    if (anyWin) return pickTab(anyWin);
+  } catch {}
+  const tabs = await chrome.tabs.query({active: true, lastFocusedWindow: true}).catch(() => []);
   if (tabs && tabs.length) return tabs[0];
-  const all = await chrome.tabs.query({});
+  const all = await chrome.tabs.query({}).catch(() => []);
   return all[all.length - 1] || null;
 }
 
-function pageSnapshot(maxN) {
+async function ensureWindowVisible(tab, opts = {}) {
+  if (!tab || tab.windowId == null) return tab;
+  const focus = opts.focus !== false;
+  const restoreMinimized = opts.restoreMinimized !== false;
+  const w = await chrome.windows.get(tab.windowId).catch(() => null);
+  let settled = false;
+  if (w) {
+    if (w.state !== 'minimized') recordWinState(w);
+    if (w.state === 'minimized' && restoreMinimized) {
+      const targetState = winStates.get(w.id) || 'normal';
+      await chrome.windows.update(w.id, {state: targetState, focused: focus}).catch(() => {});
+      settled = true;
+    } else if (focus && !w.focused) {
+      await chrome.windows.update(w.id, {focused: true}).catch(() => {});
+      await new Promise(r => setTimeout(r, 60));
+    }
+  }
+  if (!tab.active) {
+    await chrome.tabs.update(tab.id, {active: true}).catch(() => {});
+    settled = true;
+  }
+  if (settled) {
+    lastPos.delete(tab.id);
+    await new Promise(r => setTimeout(r, 220));
+  }
+  return (await chrome.tabs.get(tab.id).catch(() => tab)) || tab;
+}
+
+function injectBarInPage(autoMode) {
+  if (!document.documentElement) return;
+  let bar = document.getElementById('__agx_session_bar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = '__agx_session_bar';
+    document.documentElement.appendChild(bar);
+  }
+  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;width:100vw;height:3px;pointer-events:none;z-index:2147483647;'
+    + 'background:linear-gradient(90deg,#38bdf8,#2563eb,#38bdf8);box-shadow:0 0 12px rgba(56,189,248,.9);';
+  let pill = bar.querySelector('span');
+  if (!pill) {
+    pill = document.createElement('span');
+    bar.appendChild(pill);
+  }
+  pill.textContent = autoMode ? 'AGX · AUTO' : 'AGX';
+  pill.style.cssText = 'position:fixed;top:3px;right:12px;font:600 10px/1.3 system-ui,sans-serif;'
+    + 'padding:1px 7px;border-bottom-left-radius:6px;border-bottom-right-radius:6px;'
+    + 'background:#2563eb;color:#fff;box-shadow:0 2px 6px rgba(37,99,235,.45);letter-spacing:.04em;';
+  if (!window.__agxResizeHook) {
+    window.__agxResizeHook = true;
+    const clearStale = () => {
+      const stale = document.getElementById('__agx_badges');
+      if (stale) stale.remove();
+      const b = document.getElementById('__agx_session_bar');
+      if (b) b.style.width = '100vw';
+    };
+    window.addEventListener('resize', clearStale, {passive: true});
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) clearStale();
+    }, {passive: true});
+  }
+}
+
+function clearBarInPage() {
+  const b = document.getElementById('__agx_badges');
+  if (b) b.remove();
+  const s = document.getElementById('__agx_session_bar');
+  if (s) s.remove();
+}
+
+async function pageSnapshot(maxN, autoMode = true) {
+  if (!document.hidden) {
+    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  }
   const oldB = document.getElementById('__agx_badges');
   if (oldB) oldB.remove();
   const oldBar = document.getElementById('__agx_session_bar');
@@ -54,6 +191,7 @@ function pageSnapshot(maxN) {
   };
   for (const el of document.querySelectorAll(sel)) {
     if (out.length >= maxN * 3) break;
+    if (el.closest('#__agx_session_bar,#__agx_badges,#__agx_cursor')) continue;
     if (seen.has(el) || el.closest('[aria-hidden=true]') || (el.disabled && el.tagName !== 'A')) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) continue;
@@ -92,17 +230,27 @@ function pageSnapshot(maxN) {
   const mainText = main ? tidy(main.innerText) : '';
   const text = mainText.length > 400 ? mainText : tidy(document.body ? document.body.innerText : '');
   if (document.documentElement) {
-    const bar = document.createElement('div');
-    bar.id = '__agx_session_bar';
-    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:3px;pointer-events:none;z-index:2147483647;'
+    let bar = document.getElementById('__agx_session_bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = '__agx_session_bar';
+      document.documentElement.appendChild(bar);
+    }
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;width:100vw;height:3px;pointer-events:none;z-index:2147483647;'
       + 'background:linear-gradient(90deg,#38bdf8,#2563eb,#38bdf8);box-shadow:0 0 12px rgba(56,189,248,.9);';
-    const pill = document.createElement('span');
-    pill.textContent = 'AGX';
+    let pill = bar.querySelector('span');
+    if (!pill) { pill = document.createElement('span'); bar.appendChild(pill); }
+    pill.textContent = autoMode ? 'AGX · AUTO' : 'AGX';
     pill.style.cssText = 'position:fixed;top:3px;right:12px;font:600 10px/1.3 system-ui,sans-serif;'
       + 'padding:1px 7px;border-bottom-left-radius:6px;border-bottom-right-radius:6px;'
       + 'background:#2563eb;color:#fff;box-shadow:0 2px 6px rgba(37,99,235,.45);letter-spacing:.04em;';
-    bar.appendChild(pill);
-    document.documentElement.appendChild(bar);
+    if (!window.__agxResizeHook) {
+      window.__agxResizeHook = true;
+      window.addEventListener('resize', () => {
+        const stale = document.getElementById('__agx_badges');
+        if (stale) stale.remove();
+      }, {passive: true});
+    }
 
     const box = document.createElement('div');
     box.id = '__agx_badges';
@@ -248,10 +396,21 @@ chrome.debugger.onDetach.addListener(src => { if (src && src.tabId) attachedTabs
 
 async function ensureDebugger(tabId) {
   if (attachedTabs.has(tabId)) return false;
-  await chrome.debugger.attach({tabId}, '1.3');
-  attachedTabs.add(tabId);
-  await new Promise(r => setTimeout(r, 120));
-  return true;
+  try {
+    await chrome.debugger.attach({tabId}, '1.3');
+    attachedTabs.add(tabId);
+    await new Promise(r => setTimeout(r, 120));
+    return true;
+  } catch (e) {
+    if (/already attached/i.test(String(e))) {
+      try {
+        await chrome.debugger.sendCommand({tabId}, 'Page.enable');
+        attachedTabs.add(tabId);
+        return false;
+      } catch {}
+    }
+    throw e;
+  }
 }
 
 async function cdpMouse(tabId, type, x, y, extra = {}) {
@@ -339,7 +498,9 @@ async function pageLocate(cmd) {
       return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
     }
     el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
-    await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+    if (!document.hidden) {
+      await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+    }
     const rects = el.getClientRects ? el.getClientRects() : null;
     const r = (rects && rects.length && rects[0].width > 1 && rects[0].height > 1)
       ? rects[0] : el.getBoundingClientRect();
@@ -397,44 +558,138 @@ function fmtElement(e) {
   return s;
 }
 
-async function runCmd(cmd) {
+const isInternalUrl = u => /^(chrome|chrome-extension|devtools|about|edge):/i.test(u || '');
+const windowGroups = new Map();
+
+async function ensureTabGroup(tab, cfg) {
+  if (!tab || tab.id == null || !chrome.tabs.group || !chrome.tabGroups) return;
+  try {
+    const winId = tab.windowId;
+    let gid = windowGroups.get(winId);
+    if (gid != null) {
+      const g = await chrome.tabGroups.get(gid).catch(() => null);
+      if (!g || g.windowId !== winId) gid = null;
+    }
+    if (gid == null) {
+      const existing = await chrome.tabGroups.query({windowId: winId}).catch(() => []);
+      const match = existing.find(g => (g.title || '').startsWith('AGX'));
+      if (match) gid = match.id;
+    }
+    const none = chrome.tabGroups.TAB_GROUP_ID_NONE ?? -1;
+    if (gid == null) {
+      if (tab.groupId != null && tab.groupId !== none) {
+        const cur = await chrome.tabGroups.get(tab.groupId).catch(() => null);
+        if (cur && !(cur.title || '').startsWith('AGX')) return;
+      }
+      gid = await chrome.tabs.group({tabIds: [tab.id], createProperties: {windowId: winId}});
+    } else if (tab.groupId !== gid) {
+      await chrome.tabs.group({groupId: gid, tabIds: [tab.id]});
+    }
+    windowGroups.set(winId, gid);
+    await chrome.tabGroups.update(gid, {
+      title: 'AGX',
+      color: 'blue',
+      collapsed: false,
+    }).catch(() => {});
+  } catch {}
+}
+
+async function markSessionTab(tab, cfg) {
+  if (tab && tab.id != null) {
+    sessionTabs.add(tab.id);
+    await saveSessionTabs();
+    if (!isInternalUrl(tab.url)) await ensureTabGroup(tab, cfg);
+  }
+}
+
+async function syncSessionBar(tabId, clearBadgesFirst = false) {
+  if (!sessionTabs.has(tabId)) return;
+  const cfg = await getCfg();
+  if (!cfg.enabled || !connected) return;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || isInternalUrl(tab.url)) return;
+  await ensureTabGroup(tab, cfg);
+  const w = await chrome.windows.get(tab.windowId).catch(() => null);
+  if (w && w.state === 'minimized') return;
+  if (clearBadgesFirst) {
+    await chrome.scripting.executeScript({
+      target: {tabId},
+      func: () => { const b = document.getElementById('__agx_badges'); if (b) b.remove(); },
+    }).catch(() => {});
+  }
+  await chrome.scripting.executeScript({
+    target: {tabId},
+    func: injectBarInPage,
+    args: [!!cfg.autoMode],
+  }).catch(() => {});
+}
+
+async function clearAllSessionBars() {
+  const tids = [...sessionTabs];
+  for (const tid of tids) {
+    await chrome.scripting.executeScript({target: {tabId: tid}, func: clearBarInPage}).catch(() => {});
+  }
+  if (tids.length && chrome.tabs.ungroup) {
+    await chrome.tabs.ungroup(tids).catch(() => {});
+  }
+  windowGroups.clear();
+  sessionTabs.clear();
+  await saveSessionTabs();
+}
+
+async function runCmd(cmd, cfg) {
   const act = cmd.action;
   let tab = await activeTab();
   if (act === 'show' && tab) {
-    await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
   } else if (act === 'open') {
     const u = cmd.url || 'about:blank';
-    if (cmd.new_tab || !tab) tab = await chrome.tabs.create({url: u});
-    else await chrome.tabs.update(tab.id, {url: u});
-    await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
+    if (cmd.new_tab || !tab) {
+      const createOpts = {url: u};
+      if (tab && tab.windowId != null) createOpts.windowId = tab.windowId;
+      tab = await chrome.tabs.create(createOpts);
+    } else {
+      await chrome.tabs.update(tab.id, {url: u});
+    }
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
     await new Promise(r => setTimeout(r, 250));
     tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'back' && tab) {
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
     await chrome.tabs.goBack(tab.id);
     await new Promise(r => setTimeout(r, 200));
     tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'forward' && tab) {
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
     await chrome.tabs.goForward(tab.id);
     await new Promise(r => setTimeout(r, 200));
     tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'reload' && tab) {
+    tab = await ensureWindowVisible(tab, {focus: false, restoreMinimized: true});
     await chrome.tabs.reload(tab.id);
     await new Promise(r => setTimeout(r, 200));
     tab = (await waitForTab(tab.id)) || tab;
   } else if (act === 'tabs') {
-    const all = await chrome.tabs.query({});
+    let all = await chrome.tabs.query({windowType: 'normal'}).catch(() => []);
+    if (!all || !all.length) all = await chrome.tabs.query({});
     return {tabs: all.map((t, i) => ({tab: i + 1, title: t.title, url: t.url, active: t.active}))};
   } else if (act === 'tab') {
-    const all = await chrome.tabs.query({});
+    let all = await chrome.tabs.query({windowType: 'normal'}).catch(() => []);
+    if (!all || !all.length) all = await chrome.tabs.query({});
     const target = all[(cmd.tab || 1) - 1];
     if (!target) return {error: 'no such tab'};
     await chrome.tabs.update(target.id, {active: true});
-    await chrome.windows.update(target.windowId, {focused: true}).catch(() => {});
-    tab = target;
+    tab = await ensureWindowVisible(target, {focus: true, restoreMinimized: true});
   } else if (act === 'close_tab' && tab) {
-    await chrome.tabs.remove(tab.id);
+    const oldId = tab.id;
+    sessionTabs.delete(oldId);
+    attachedTabs.delete(oldId);
+    lastPos.delete(oldId);
+    await saveSessionTabs();
+    await chrome.tabs.remove(oldId);
     tab = await activeTab();
   } else if (act === 'press' && tab) {
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
     await cdpPress(tab.id, cmd.key || cmd.text || 'Enter');
     await new Promise(r => setTimeout(r, 300));
     tab = (await waitForTab(tab.id, 4000)) || tab;
@@ -442,14 +697,17 @@ async function runCmd(cmd) {
     const ms = Math.min(Math.max((cmd.seconds || 2) * 1000, 200), 15000);
     await new Promise(r => setTimeout(r, ms));
   } else if (act === 'screenshot' && tab) {
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
+    await markSessionTab(tab, cfg);
+    await syncSessionBar(tab.id, false);
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {format: 'png'});
     return {image_data_url: dataUrl, url: tab.url, title: tab.title, via: 'chrome-extension'};
   }
   let extra = {};
-  const isInternal = u => /^(chrome|chrome-extension|devtools|about|edge):/i.test(u || '');
   if (['click', 'hover', 'type'].includes(act) && tab) {
-    if (isInternal(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
-    await chrome.windows.update(tab.windowId, {focused: true}).catch(() => {});
+    if (isInternalUrl(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
+    await markSessionTab(tab, cfg);
     try { await ensureDebugger(tab.id); } catch {}
     const locRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageLocate, args: [cmd]});
     const loc = locRes && locRes[0] && locRes[0].result;
@@ -472,14 +730,18 @@ async function runCmd(cmd) {
       }
     }
   } else if (['scroll', 'select', 'check'].includes(act) && tab) {
-    if (isInternal(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
+    if (isInternalUrl(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
+    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
     const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
     const r0 = res && res[0] && res[0].result;
     if (r0 && r0.error) return r0;
     await new Promise(r => setTimeout(r, 350));
+  } else if (['read', 'find'].includes(act) && tab) {
+    tab = await ensureWindowVisible(tab, {focus: false, restoreMinimized: true});
   }
   if (!tab) return {error: 'no active tab'};
-  if (isInternal(tab.url)) {
+  await markSessionTab(tab, cfg);
+  if (isInternalUrl(tab.url)) {
     return {
       url: tab.url,
       title: tab.title,
@@ -490,7 +752,11 @@ async function runCmd(cmd) {
       ...extra,
     };
   }
-  const snapRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageSnapshot, args: [120]});
+  const snapRes = await chrome.scripting.executeScript({
+    target: {tabId: tab.id},
+    func: pageSnapshot,
+    args: [120, !!(cfg && cfg.autoMode)],
+  });
   const s = (snapRes && snapRes[0] && snapRes[0].result) || {};
   if (act === 'find') {
     const q = (cmd.text || '').toLowerCase();
@@ -522,53 +788,168 @@ async function tryAutoToken(url) {
   return '';
 }
 
-async function poll() {
-  clearTimeout(timer);
-  const cfg = await getCfg();
-  if (!cfg.enabled) {
-    connected = false;
-    timer = setTimeout(poll, 2000);
+function kick() {
+  if (pollBusy) {
+    kickPending = true;
+    if (waitAbort) {
+      try { waitAbort.abort(); } catch {}
+    }
     return;
   }
-  if (!cfg.token) {
-    cfg.token = await tryAutoToken(cfg.url);
-    if (!cfg.token) {
+  clearTimeout(timer);
+  poll();
+}
+
+async function poll() {
+  if (pollBusy) return;
+  pollBusy = true;
+  clearTimeout(timer);
+  let nextDelay = 300;
+  try {
+    const cfg = await getCfg();
+    if (!cfg.enabled) {
       connected = false;
-      timer = setTimeout(poll, 2000);
+      updateBadge(false, cfg);
+      nextDelay = 2000;
       return;
     }
-  }
-  try {
-    const r = await fetch(cfg.url + '/ext/next', {headers: {'X-AGX-Token': cfg.token}});
-    if (!r.ok) { connected = false; timer = setTimeout(poll, 2000); return; }
+    if (!cfg.token) {
+      cfg.token = await tryAutoToken(cfg.url);
+      if (!cfg.token) {
+        connected = false;
+        updateBadge(false, cfg);
+        nextDelay = 2000;
+        return;
+      }
+    }
+    const ctrl = new AbortController();
+    waitAbort = ctrl;
+    const to = setTimeout(() => ctrl.abort(), 22000);
+    let r;
+    try {
+      r = await fetch(cfg.url + '/ext/next?wait=15', {
+        headers: {'X-AGX-Token': cfg.token},
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(to);
+      if (waitAbort === ctrl) waitAbort = null;
+    }
+    if (!r.ok) {
+      connected = false;
+      updateBadge(false, cfg);
+      nextDelay = 2000;
+      return;
+    }
     connected = true;
+    updateBadge(true, cfg);
     const cmd = await r.json();
     if (cmd && cmd.id) {
       let out;
-      try { out = await runCmd(cmd); } catch (e) { out = {error: String(e)}; }
+      try { out = await runCmd(cmd, cfg); } catch (e) { out = {error: String(e)}; }
       await fetch(cfg.url + '/ext/result', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-AGX-Token': cfg.token},
         body: JSON.stringify({id: cmd.id, result: out}),
       });
-      timer = setTimeout(poll, 80);
+      nextDelay = 40;
       return;
     }
-  } catch {
-    connected = false;
+    nextDelay = 80;
+  } catch (e) {
+    if (!e || e.name !== 'AbortError') {
+      connected = false;
+      updateBadge(false, await getCfg().catch(() => null));
+      nextDelay = 1200;
+    } else {
+      nextDelay = 20;
+    }
+  } finally {
+    pollBusy = false;
+    if (kickPending) {
+      kickPending = false;
+      timer = setTimeout(poll, 10);
+    } else {
+      timer = setTimeout(poll, nextDelay);
+    }
   }
-  timer = setTimeout(poll, 450);
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg && msg.type === 'agx_status') sendResponse({connected});
-  if (msg && msg.type === 'agx_kick') { poll(); sendResponse({ok: true}); }
-  return true;
+  if (msg && msg.type === 'agx_status') {
+    (async () => {
+      const cfg = await getCfg();
+      const tab = await activeTab();
+      const w = tab && tab.windowId != null ? await chrome.windows.get(tab.windowId).catch(() => null) : null;
+      sendResponse({
+        connected,
+        autoMode: cfg.autoMode,
+        tab: tab ? {title: tab.title, url: tab.url} : null,
+        windowState: w ? w.state : '',
+      });
+    })();
+    return true;
+  }
+  if (msg && msg.type === 'agx_kick') {
+    kick();
+    sendResponse({ok: true});
+    return true;
+  }
+  if (msg && msg.type === 'agx_clear_session') {
+    clearAllSessionBars().then(() => sendResponse({ok: true}));
+    return true;
+  }
+  return false;
 });
 
 try {
-  chrome.alarms.create('agx_keepalive', {periodInMinutes: 0.4});
-  chrome.alarms.onAlarm.addListener(a => { if (a && a.name === 'agx_keepalive') poll(); });
+  chrome.windows.onFocusChanged.addListener(async winId => {
+    if (winId && winId > 0) {
+      const w = await chrome.windows.get(winId, {populate: true}).catch(() => null);
+      if (w) {
+        recordWinState(w);
+        const t = (w.tabs || []).find(x => x.active);
+        if (t && sessionTabs.has(t.id)) syncSessionBar(t.id, true);
+      }
+    }
+    kick();
+  });
+  if (chrome.windows.onBoundsChanged) {
+    chrome.windows.onBoundsChanged.addListener(async w => {
+      recordWinState(w);
+      lastPos.clear();
+      if (w && w.id != null && w.state !== 'minimized') {
+        const tabs = await chrome.tabs.query({windowId: w.id, active: true}).catch(() => []);
+        if (tabs[0] && sessionTabs.has(tabs[0].id)) syncSessionBar(tabs[0].id, true);
+      }
+      kick();
+    });
+  }
+  chrome.tabs.onActivated.addListener(info => {
+    if (info && info.tabId != null && sessionTabs.has(info.tabId)) syncSessionBar(info.tabId, false);
+    kick();
+  });
+  chrome.tabs.onUpdated.addListener((tabId, info) => {
+    if (info && info.status === 'complete' && sessionTabs.has(tabId)) syncSessionBar(tabId, true);
+    if (info && info.status === 'complete') kick();
+  });
+  chrome.tabs.onRemoved.addListener(tabId => {
+    sessionTabs.delete(tabId);
+    attachedTabs.delete(tabId);
+    lastPos.delete(tabId);
+    saveSessionTabs();
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local') {
+      if (changes.enabled && changes.enabled.newValue === false) clearAllSessionBars();
+      kick();
+    }
+  });
 } catch {}
 
-poll();
+try {
+  chrome.alarms.create('agx_keepalive', {periodInMinutes: 0.5});
+  chrome.alarms.onAlarm.addListener(a => { if (a && a.name === 'agx_keepalive') kick(); });
+} catch {}
+
+loadSessionTabs().then(() => poll());

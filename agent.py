@@ -173,15 +173,18 @@ TOOLS = {
     "computer": _fn("computer", "The user's own computer (this Linux laptop, Hyprland): see how it is doing and "
                     "drive the desktop. Actions: status (battery, CPU, memory, disk, heat, Wi-Fi, volume, "
                     "brightness, what is playing, busiest programs), screenshot (a picture of the desktop), "
-                    "windows (list open windows), focus (focus window by class/title target), launch (open app), "
+                    "windows (list open and minimized windows with size/state), focus (restore/focus window by "
+                    "class/title/address), minimize (minimize window by class/title or active), maximize "
+                    "(maximize/restore window by class/title or active), launch (open app), "
                     "cursor_pos (Hyprland cursor x,y), cursor_move (move real OS cursor to x, y), "
                     "type_text (type text into focused window), press_key (press key like Return/Tab/Escape), "
                     "clipboard_get, clipboard_set (text), lock, volume (0-100), brightness (1-100), mute, "
                     "play_pause, next, previous, and sleep, reboot, poweroff (confirmed first).",
-                    {"action": {"type": "string", "enum": ["status", "screenshot", "windows", "focus", "launch",
-                                                           "cursor_pos", "cursor_move", "type_text", "press_key",
-                                                           "clipboard_get", "clipboard_set", "lock", "volume",
-                                                           "brightness", "mute", "play_pause", "next", "previous",
+                    {"action": {"type": "string", "enum": ["status", "screenshot", "windows", "focus", "minimize",
+                                                           "maximize", "launch", "cursor_pos", "cursor_move",
+                                                           "type_text", "press_key", "clipboard_get",
+                                                           "clipboard_set", "lock", "volume", "brightness",
+                                                           "mute", "play_pause", "next", "previous",
                                                            "sleep", "reboot", "poweroff"]},
                      "value": {"type": "integer", "description": "percent, for volume and brightness"},
                      "text": {"type": "string", "description": "text for type_text/clipboard_set, or app/window/key target"},
@@ -1515,23 +1518,59 @@ def computer(args, approve=None):
         r = subprocess.run(["hyprctl", "dispatch", "movecursor", str(int(x)), str(int(y))],
                            capture_output=True, text=True, timeout=3)
         return {"ok": r.returncode == 0, "x": int(x), "y": int(y)}
-    if action == "windows":
-        r = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=4)
+    if action in ("windows", "focus", "minimize", "maximize"):
+        raw = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=4).stdout or "[]"
         try:
-            wins = [{"class": w.get("class"), "title": w.get("title"), "workspace": (w.get("workspace") or {}).get("name"),
-                     "at": w.get("at"), "size": w.get("size"), "focus": w.get("focusHistoryID") == 0}
-                    for w in json.loads(r.stdout or "[]")]
+            clients = json.loads(raw)
         except ValueError:
-            wins = []
-        return {"windows": wins[:30]}
-    if action == "focus":
+            clients = []
+
+        def _match_client(target):
+            t = target.lower()
+            for w in clients:
+                if t and (w.get("address", "").lower() == t or t in (w.get("title") or "").lower()
+                          or t in (w.get("class") or "").lower()):
+                    return w
+            return None if target else next((w for w in clients if w.get("focusHistoryID") == 0), clients[0] if clients else None)
+
+        if action == "windows":
+            wins = [{"address": w.get("address"), "class": w.get("class"), "title": w.get("title"),
+                     "workspace": (w.get("workspace") or {}).get("name"),
+                     "at": w.get("at"), "size": w.get("size"), "focus": w.get("focusHistoryID") == 0,
+                     "minimized": bool(((w.get("workspace") or {}).get("name") or "").startswith("special:") or w.get("hidden")),
+                     "maximized": bool(w.get("fullscreen") or w.get("fullscreenClient")),
+                     "floating": bool(w.get("floating"))}
+                    for w in clients]
+            return {"windows": wins[:30]}
+
         target = str(args.get("text") or "").strip()
-        if not target:
-            return {"error": "focus requires text (window class or title)"}
-        r = subprocess.run(["hyprctl", "dispatch", "focuswindow", f"title:{target}"], capture_output=True, text=True, timeout=3)
-        if r.returncode != 0:
-            r = subprocess.run(["hyprctl", "dispatch", "focuswindow", f"class:{target}"], capture_output=True, text=True, timeout=3)
-        return {"ok": r.returncode == 0, "target": target}
+        if action == "focus" and not target:
+            return {"error": "focus requires text (window class, title, or address)"}
+        win = _match_client(target)
+        if not win:
+            return {"error": f"window not found: {target or 'active'}"}
+        addr = win.get("address", "")
+        ws_name = ((win.get("workspace") or {}).get("name") or "")
+        if action == "minimize":
+            r = subprocess.run(["hyprctl", "dispatch", "movetoworkspacesilent", f"special:minimized,address:{addr}"],
+                               capture_output=True, text=True, timeout=3)
+            return {"ok": r.returncode == 0, "minimized": win.get("class") or addr, "address": addr}
+        if ws_name.startswith("special:"):
+            cur_ws = subprocess.run(["hyprctl", "activeworkspace", "-j"], capture_output=True, text=True, timeout=3).stdout or "{}"
+            try:
+                ws_id = str(json.loads(cur_ws).get("id") or 1)
+            except ValueError:
+                ws_id = "1"
+            subprocess.run(["hyprctl", "dispatch", "movetoworkspacesilent", f"{ws_id},address:{addr}"],
+                           capture_output=True, text=True, timeout=3)
+        r = subprocess.run(["hyprctl", "dispatch", "focuswindow", f"address:{addr}"],
+                           capture_output=True, text=True, timeout=3)
+        if action == "maximize":
+            if not (win.get("fullscreen") or win.get("fullscreenClient")):
+                r = subprocess.run(["hyprctl", "dispatch", "fullscreen", "1"],
+                                   capture_output=True, text=True, timeout=3)
+            return {"ok": r.returncode == 0, "maximized": win.get("class") or addr, "address": addr}
+        return {"ok": r.returncode == 0, "target": win.get("title") or win.get("class") or target, "address": addr}
     if action == "launch":
         app = str(args.get("text") or "").strip()
         if not app:

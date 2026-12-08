@@ -242,6 +242,52 @@ class TestWorkspaceWeb(unittest.TestCase):
         for tool in workspace.PROJECT_TOOLS:
             self.assertNotIn(tool, self.seen["tools"])
 
+    def test_chat_stream_modes_auto_ask_plan(self):
+        asked_approver = []
+
+        def cap_run(messages, tools=None, project=None, approve=None, **kwargs):
+            mode = kwargs.get("mode")
+            checks = {}
+            if approve:
+                checks["cmd_git_status"] = approve("run_command", {"command": "git status"})
+                checks["cmd_rm_rf"] = approve("run_command", {"command": "rm -rf /"})
+                if mode != "plan":
+                    checks["browser_click"] = approve("browser", {"action": "click", "site": "x.com"})
+                    checks["cmd_pytest"] = approve("run_command", {"command": "pytest -q"})
+                    checks["cmd_touch"] = approve("run_command", {"command": "touch /tmp/agx-test"})
+            asked_approver.append({"tools": tools, "checks": checks, "kwargs": kwargs})
+            yield "delta", "ok"
+            yield "done", ""
+
+        def drive(body):
+            prompts = []
+            for ev in workspace.chat_stream(body):
+                if "ask" in ev:
+                    prompts.append(ev["ask"])
+                    workspace.answer({"aid": ev["ask"]["aid"], "answer": "n"})
+            return prompts
+
+        with mock.patch.object(agent, "run", cap_run):
+            auto_prompts = drive({"messages": [{"role": "user", "content": "hi"}], "tools": True})
+            plan_prompts = drive({"messages": [{"role": "user", "content": "hi"}], "tools": True, "mode": "plan"})
+            ask_prompts = drive({"messages": [{"role": "user", "content": "hi"}], "tools": True, "mode": "ask"})
+
+        self.assertEqual(auto_prompts, [])
+        self.assertEqual(asked_approver[0]["tools"], workspace.WEB_TOOLS)
+        self.assertTrue(asked_approver[0]["checks"]["browser_click"])
+        self.assertTrue(asked_approver[0]["checks"]["cmd_pytest"])
+        self.assertTrue(asked_approver[0]["checks"]["cmd_touch"])
+        self.assertFalse(asked_approver[0]["checks"]["cmd_rm_rf"])
+        self.assertEqual(plan_prompts, [])
+        self.assertEqual(asked_approver[1]["tools"], agent.PLAN_TOOLS)
+        self.assertEqual(asked_approver[1]["kwargs"].get("mode"), "plan")
+        self.assertEqual(asked_approver[2]["tools"], workspace.WEB_TOOLS)
+        self.assertTrue(asked_approver[2]["checks"]["cmd_git_status"])
+        self.assertTrue(asked_approver[2]["checks"]["cmd_pytest"])
+        self.assertFalse(asked_approver[2]["checks"]["cmd_touch"])
+        self.assertFalse(asked_approver[2]["checks"]["browser_click"])
+        self.assertEqual(len(ask_prompts), 1)
+
     def test_actions_dispatch(self):
         for act in ("ws_projects", "ws_project", "ws_project_save", "ws_project_note", "ws_project_delete",
                     "ws_project_file", "ws_routines", "ws_routine_parse", "ws_routine_save", "ws_routine_toggle",

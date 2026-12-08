@@ -536,7 +536,7 @@ class TUI:
 
     def all_lines(self, width):
         self.width = width
-        inner = max(20, width - MARGIN - 1)
+        inner = max(1, width - MARGIN - 1)
         self.agx.con.width = self.agx.err.width = inner
         pad = [("", " " * MARGIN)]
         out = []
@@ -967,8 +967,13 @@ class TUI:
             g = agxui.GLYPHS[int(time.time() / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
             att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
             mode = s.get("mode") or "auto"
-            return [("class:border", "╭─"), ("class:glyph", f" {g}"),
-                    ("class:label", f" {s.get('model', 'auto')}{att}{' · instructions set' if s.get('system') else ''} ")] + (
+            cols = get_app().output.get_size().columns
+            tail = (len(f" ─ {mode} mode ⇧tab ") if mode != "ask" else 0) + 10
+            mid = f"{s.get('model', 'auto')}{att}{' · instructions set' if s.get('system') else ''}"
+            max_mid = max(8, cols - tail)
+            if len(mid) > max_mid:
+                mid = mid[:max_mid - 1] + "…"
+            return [("class:border", "╭─"), ("class:glyph", f" {g}"), ("class:label", f" {mid} ")] + (
                 [("class:border", "─ "), (f"class:mode-{mode}", f"{mode} mode "),
                  ("class:hint", "⇧tab ")] if mode != "ask" else [])
 

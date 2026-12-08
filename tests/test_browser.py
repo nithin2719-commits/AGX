@@ -207,6 +207,25 @@ class WebAsks(unittest.TestCase):
     def test_expired_answer(self):
         self.assertFalse(workspace.answer({"aid": "nope", "answer": "y"})["ok"])
 
+    def test_ext_long_poll_wakes_immediately(self):
+        saved_seen = B._EXT_SEEN
+        try:
+            self.assertEqual(B.ext_next(), {"idle": True})
+            got = []
+            t = threading.Thread(target=lambda: got.append(B.ext_next(wait=2.0)), daemon=True)
+            t.start()
+            deadline = time.time() + 1.0
+            while B._EXT_POLLERS == 0 and time.time() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(B.ext_connected())
+            with B._EXT_COND:
+                B._EXT_QUEUE.put({"id": "c1", "action": "tabs"})
+                B._EXT_COND.notify_all()
+            t.join(timeout=1.0)
+            self.assertEqual(got, [{"id": "c1", "action": "tabs"}])
+        finally:
+            B._EXT_SEEN = saved_seen
+
 
 PAGE = """<!doctype html><html><head><title>AGX test shop</title></head><body>
 <main><h1>Test shop</h1><p>Everything here is made up for a test.</p>

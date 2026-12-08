@@ -1037,7 +1037,9 @@ def _show(w, on=True):
 
 
 _EXT_LOCK = threading.Lock()
+_EXT_COND = threading.Condition(_EXT_LOCK)
 _EXT_SEEN = 0.0
+_EXT_POLLERS = 0
 _EXT_QUEUE = queue.Queue()
 _EXT_WAIT = {}
 _EXT_SEQ = 0
@@ -1058,7 +1060,7 @@ def _dash_url():
 def ext_connected():
     if os.environ.get("AGX_BROWSER_NO_EXT") == "1" or HOME != os.path.expanduser("~/.agx/browser"):
         return False
-    if (time.time() - _EXT_SEEN) < 5.0:
+    if _EXT_POLLERS > 0 or (time.time() - _EXT_SEEN) < 10.0:
         return True
     tok = _dash_token()
     if not tok:
@@ -1071,13 +1073,36 @@ def ext_connected():
         return False
 
 
-def ext_next():
-    global _EXT_SEEN
+def ext_next(wait=0):
+    global _EXT_SEEN, _EXT_POLLERS
     _EXT_SEEN = time.time()
     try:
         return _EXT_QUEUE.get_nowait()
     except queue.Empty:
+        pass
+    try:
+        wait = max(0.0, min(float(wait or 0), 25.0))
+    except (TypeError, ValueError):
+        wait = 0.0
+    if wait <= 0:
         return {"idle": True}
+    deadline = time.time() + wait
+    with _EXT_COND:
+        _EXT_POLLERS += 1
+        try:
+            while True:
+                _EXT_SEEN = time.time()
+                try:
+                    return _EXT_QUEUE.get_nowait()
+                except queue.Empty:
+                    pass
+                rem = deadline - time.time()
+                if rem <= 0:
+                    return {"idle": True}
+                _EXT_COND.wait(timeout=min(rem, 1.0))
+        finally:
+            _EXT_SEEN = time.time()
+            _EXT_POLLERS = max(0, _EXT_POLLERS - 1)
 
 
 def ext_result(cid, result):
@@ -1101,7 +1126,7 @@ def ext_result(cid, result):
 
 
 def ext_act(action, **kwargs):
-    if (time.time() - _EXT_SEEN) >= 5.0:
+    if _EXT_POLLERS == 0 and (time.time() - _EXT_SEEN) >= 10.0:
         tok = _dash_token()
         if tok:
             payload = {"action": action}
@@ -1117,15 +1142,16 @@ def ext_act(action, **kwargs):
             except Exception as e:
                 return {"error": f"Chrome extension bridge error: {e}"}
     global _EXT_SEQ
-    with _EXT_LOCK:
+    with _EXT_COND:
         _EXT_SEQ += 1
         cid = f"ext_{_EXT_SEQ}_{int(time.time() * 1000)}"
         ev = threading.Event()
         box = {"ev": ev, "result": None}
         _EXT_WAIT[cid] = box
-    cmd = {"id": cid, "action": action}
-    cmd.update({k: v for k, v in kwargs.items() if v is not None})
-    _EXT_QUEUE.put(cmd)
+        cmd = {"id": cid, "action": action}
+        cmd.update({k: v for k, v in kwargs.items() if v is not None})
+        _EXT_QUEUE.put(cmd)
+        _EXT_COND.notify_all()
     if not ev.wait(25):
         with _EXT_LOCK:
             _EXT_WAIT.pop(cid, None)

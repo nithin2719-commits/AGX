@@ -1852,7 +1852,8 @@ def make_box(be, s):
     try:
         def title():
             att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
-            mode = f" · {s['mode']} mode" if s.get("mode") not in (None, "ask") else ""
+            m = s.get("mode") or "auto"
+            mode = f" · {m} mode" if m != "ask" else ""
             return f"{s['model']}{att}{' · instructions set' if s.get('system') else ''}{mode}"
 
         def status():

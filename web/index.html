@@ -200,6 +200,8 @@ try {
     <header class="vbar clean">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
       <div class="vtitle"><b id="chattitle">New chat</b><a class="projtag" id="chatproj" hidden></a><span id="chatmode"></span></div>
+      <span class="chrome-pill" id="chatchrome" hidden data-tip="Chrome Extension connected · driving your active tab"><i class="chrome-dot" aria-hidden="true"></i><span>Chrome</span></span>
+      <button class="perm-pill" id="chatperm" data-do="cyclePerm" data-perm="auto" data-tip="Auto mode · Shift+Tab switches"><i class="perm-dot" aria-hidden="true"></i><span>Auto mode</span></button>
       <button class="ibtn" data-do="newChat" aria-label="New chat" data-tip="New chat"><svg class="i"><use href="#i-pen"/></svg></button>
       <button class="ibtn" data-do="toggleKeys" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
     </header>
@@ -242,7 +244,7 @@ try {
           <button class="ibtn" data-do="unattach" aria-label="Remove image"><svg class="i"><use href="#i-x"/></svg></button>
         </div>
         <div class="cwrap">
-          <div class="composer" id="composer">
+          <div class="composer" id="composer" data-perm="auto">
             <label class="sr" for="wsq">Message</label>
             <textarea id="wsq" rows="1" placeholder="Message AGX…"></textarea>
             <div class="c-tools">
@@ -255,6 +257,7 @@ try {
               </div>
               <button class="c-mode" id="cmode" data-do="toggleMode" aria-haspopup="true" aria-expanded="false" aria-controls="modemenu">
                 <span id="cmodel">Auto</span><svg class="i"><use href="#i-down"/></svg></button>
+              <button class="c-perm" id="cperm" data-do="cyclePerm" data-perm="auto" data-tip="Auto mode · Shift+Tab switches"><i class="perm-dot" aria-hidden="true"></i><span id="cperml">Auto</span></button>
               <span class="grow"></span>
               <span class="c-tok" id="tokline"></span>
               <button class="c-send" data-do="wsSend" aria-label="Send"><svg class="i"><use href="#i-up"/></svg></button>
@@ -735,6 +738,7 @@ try {
       <dt><kbd>/</kbd></dt><dd>Jump to the chat box</dd>
       <dt><kbd>enter</kbd></dt><dd>Send</dd>
       <dt><kbd>shift</kbd><kbd>enter</kbd></dt><dd>New line</dd>
+      <dt><kbd>shift</kbd><kbd>tab</kbd></dt><dd>Switch Auto, Plan and Ask modes</dd>
       <dt><kbd>esc</kbd></dt><dd>Stop a reply, or close what's open</dd>
       <dt><kbd>ctrl</kbd><kbd>shift</kbd><kbd>o</kbd></dt><dd>New chat</dd>
       <dt><kbd>ctrl</kbd><kbd>b</kbd></dt><dd>Show or hide the sidebar</dd>

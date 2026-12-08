@@ -4,32 +4,50 @@
   <meta charset="utf-8">
   <title>AGX Browser Control</title>
   <style>
-    body { width: 290px; margin: 0; padding: 14px; font: 13px/1.45 system-ui, sans-serif; background: #0b111a; color: #e2e8f0; }
+    body { width: 304px; margin: 0; padding: 14px; font: 13px/1.45 system-ui, sans-serif; background: #070b12; color: #e2e8f0; }
     h1 { font-size: 14px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block; }
-    .dot.on { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
-    label { display: block; font-size: 11px; color: #94a3b8; margin: 10px 0 4px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; display: inline-block; flex: none; }
+    .dot.on { background: #38bdf8; box-shadow: 0 0 10px #2563eb; }
+    .badge { margin-left: auto; font: 700 10px/1 monospace; padding: 3px 7px; border-radius: 999px; background: #1e293b; color: #94a3b8; }
+    .badge.auto { background: rgba(37, 99, 235, 0.25); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); }
+    .card { padding: 8px 10px; border-radius: 8px; border: 1px solid #1e293b; background: #0d1522; margin: 8px 0 10px; font-size: 12px; }
+    .tabline { color: #94a3b8; font-size: 11px; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    label.lbl { display: block; font-size: 11px; color: #94a3b8; margin: 10px 0 4px; }
     input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; background: #0f172a; color: #f8fafc; font-family: monospace; font-size: 12px; }
-    .row { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 8px; }
-    button { background: #0284c7; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; font-weight: 600; cursor: pointer; }
-    button:hover { background: #0369a1; }
-    .hint { font-size: 11px; color: #94a3b8; margin-top: 10px; }
+    .toggles { display: grid; gap: 6px; margin-top: 10px; }
+    .chk { display: flex; align-items: center; gap: 7px; color: #e2e8f0; font-size: 12.5px; cursor: pointer; }
+    .chk small { color: #64748b; margin-left: auto; font-size: 11px; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 8px; }
+    button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 7px 12px; font-weight: 600; cursor: pointer; font-size: 12px; }
+    button:hover { background: #1d4ed8; }
+    button.ghost { background: #1e293b; color: #cbd5e1; }
+    button.ghost:hover { background: #334155; }
+    .hint { font-size: 11px; color: #64748b; margin-top: 10px; }
   </style>
 </head>
 <body>
-  <h1><span class="dot" id="dot"></span>AGX Browser Control</h1>
-  <div id="status">Checking connection…</div>
-  <label for="url">AGX Dashboard URL</label>
+  <h1>
+    <span class="dot" id="dot"></span>
+    <span>AGX Browser Control</span>
+    <span class="badge auto" id="modebadge">AUTO</span>
+  </h1>
+  <div class="card">
+    <div id="status">Checking connection…</div>
+    <div class="tabline" id="tabinfo">Detecting active Chrome tab…</div>
+  </div>
+  <label class="lbl" for="url">AGX Dashboard URL</label>
   <input id="url" type="text" value="http://127.0.0.1:8765">
-  <label for="tok">AGX Token (from <code>agx api --show</code>)</label>
+  <label class="lbl" for="tok">AGX Token (from <code>agx api --show</code>)</label>
   <input id="tok" type="password" placeholder="paste X-AGX-Token">
+  <div class="toggles">
+    <label class="chk"><input id="en" type="checkbox" checked><span>Enabled</span><small>allow AGX tab control</small></label>
+    <label class="chk"><input id="auto" type="checkbox" checked><span>Auto mode</span><small>blue session bar</small></label>
+  </div>
   <div class="row">
-    <label style="margin:0;display:flex;align-items:center;gap:6px;color:#e2e8f0;">
-      <input id="en" type="checkbox" checked> Enabled
-    </label>
+    <button class="ghost" id="clear">Hide bar</button>
     <button id="save">Save &amp; Connect</button>
   </div>
-  <div class="hint">Load unpacked from <code>~/agent-team/extension</code> in <code>chrome://extensions</code>.</div>
+  <div class="hint">Reload in <code>chrome://extensions</code> after updating files.</div>
   <script src="popup.js"></script>
 </body>
 </html>

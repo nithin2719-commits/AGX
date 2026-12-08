@@ -897,8 +897,10 @@ class H(http.server.BaseHTTPRequestHandler):
                 self._send(read(os.path.join(WEB, "login.html")).encode(),
                            "text/html; charset=utf-8")
         elif u.path == "/api":
+            import browser
             self._send(json.dumps({"projects": collect(), "models": discover_models(),
-                                   "settings": settings(), "who": who(), "cycle": last_cycle()}).encode(),
+                                   "settings": settings(), "who": who(), "cycle": last_cycle(),
+                                   "ext_connected": browser.ext_connected()}).encode(),
                        "application/json")
         elif u.path == "/graph":
             # Serve a project's graphify visualisation so the GRAPH button has
@@ -1009,7 +1011,8 @@ class H(http.server.BaseHTTPRequestHandler):
             if u.path == "/ext/status":
                 self._json({"ok": True, "connected": browser.ext_connected()})
             else:
-                self._json(browser.ext_next())
+                wait = (parse_qs(u.query).get("wait") or ["0"])[0]
+                self._json(browser.ext_next(wait=wait))
         elif u.path.startswith("/v1/"):
             self._api_get(u.path)
         elif u.path == "/file":

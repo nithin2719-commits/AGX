@@ -203,7 +203,7 @@ def _sources(name, result):
     return []
 
 
-def _run_with_asks(convo, tools, project, sites, auto=False):
+def _run_with_asks(convo, tools, project, sites, auto=False, mode=None):
     """agent.run on a thread, so a browser step can stop and ask the page:
     the stream carries {ask} with Yes / Always / No, the page answers with
     ws_answer, and {asked} follows. Sites in `sites` (Always, earlier in the
@@ -259,7 +259,8 @@ def _run_with_asks(convo, tools, project, sites, auto=False):
 
     def work():
         try:
-            for item in agent.run(convo, tools=tools, project=project, approve=approve, max_steps=WEB_STEPS):
+            kw = {"mode": "plan"} if mode == "plan" else {}
+            for item in agent.run(convo, tools=tools, project=project, approve=approve, max_steps=WEB_STEPS, **kw):
                 if stop.is_set():
                     break
                 q.put(item)
@@ -329,9 +330,12 @@ def chat_stream(body):
         convo = [m for m in msgs if not (m["role"] == "system" and m["content"] == SYSTEM)]
         # In a project the assistant also reads its folder (only that folder)
         # and keeps its notes; agent.run adds the project's brief.
-        tools = WEB_TOOLS + (PROJECT_TOOLS if proj else ())
+        perm_mode = str(body.get("mode") or "auto").lower()
+        if perm_mode not in ("auto", "ask", "plan"):
+            perm_mode = "auto"
+        tools = (agent.PLAN_TOOLS if perm_mode == "plan" else WEB_TOOLS) + (PROJECT_TOOLS if proj else ())
         yield from _run_with_asks(convo, tools, proj["slug"] if proj else None, body.get("sites") or [],
-                                  auto=(body.get("mode") != "plan"))
+                                  auto=(perm_mode == "auto"), mode=perm_mode)
         return
     if proj:
         msgs.insert(1, {"role": "system", "content": agent.project_brief(proj["slug"])})
