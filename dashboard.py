@@ -1336,7 +1336,7 @@ if __name__ == "__main__":
             try:
                 import voice
                 voice.stop_speaking()
-                voice.unload_models()
+                voice.unload_models(shutting_down=True)
             except Exception:
                 pass
 

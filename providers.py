@@ -1720,9 +1720,15 @@ def ensure_vram_headroom(need_mb, exclude_components=(), allow_unload_ollama=Tru
         }
     total_mb = int(gpu.get("vram_total_mb") or 0)
     max_cap_env = os.environ.get("AGX_GPU_MAX_MB", "").strip()
-    effective_free = int(gpu.get("vram_free_mb") or 0)
-    if max_cap_env.isdigit() and int(max_cap_env) > 0:
-        effective_free = min(effective_free, max(0, int(max_cap_env) - int(gpu.get("vram_used_mb") or 0)))
+    max_cap_mb = int(max_cap_env) if max_cap_env.isdigit() and int(max_cap_env) > 0 else 0
+
+    def _effective_free(g):
+        free = int((g or {}).get("vram_free_mb") or 0)
+        if max_cap_mb > 0:
+            free = min(free, max(0, max_cap_mb - int((g or {}).get("vram_used_mb") or 0)))
+        return free
+
+    effective_free = _effective_free(gpu)
 
     unloaded = []
     if effective_free < (need + reserve):
@@ -1740,7 +1746,7 @@ def ensure_vram_headroom(need_mb, exclude_components=(), allow_unload_ollama=Tru
                 pass
             release_vram_allocation(v["component"])
             gpu = gpu_stats(ttl=0) or gpu
-            effective_free = int(gpu.get("vram_free_mb") or 0)
+            effective_free = _effective_free(gpu)
             if effective_free >= (need + reserve):
                 break
 
@@ -1751,7 +1757,7 @@ def ensure_vram_headroom(need_mb, exclude_components=(), allow_unload_ollama=Tru
                 unloaded.append(f"ollama:{om['name']}")
                 time.sleep(0.15)
                 gpu = gpu_stats(ttl=0) or gpu
-                effective_free = int(gpu.get("vram_free_mb") or 0)
+                effective_free = _effective_free(gpu)
                 if effective_free >= (need + reserve):
                     break
 

@@ -289,7 +289,7 @@ class VoiceSessionManager:
     """Explicit single-active conversational voice state machine with recovery & cancellation."""
 
     def __init__(self):
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._sessions = {}
         self._active_id = ""
         self._load_persisted()
@@ -476,17 +476,26 @@ class VoiceSessionManager:
             return dict(s) if s else None
 
     def recover_session(self, session_id=None, detail="recovered"):
+        old_run_id = ""
         with self._lock:
             sid = session_id or self._active_id
             sess = self._sessions.get(sid) if sid else None
             if not sess:
                 return None
-            if sess["state"] in ("RECOVERING", "ERROR", "CONNECTING", "TRANSCRIBING", "THINKING", "SPEAKING", "SPEECH_DETECTED", "INTERRUPTED"):
+            old_run_id = sess.get("active_run_id") or ""
+            if sess["state"] in ("RECOVERING", "ERROR", "CONNECTING", "TRANSCRIBING", "THINKING", "SPEAKING", "SPEECH_DETECTED", "INTERRUPTED") or old_run_id:
                 sess["state"] = "LISTENING" if not sess.get("paused") else "IDLE"
                 sess["active_run_id"] = ""
                 sess["updated_at"] = time.time()
                 self._persist(sess)
             snap = dict(sess)
+        if old_run_id:
+            try:
+                import security
+                security.request_cancel(old_run_id, reason="session recovered")
+            except Exception:
+                pass
+            stop_speaking()
         self._sync_hud(snap["state"], detail=detail)
         return snap
 
@@ -1058,8 +1067,9 @@ def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=2
     return out_path
 
 
-_WHISPER_MODEL = None
-_WHISPER_LOCK = threading.Lock()
+_WHISPER_LOCK = threading.RLock()
+_WARMUP_LOCK = threading.Lock()
+_SHUTDOWN_EV = threading.Event()
 _WHISPER_MODEL = None
 _WHISPER_KEY = None
 _WHISPER_META = {}
@@ -1128,10 +1138,17 @@ def unload_stt_model():
     return was_loaded
 
 
-def unload_models():
+def unload_models(shutting_down=False):
     """Unload both local STT and local TTS speech models (shutdown / VRAM relief)."""
-    u_stt = unload_stt_model()
-    u_tts = unload_tts_model()
+    if shutting_down:
+        _SHUTDOWN_EV.set()
+    acquired = _WARMUP_LOCK.acquire(timeout=10.0)
+    try:
+        u_stt = unload_stt_model()
+        u_tts = unload_tts_model()
+    finally:
+        if acquired:
+            _WARMUP_LOCK.release()
     return {"stt_unloaded": u_stt, "tts_unloaded": u_tts}
 
 
@@ -1168,6 +1185,17 @@ def _load_whisper_model(model=None, cfg=None):
 
         from faster_whisper import WhisperModel  # type: ignore
 
+        # Release previous Whisper instance before VRAM check / replacement
+        if _WHISPER_MODEL is not None:
+            _WHISPER_MODEL = None
+            _WHISPER_KEY = None
+            _WHISPER_META = {}
+            try:
+                providers.release_vram_allocation("voice_stt")
+            except Exception:
+                pass
+            gc.collect()
+
         dev = req_dev
         reason = ""
         if dev in ("auto", "cuda"):
@@ -1190,8 +1218,6 @@ def _load_whisper_model(model=None, cfg=None):
             dev = "cpu"
             ctype = "int8" if req_ctype == "auto" else req_ctype
 
-        # Release previous Whisper instance before loading a replacement
-        _WHISPER_MODEL = None
         t0 = time.monotonic()
         cpu_threads = min(8, os.cpu_count() or 4)
         try:
@@ -1207,14 +1233,25 @@ def _load_whisper_model(model=None, cfg=None):
                 reason = f"CUDA init fallback ({cuda_err})"
                 dev = "cpu"
                 ctype = "int8"
-                inst = WhisperModel(
-                    source,
-                    device="cpu",
-                    compute_type="int8",
-                    cpu_threads=cpu_threads,
-                    local_files_only=not allow_hub,
-                )
+                try:
+                    inst = WhisperModel(
+                        source,
+                        device="cpu",
+                        compute_type="int8",
+                        cpu_threads=cpu_threads,
+                        local_files_only=not allow_hub,
+                    )
+                except Exception:
+                    _WHISPER_MODEL = None
+                    _WHISPER_KEY = None
+                    _WHISPER_META = {}
+                    providers.release_vram_allocation("voice_stt")
+                    raise
             else:
+                _WHISPER_MODEL = None
+                _WHISPER_KEY = None
+                _WHISPER_META = {}
+                providers.release_vram_allocation("voice_stt")
                 raise
 
         load_ms = round((time.monotonic() - t0) * 1000, 1)
@@ -1303,9 +1340,10 @@ def _decode_audio_mono_16k(audio_bytes):
 
 def _stt_faster_whisper(audio_bytes, language="", filename="audio.wav", model=None,
                         prompt=DEFAULT_STT_PROMPT, partial=False):
-    inst, _meta = _load_whisper_model(model=model)
-    lang = language or None
+    if _SHUTDOWN_EV.is_set():
+        raise RuntimeError("voice shutdown in progress")
     arr = _decode_audio_mono_16k(audio_bytes)
+    lang = language or None
     beam = 1 if partial else 3
     best = 1 if partial else 3
     vad = False if partial else True
@@ -1336,16 +1374,24 @@ def _stt_faster_whisper(audio_bytes, language="", filename="audio.wav", model=No
     if arr is not None:
         if len(arr) < 400:
             return ""
-        segs, _ = inst.transcribe(arr, **kwargs)
-        return _collect(segs)
+        with _WHISPER_LOCK:
+            if _SHUTDOWN_EV.is_set():
+                raise RuntimeError("voice shutdown in progress")
+            inst, _meta = _load_whisper_model(model=model)
+            segs, _ = inst.transcribe(arr, **kwargs)
+            return _collect(segs)
 
     ext = os.path.splitext(filename)[1] or ".wav"
     with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
         tf.write(audio_bytes)
         tmp = tf.name
     try:
-        segs, _ = inst.transcribe(tmp, **kwargs)
-        return _collect(segs)
+        with _WHISPER_LOCK:
+            if _SHUTDOWN_EV.is_set():
+                raise RuntimeError("voice shutdown in progress")
+            inst, _meta = _load_whisper_model(model=model)
+            segs, _ = inst.transcribe(tmp, **kwargs)
+            return _collect(segs)
     finally:
         try:
             os.unlink(tmp)
@@ -1522,45 +1568,53 @@ def _is_silent_wav(audio_bytes):
 def warmup_models(load_stt=True, load_tts=True, cfg=None):
     """Warm up installed local Whisper + Kokoro models and verify end-to-end audio/STT health."""
     c = cfg or voice_config()
-    out = {"ok": True, "stt": {}, "tts": {}, "vram_before": providers.gpu_stats(ttl=0.0)}
-    sample_audio = b""
-    if load_tts:
-        try:
-            t0 = time.monotonic()
-            _k = _get_kokoro(c)
-            load_ms = round((time.monotonic() - t0) * 1000, 1)
-            t1 = time.monotonic()
-            sample_audio, _, _ = _tts_kokoro_bytes("AGX voice warmup check.", voice=c.get("voice") or DEFAULT_KOKORO_VOICE, speed=1.0)
-            synth_ms = round((time.monotonic() - t1) * 1000, 1)
-            out["tts"] = {"ok": bool(sample_audio), "engine": "kokoro", "load_ms": load_ms, "synth_ms": synth_ms, "wav_bytes": len(sample_audio)}
-        except Exception as e:
-            out["tts"] = {"ok": False, "error": str(e)}
-            out["ok"] = False
+    with _WARMUP_LOCK:
+        if _SHUTDOWN_EV.is_set():
+            return {"ok": False, "aborted": "shutdown", "stt": {}, "tts": {}}
+        out = {"ok": True, "stt": {}, "tts": {}, "vram_before": providers.gpu_stats(ttl=0.0)}
+        sample_audio = b""
+        if load_tts:
+            try:
+                t0 = time.monotonic()
+                _k = _get_kokoro(c)
+                load_ms = round((time.monotonic() - t0) * 1000, 1)
+                t1 = time.monotonic()
+                sample_audio, _, _ = _tts_kokoro_bytes("AGX voice warmup check.", voice=c.get("voice") or DEFAULT_KOKORO_VOICE, speed=1.0)
+                synth_ms = round((time.monotonic() - t1) * 1000, 1)
+                out["tts"] = {"ok": bool(sample_audio), "engine": "kokoro", "load_ms": load_ms, "synth_ms": synth_ms, "wav_bytes": len(sample_audio)}
+            except Exception as e:
+                out["tts"] = {"ok": False, "error": str(e)}
+                out["ok"] = False
 
-    if load_stt:
-        try:
-            _inst, meta = _load_whisper_model(cfg=c)
-            trans_ms = None
-            transcript = ""
-            if sample_audio:
-                t2 = time.monotonic()
-                transcript = _stt_faster_whisper(sample_audio, language=c.get("stt_language") or "en")
-                trans_ms = round((time.monotonic() - t2) * 1000, 1)
-            out["stt"] = {
-                "ok": True,
-                "engine": "faster-whisper",
-                "model": meta.get("model"),
-                "device": meta.get("device"),
-                "compute_type": meta.get("compute_type"),
-                "load_ms": meta.get("load_ms"),
-                "transcribe_ms": trans_ms,
-                "transcript": transcript,
-            }
-        except Exception as e:
-            out["stt"] = {"ok": False, "error": str(e)}
+        if _SHUTDOWN_EV.is_set():
             out["ok"] = False
-    out["vram_after"] = providers.gpu_stats(ttl=0.0)
-    return out
+            out["aborted"] = "shutdown"
+            return out
+
+        if load_stt:
+            try:
+                _inst, meta = _load_whisper_model(cfg=c)
+                trans_ms = None
+                transcript = ""
+                if sample_audio:
+                    t2 = time.monotonic()
+                    transcript = _stt_faster_whisper(sample_audio, language=c.get("stt_language") or "en")
+                    trans_ms = round((time.monotonic() - t2) * 1000, 1)
+                out["stt"] = {
+                    "ok": True,
+                    "engine": "faster-whisper",
+                    "model": meta.get("model"),
+                    "device": meta.get("device"),
+                    "compute_type": meta.get("compute_type"),
+                    "load_ms": meta.get("load_ms"),
+                    "transcribe_ms": trans_ms,
+                    "transcript": transcript,
+                }
+            except Exception as e:
+                out["stt"] = {"ok": False, "error": str(e)}
+                out["ok"] = False
+        out["vram_after"] = providers.gpu_stats(ttl=0.0)
+        return out
 
 
 def transcribe_incremental(audio_bytes, partial=False, filename="audio.wav", content_type="audio/wav",
@@ -1691,7 +1745,7 @@ def transcribe_file(path, model=None, language=None, engine="auto"):
                       model=model, language=language, engine=engine)
 
 
-_KOKORO_LOCK = threading.Lock()
+_KOKORO_LOCK = threading.RLock()
 _KOKORO_INST = None
 _KOKORO_KEY = None
 
@@ -1914,10 +1968,13 @@ def _tts_piper_bytes(text, voice_path=DEFAULT_PIPER_VOICE):
 
 def _tts_kokoro_bytes(text, voice=DEFAULT_KOKORO_VOICE, speed=1.0):
     """Synthesize WAV bytes offline via cached Kokoro-82M (`kokoro-onnx`)."""
-    k = _get_kokoro()
     v = _voice_for_engine("kokoro", voice)
     spd = max(0.6, min(1.8, float(speed or 1.0)))
-    samples, sr = k.create(text, voice=v, speed=spd, lang="en-us")
+    with _KOKORO_LOCK:
+        if _SHUTDOWN_EV.is_set():
+            raise RuntimeError("voice shutdown in progress")
+        k = _get_kokoro()
+        samples, sr = k.create(text, voice=v, speed=spd, lang="en-us")
     pcm = (samples * 32767.0).clip(-32768, 32767).astype("<i2").tobytes()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -2096,6 +2153,11 @@ def stop_speaking():
     except Exception:
         pass
     return killed or bool(procs)
+
+
+def barge_in(reason="barge-in"):
+    """Interrupt active playback/speech and transition session state cleanly."""
+    return SESSIONS.interrupt(reason=reason)
 
 
 def play_audio(audio_bytes, ext="mp3", epoch=None):
@@ -2378,14 +2440,11 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
         except Exception:
             pass
 
-    if use_tools:
+    local_only = offline or not cfg.get("cloud_fallback", True)
+    if use_tools and not local_only:
         try:
             import agent
-            can_run_tools = True
-            if offline:
-                is_local = getattr(providers, "_is_local_provider", None)
-                can_run_tools = any(is_local(pm[0]) for pm in agent.tool_models()) if callable(is_local) else False
-            if can_run_tools:
+            if agent.tool_models():
                 tools = tuple(t for t in agent.TOOLS if t not in ("run_code",))
                 got_model = False
                 approver = approve if callable(approve) else (lambda k, a: _voice_approve(k, a))
@@ -2412,7 +2471,7 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
         yield "error", "voice turn interrupted"
         return
 
-    if offline or not cfg.get("cloud_fallback", True):
+    if local_only:
         fast_order = ["ollama", "localai"]
     else:
         fast_order = ["groq", "cerebras", "nvidia", "openrouter", "gemini", "opencode", "ollama", "localai"]
