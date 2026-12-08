@@ -273,6 +273,7 @@ class RealBrowser(unittest.TestCase):
         for p in cls.patches:
             p.stop()
         cls.srv.shutdown()
+        cls.srv.server_close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_a_browser_that_will_not_start_is_skipped(self):
