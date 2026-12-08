@@ -247,10 +247,14 @@ class TestAGX31RealtimeVoiceAndReliability(unittest.TestCase):
             ("run_code", {"code": "print(1)"}),
             ("mcp", {"server": "fs", "tool": "write"}),
             ("computer", {"action": "poweroff"}),
+            ("computer", {"action": "launch rm -rf /"}),
+            ("computer", {"action": "press_key Return"}),
+            ("computer", {"action": "clipboard_set"}),
         ]:
-            self.assertFalse(voice._voice_approve(kind, args, ask_fn=None, perm_mode="auto"), f"{kind} bypassed")
+            self.assertFalse(voice._voice_approve(kind, args, ask_fn=None, perm_mode="auto"), f"{kind} bypassed: {args}")
             self.assertFalse(voice._voice_approve(kind, args, ask_fn=lambda k, a: False, perm_mode="auto"))
             self.assertTrue(voice._voice_approve(kind, args, ask_fn=lambda k, a: True, perm_mode="auto"))
+        self.assertTrue(voice._voice_approve("computer", {"action": "focus"}, perm_mode="auto"))
         # Safe read command permitted in auto mode
         self.assertTrue(voice._voice_approve("run_command", {"command": "git status"}, perm_mode="auto"))
 
@@ -512,6 +516,175 @@ class TestAGX31RealtimeVoiceAndReliability(unittest.TestCase):
         self.assertTrue(unloaded["stt_unloaded"])
         self.assertTrue(unloaded["tts_unloaded"])
         self.assertEqual(providers.vram_allocations()["components"], {})
+
+    # ------------------------------------------------------------ Offline Guards & Security Parity in Workspace
+    def test_11_offline_providers_installer_and_stream_fast_guard(self):
+        import subprocess
+        # Provider-level offline block across ready(), models(), call(), call_stream()
+        orig_offline = os.environ.get("AGX_OFFLINE")
+        orig_groq_key = os.environ.get("GROQ_API_KEY")
+        os.environ["GROQ_API_KEY"] = "gsk_test_fake_1234567890"
+        providers.set_offline(True)
+        try:
+            self.assertTrue(providers.is_offline())
+            self.assertTrue(providers._is_local_provider("ollama"))
+            self.assertFalse(providers._is_local_provider("groq"))
+            self.assertFalse(providers.ready("groq"))
+            with self.assertRaises(providers.ProviderError):
+                providers.models("groq")
+            with self.assertRaises(providers.ProviderError):
+                providers.call("groq", "openai/gpt-oss-120b", [{"role": "user", "content": "hi"}])
+            with self.assertRaises(providers.ProviderError):
+                list(providers.call_stream("groq", "openai/gpt-oss-120b", [{"role": "user", "content": "hi"}]))
+        finally:
+            providers.set_offline(False)
+            if orig_offline is None:
+                os.environ.pop("AGX_OFFLINE", None)
+            else:
+                os.environ["AGX_OFFLINE"] = orig_offline
+            if orig_groq_key is None:
+                os.environ.pop("GROQ_API_KEY", None)
+            else:
+                os.environ["GROQ_API_KEY"] = orig_groq_key
+
+        # Even with global providers online, voice offline_mode=True must skip cloud agent.run tools
+        voice.set_voice_config({"offline_mode": True, "cloud_fallback": False})
+        with mock.patch.object(agent, "tool_models", return_value=[("groq", "openai/gpt-oss-120b")]), \
+             mock.patch.object(agent, "run", side_effect=AssertionError("agent.run called while voice offline!")), \
+             mock.patch.object(providers, "ready", side_effect=lambda p: p == "ollama"), \
+             mock.patch.object(providers, "candidates", side_effect=lambda p, t: ["qwen2.5-coder:7b"] if p == "ollama" else []), \
+             mock.patch.object(providers, "call_stream", return_value=iter(["Local reply."])):
+            evs = list(voice.stream_fast([], "ping", use_tools=True))
+        self.assertTrue(any(k == "model" and v.startswith("ollama/") for k, v in evs))
+        self.assertTrue(any(k == "delta" and "Local reply" in v for k, v in evs))
+
+        # Installer --offline must refuse downloading into an empty models directory
+        empty_mdir = os.path.join(self.tmp, "empty_models")
+        inst_script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "install_voice_models.py")
+        proc = subprocess.run(
+            [sys.executable, inst_script, "--models-dir", empty_mdir, "--offline", "--download"],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Offline mode is active", proc.stderr)
+
+        # workspace._run_with_asks auto mode blocks launch/press_key/clipboard_set while allowing focus
+        seen_results = {}
+        def fake_agent_run(convo, tools=(), project=None, approve=None, **kw):
+            seen_results["launch"] = approve("computer", {"action": "launch rm -rf /"})
+            seen_results["press_key"] = approve("computer", {"action": "press_key Return"})
+            seen_results["clipboard_set"] = approve("computer", {"action": "clipboard_set"})
+            seen_results["focus"] = approve("computer", {"action": "focus"})
+            yield ("model", "mock/m")
+            yield ("delta", "ok")
+
+        orig_timeout = workspace.ASK_SECONDS
+        workspace.ASK_SECONDS = 0.05
+        try:
+            with mock.patch.object(agent, "run", side_effect=fake_agent_run):
+                _out = list(workspace._run_with_asks([{"role": "user", "content": "x"}], ("computer",), None, [], auto=True, mode="auto"))
+        finally:
+            workspace.ASK_SECONDS = orig_timeout
+        self.assertFalse(seen_results["launch"])
+        self.assertFalse(seen_results["press_key"])
+        self.assertFalse(seen_results["clipboard_set"])
+        self.assertTrue(seen_results["focus"])
+
+    # ------------------------------------------------------------ WAL Concurrency, Crash Recovery, SSE Subscriber Leak
+    def test_12_wal_thread_stress_sse_cleanup_and_crash_recovery(self):
+        # Concurrent SQLite WAL writers + readers
+        errors = []
+        def writer(wid):
+            try:
+                for i in range(5):
+                    memory_os.add_memory(f"Worker {wid} fact {i}", scope="task", subject="stress")
+            except Exception as e:
+                errors.append(e)
+
+        def reader():
+            try:
+                for _ in range(5):
+                    memory_os.search_memory("fact", scope="task", subject="stress")
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=writer, args=(w,)) for w in range(4)] + [threading.Thread(target=reader) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=15)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(memory_os.list_memories(scope="task", subject="stress", limit=50)), 20)
+        self.assertTrue(memory_os.check_integrity(repair=False)["ok"])
+
+        # Supervisor checkpoint crash recovery: resume skips completed steps cleanly
+        rid = "sup_crash_rec_test"
+        plan = {
+            "plan_id": rid,
+            "goal": "Recover after crash",
+            "steps": [
+                {"id": "s1", "title": "First", "agent": "research", "prompt": "step 1", "depends_on": []},
+                {"id": "s2", "title": "Second", "agent": "coder", "prompt": "step 2", "depends_on": ["s1"]},
+            ],
+        }
+        supervisor._save_checkpoint(rid, {
+            "run_id": rid,
+            "goal": "Recover after crash",
+            "status": "running",
+            "updated_at": time.time() - 60.0,
+            "done_ids": ["s1"],
+            "outputs": {"s1": "step 1 output verified"},
+            "approved_ids": [],
+            "timeline": [],
+            "adaptations": [],
+            "steps": plan["steps"],
+        })
+        rec = supervisor.recover_interrupted_runs(stale_after_s=10.0)
+        self.assertTrue(any(r.get("run_id") == rid for r in rec))
+        ran_steps = []
+        def resume_runner(step, p, **kw):
+            ran_steps.append(step["id"])
+            return {"answer": f"completed {step['id']}"}
+        res = supervisor.execute_plan(plan, run_id=rid, runner=resume_runner)
+        self.assertTrue(res["ok"])
+        self.assertEqual(ran_steps, ["s2"])
+
+        # Simultaneous voice connection attempts cleanly supersede previous active run & block races
+        s1 = voice.SESSIONS.start_session(session_id="tab-1", mode="continuous")
+        voice.SESSIONS.transition(s1["session_id"], "THINKING", detail="running", active_run_id="run_tab1")
+        ep_before = voice.current_epoch()
+        s2 = voice.SESSIONS.start_session(session_id="tab-2", mode="continuous")
+        self.assertEqual(s2["session_id"], "tab-2")
+        self.assertGreater(voice.current_epoch(), ep_before)
+        self.assertEqual(voice.SESSIONS.get_session("tab-1")["state"], "CLOSED")
+        self.assertTrue(security.is_cancelled("run_tab1"))
+        security.clear_cancel("run_tab1")
+        with self.assertRaises(voice.VoiceSessionError):
+            voice.SESSIONS.transition("tab-1", "SPEAKING")
+
+        # Concurrent readers against active session transitions under load
+        read_errs = []
+        def reader_worker():
+            try:
+                for _ in range(15):
+                    snap = voice.SESSIONS.get_session("tab-2")
+                    assert snap and snap["state"] in voice.VOICE_STATES
+            except Exception as e:
+                read_errs.append(e)
+        r_threads = [threading.Thread(target=reader_worker) for _ in range(4)]
+        for t in r_threads:
+            t.start()
+        for st in ("CONNECTING", "LISTENING", "SPEECH_DETECTED", "TRANSCRIBING", "THINKING", "SPEAKING", "LISTENING"):
+            voice.SESSIONS.transition("tab-2", st, detail="sequential writer")
+        for t in r_threads:
+            t.join(timeout=10)
+        self.assertEqual(read_errs, [])
+
+        before_subs = len(security._EVENT_SUBS)
+        q = security.subscribe_os_events()
+        self.assertEqual(len(security._EVENT_SUBS), before_subs + 1)
+        security.unsubscribe_os_events(q)
+        self.assertEqual(len(security._EVENT_SUBS), before_subs)
 
 
 if __name__ == "__main__":
