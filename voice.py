@@ -373,11 +373,16 @@ class VoiceSessionManager:
         cfg = voice_config()
         act_mode = str(mode or cfg.get("activation_mode") or "continuous")[:40]
         mic_dev = str(device or cfg.get("mic_device_id") or "")[:120]
+        superseded_run = ""
+        superseded = False
         with self._lock:
             if self._active_id and self._active_id in self._sessions:
                 prev = self._sessions[self._active_id]
                 if prev["state"] != "CLOSED" and (not session_id or self._active_id != session_id):
+                    superseded = True
+                    superseded_run = str(prev.get("active_run_id") or "")
                     prev["state"] = "CLOSED"
+                    prev["active_run_id"] = ""
                     prev["close_reason"] = "superseded by new session"
                     prev["updated_at"] = now
                     prev["epoch"] = int(prev.get("epoch", 0)) + 1
@@ -416,6 +421,17 @@ class VoiceSessionManager:
             self._active_id = sid
             self._persist(sess)
             snap = dict(sess)
+        if superseded:
+            try:
+                stop_speaking()
+            except Exception:
+                pass
+            if superseded_run:
+                try:
+                    import security
+                    security.request_cancel(superseded_run, "superseded by new session")
+                except Exception:
+                    pass
         self._sync_hud(snap["state"], detail=f"session {sid}")
         return snap
 
@@ -1736,7 +1752,21 @@ def _get_kokoro(cfg=None):
     with _KOKORO_LOCK:
         if _KOKORO_INST is None or _KOKORO_KEY != key:
             from kokoro_onnx import Kokoro  # type: ignore
-            _KOKORO_INST = Kokoro(model_path, voices_path)
+            inst = None
+            if hasattr(Kokoro, "from_session") and isinstance(Kokoro, type):
+                try:
+                    import onnxruntime as ort  # type: ignore
+                    so = ort.SessionOptions()
+                    threads = int(os.environ.get("AGX_KOKORO_THREADS") or min(4, max(2, (os.cpu_count() or 4) // 2 or 2)))
+                    so.intra_op_num_threads = threads
+                    so.inter_op_num_threads = 1
+                    sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
+                    if not hasattr(sess, "_model_path"):
+                        sess._model_path = model_path
+                    inst = Kokoro.from_session(sess, voices_path)
+                except Exception:
+                    inst = None
+            _KOKORO_INST = inst if inst is not None else Kokoro(model_path, voices_path)
             _KOKORO_KEY = key
             try:
                 providers.register_vram_allocation(
@@ -2289,8 +2319,7 @@ def _voice_approve(kind, args, ask_fn=None, perm_mode="auto"):
 
     if kind == "computer":
         act = str((args or {}).get("action") or "").lower()
-        sensitive_comp = ("sleep", "reboot", "poweroff", "launch", "type_text", "press_key", "clipboard_set")
-        if mode == "auto" and act not in sensitive_comp:
+        if mode == "auto" and not security.is_sensitive_computer_action(act):
             return True
         if callable(ask_fn):
             return bool(ask_fn(kind, args))
@@ -2319,6 +2348,7 @@ def _voice_system_prompt(cfg=None):
 def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=None, cancel_check=None, project=None, session_id=None):
     """Stream real AGX assistant/tool events with cancellation and security policy parity."""
     cfg = voice_config()
+    offline = _voice_offline(cfg)
     sys_prompt = _voice_system_prompt(cfg)
     hist = list(history or [])
     if project:
@@ -2351,25 +2381,30 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
     if use_tools:
         try:
             import agent
-            tools = tuple(t for t in agent.TOOLS if t not in ("run_code",))
-            got_model = False
-            approver = approve if callable(approve) else (lambda k, a: _voice_approve(k, a))
-            for kind, val in agent.run(msgs, tools=tools, approve=approver, max_steps=8, quick=quick, project=project):
-                if _is_cancelled():
-                    yield "error", "voice turn interrupted"
+            can_run_tools = True
+            if offline:
+                is_local = getattr(providers, "_is_local_provider", None)
+                can_run_tools = any(is_local(pm[0]) for pm in agent.tool_models()) if callable(is_local) else False
+            if can_run_tools:
+                tools = tuple(t for t in agent.TOOLS if t not in ("run_code",))
+                got_model = False
+                approver = approve if callable(approve) else (lambda k, a: _voice_approve(k, a))
+                for kind, val in agent.run(msgs, tools=tools, approve=approver, max_steps=8, quick=quick, project=project):
+                    if _is_cancelled():
+                        yield "error", "voice turn interrupted"
+                        return
+                    if kind == "model":
+                        got_model = True
+                    if kind in ("tool", "tool_done"):
+                        try:
+                            import hud
+                            detail = val.get("summary") or val.get("name", "") if isinstance(val, dict) else ""
+                            hud.set_voice_state("thinking", detail=detail)
+                        except Exception:
+                            pass
+                    yield kind, val
+                if got_model:
                     return
-                if kind == "model":
-                    got_model = True
-                if kind in ("tool", "tool_done"):
-                    try:
-                        import hud
-                        detail = val.get("summary") or val.get("name", "") if isinstance(val, dict) else ""
-                        hud.set_voice_state("thinking", detail=detail)
-                    except Exception:
-                        pass
-                yield kind, val
-            if got_model:
-                return
         except Exception:
             pass
 
@@ -2377,7 +2412,6 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
         yield "error", "voice turn interrupted"
         return
 
-    offline = bool(cfg.get("offline_mode")) or (providers.is_offline() if hasattr(providers, "is_offline") else False)
     if offline or not cfg.get("cloud_fallback", True):
         fast_order = ["ollama", "localai"]
     else:

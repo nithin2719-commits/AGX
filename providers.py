@@ -804,9 +804,26 @@ def localai_embeddings(texts, model=""):
         return []
 
 
+def _is_local_provider(prov, cfg=None):
+    """True for strictly local/loopback model backends (never cloud HTTP/CLI providers)."""
+    c = cfg if isinstance(cfg, dict) else (PROVIDERS.get(prov) or {})
+    if c.get("custom"):
+        if c.get("local") or c.get("openai_local"):
+            return True
+        try:
+            from urllib.parse import urlparse
+            host = (urlparse(str(c.get("url") or "")).hostname or "").lower()
+            return host in ("127.0.0.1", "localhost", "::1")
+        except Exception:
+            return False
+    return bool(c.get("local") or c.get("openai_local")) and not bool(c.get("cli"))
+
+
 # ------------------------------------------------------------------ catalog
 def ready(prov):
     cfg = PROVIDERS[prov]
+    if is_offline() and not _is_local_provider(prov, cfg):
+        return False
     if cfg.get("custom"):
         if cfg.get("env") and not key_for(prov):
             return False
@@ -831,6 +848,8 @@ def ready(prov):
 def models(prov, refresh=False):
     """Model ids a provider serves for free right now (cached for six hours)."""
     cfg = PROVIDERS[prov]
+    if is_offline() and not _is_local_provider(prov, cfg):
+        raise ProviderError(f"offline mode active: cloud provider '{prov}' is disabled")
     if cfg.get("custom"):
         if cfg.get("static"):
             return list(cfg["static"])
@@ -1109,6 +1128,8 @@ def _msg_chars(messages):
 def call(prov, model, messages, temperature=0.2, timeout=None):
     """One chat call with usage/latency telemetry, circuit breaker protection, and intelligent failure cooling."""
     cfg = PROVIDERS[prov]
+    if is_offline() and not _is_local_provider(prov, cfg):
+        raise ProviderError(f"offline mode active: cloud provider '{prov}' is disabled")
     if cfg.get("cli"):
         return _text("".join(call_stream(prov, model, messages, temperature, timeout)))
     cb = provider_breaker(prov)
@@ -1192,6 +1213,9 @@ def _ollama_stream_iter(model, messages, temperature, timeout):
 
 def call_stream(prov, model, messages, temperature=0.2, timeout=None):
     """Yield a reply token by token, resting the model on failure, updating breaker & recording usage."""
+    cfg = PROVIDERS[prov]
+    if is_offline() and not _is_local_provider(prov, cfg):
+        raise ProviderError(f"offline mode active: cloud provider '{prov}' is disabled")
     cb = provider_breaker(prov)
     try:
         cb.allow()
@@ -1201,7 +1225,6 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
     p_toks = max(1, _msg_chars(messages) // 4)
     out_chars = 0
     try:
-        cfg = PROVIDERS[prov]
         if cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom"):
             it = _ollama_stream_iter(model, messages, temperature, timeout or 900)
         elif cfg.get("cli"):

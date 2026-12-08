@@ -4284,7 +4284,7 @@ DO.liveVoice = async () => {
   VOICE.paused = false;
   VOICE.muted = false;
   _lvUI('CONNECTING', 'AGX Voice', 'Starting session…', '');
-  const sRes = await post({action: 'ws_voice_session', op: 'start', mode: 'continuous'}).catch(() => null);
+  const sRes = await post({action: 'ws_voice_session', op: 'start', mode: 'continuous', warmup: true}).catch(() => null);
   if (sRes && sRes.ok && sRes.session) VOICE.sessionId = sRes.session.session_id || '';
   _lvPersistFlag(true, VOICE.sessionId);
   _lvPopulateControls();

@@ -1863,6 +1863,8 @@ def computer(args, approve=None):
         return {"ok": r.returncode == 0, "text": r.stdout[:10000]}
     if action == "clipboard_set":
         txt = str(args.get("text") or "")
+        if not approve or not approve("computer", {"action": "clipboard_set"}):
+            return {"error": "user did not approve clipboard_set"}
         r = subprocess.run(["wl-copy"], input=txt, text=True, capture_output=True, timeout=3)
         return {"ok": r.returncode == 0, "copied": len(txt)}
     if action == "switch_workspace":

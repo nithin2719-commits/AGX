@@ -280,7 +280,7 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
             return False
         if auto and kind == "browser":
             return True
-        if auto and kind == "computer" and args.get("action") not in ("sleep", "reboot", "poweroff", "launch", "type_text", "press_key"):
+        if auto and kind == "computer" and not security.is_sensitive_computer_action(args.get("action")):
             return True
         return _ask_browser(kind, args)
 
@@ -1559,6 +1559,13 @@ def voice_session(body):
             mode=str(b.get("mode") or cfg.get("activation_mode") or "continuous"),
             device=str(b.get("device") or cfg.get("mic_device_id") or ""),
         )
+        if b.get("warmup") and voice.local_whisper_path(cfg=cfg) and voice._kokoro_ready():
+            threading.Thread(
+                target=voice.warmup_models,
+                kwargs={"load_stt": True, "load_tts": True, "cfg": cfg},
+                daemon=True,
+                name="agx-voice-warmup",
+            ).start()
         return {"ok": True, "session": sess}
     if op == "recover":
         sess = voice.SESSIONS.recover_session(
@@ -1895,7 +1902,8 @@ def voice_stream(body):
                         yield {"delta": piece}
                         if speak_on:
                             tts_buf += piece
-                            sents, tts_buf = voice.split_sentences(tts_buf, keep_remainder=True, max_chars=chunk_chars)
+                            split_max = min(chunk_chars, 75) if seq_idx == 0 else chunk_chars
+                            sents, tts_buf = voice.split_sentences(tts_buf, keep_remainder=True, max_chars=split_max)
                             for s in sents:
                                 _schedule_sentence(s)
                             for out_ev in _drain_completed(wait_all=False):

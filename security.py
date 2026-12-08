@@ -36,6 +36,19 @@ READ_ONLY_TOOLS = {
     "web_search", "read_url", "knowledge_search", "trend_watch",
     "todo", "search_chats", "use_skill", "delegate",
 }
+SENSITIVE_COMPUTER_ACTIONS = frozenset({
+    "sleep", "reboot", "poweroff", "launch", "type_text", "press_key", "clipboard_set",
+})
+
+
+def is_sensitive_computer_action(action):
+    """True if a computer tool action matches or prefixes a sensitive desktop/power operation."""
+    act = str(action or "").strip().lower()
+    if not act:
+        return True
+    base = re.split(r"[\s:]+", act, maxsplit=1)[0]
+    return act in SENSITIVE_COMPUTER_ACTIONS or base in SENSITIVE_COMPUTER_ACTIONS
+
 
 
 def redact_secrets(text):
