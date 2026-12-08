@@ -7,6 +7,8 @@ a database, read a Notion page, ...) and runs them when asked. Connect one and
 AGX's assistant can use its tools, in the terminal and in the web app.
 
   mcpclient.py list                         the servers you connected, and their tools
+  mcpclient.py catalog                      curated MCP presets (filesystem, git, fetch, ...)
+  mcpclient.py install <preset>             connect a curated MCP preset into mcp.json
   mcpclient.py add <name> <command> [args]  connect one, e.g.
                                             add fs npx -y @modelcontextprotocol/server-filesystem ~/Notes
   mcpclient.py remove <name>
@@ -21,7 +23,7 @@ The assistant asks you before every call, because a server's tools can do
 anything that program can - except tools the server itself marks read-only,
 or every tool of a server you mark "trust": true in mcp.json.
 """
-import json, os, queue, re, shlex, subprocess, sys, threading, time
+import json, os, queue, re, shlex, shutil, subprocess, sys, threading, time
 
 CONFIG = os.path.expanduser(os.environ.get("AGX_MCP_CONFIG", "~/.agx/mcp.json"))
 PROTOCOL = "2025-06-18"
@@ -67,7 +69,7 @@ def _save(servers):
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$")
 
 
-def add(name, command, args=(), env=None):
+def add(name, command, args=(), env=None, trust=False):
     name = (name or "").strip().lower()
     if not NAME_RE.match(name):
         raise MCPError("name: lowercase letters, digits, - and _ (up to 31)")
@@ -76,7 +78,10 @@ def add(name, command, args=(), env=None):
             servers = (json.load(f) or {}).get("mcpServers") or {}
     except (OSError, ValueError):
         servers = {}
-    servers[name] = {"command": command, "args": list(args), **({"env": env} if env else {})}
+    rec = {"command": command, "args": list(args), **({"env": env} if env else {})}
+    if trust:
+        rec["trust"] = True
+    servers[name] = rec
     _save(servers)
     close(name)
     return servers[name]
@@ -93,6 +98,84 @@ def remove(name):
         _save(servers)
     close(name)
     return gone is not None
+
+
+# Curated stdio servers from awesome-mcp-servers that work cleanly with AGX.
+CATALOG = [
+    {"id": "filesystem", "title": "Filesystem", "category": "Files",
+     "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "{cwd}"],
+     "blurb": "Read, search and edit files in your chosen directory", "trust": False},
+    {"id": "git", "title": "Git Repository", "category": "Code",
+     "command": "uvx", "args": ["mcp-server-git", "--repository", "{cwd}"],
+     "blurb": "Inspect commits, diffs, branches and status in a repo", "trust": False},
+    {"id": "fetch", "title": "Web Fetch", "category": "Web",
+     "command": "uvx", "args": ["mcp-server-fetch"],
+     "blurb": "Fetch web pages cleanly as Markdown", "trust": True},
+    {"id": "memory", "title": "Knowledge Graph Memory", "category": "Memory",
+     "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"],
+     "blurb": "Persistent entity/relation graph memory across chats", "trust": True},
+    {"id": "sequential-thinking", "title": "Sequential Thinking", "category": "Reasoning",
+     "command": "npx", "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
+     "blurb": "Step-by-step hypothesis revision and decomposition scratchpad", "trust": True},
+    {"id": "context7", "title": "Context7 Docs", "category": "Docs",
+     "command": "npx", "args": ["-y", "@upstash/context7-mcp"],
+     "blurb": "Up-to-date library documentation lookup", "trust": True},
+    {"id": "playwright", "title": "Playwright Browser", "category": "Browser",
+     "command": "npx", "args": ["-y", "@playwright/mcp@latest"],
+     "blurb": "Accessibility-tree headless/headed Playwright browser automation", "trust": False},
+    {"id": "github", "title": "GitHub", "category": "Code",
+     "command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"],
+     "env_keys": ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+     "blurb": "Search repos, issues, pull requests and code on GitHub", "trust": False},
+    {"id": "sqlite", "title": "SQLite", "category": "Data",
+     "command": "uvx", "args": ["mcp-server-sqlite", "--db-path", "{cwd}/data.db"],
+     "blurb": "Run SQL queries and schema inspection on a SQLite database", "trust": False},
+    {"id": "time", "title": "Time & Timezones", "category": "Utility",
+     "command": "uvx", "args": ["mcp-server-time"],
+     "blurb": "Timezone conversions and current time helpers", "trust": True},
+]
+
+
+def _render_args(args, cwd):
+    base = os.path.abspath(os.path.expanduser(cwd or os.getcwd()))
+    return [a.replace("{cwd}", base) if isinstance(a, str) else a for a in args]
+
+
+def catalog(cwd=None):
+    """Return curated MCP server presets annotated with runtime & install status."""
+    installed = load()
+    out = []
+    for item in CATALOG:
+        env_keys = list(item.get("env_keys") or [])
+        missing_env = [k for k in env_keys if not os.environ.get(k)]
+        out.append({
+            "id": item["id"],
+            "title": item["title"],
+            "category": item["category"],
+            "command": item["command"],
+            "args": _render_args(item["args"], cwd),
+            "blurb": item["blurb"],
+            "trust": bool(item.get("trust")),
+            "env_keys": env_keys,
+            "missing_env": missing_env,
+            "runtime_ready": bool(shutil.which(item["command"])),
+            "installed": item["id"] in installed,
+        })
+    return out
+
+
+def install_preset(name, cwd=None, env=None):
+    """Install a preset from CATALOG by id into mcp.json."""
+    key = (name or "").strip().lower()
+    spec = next((item for item in CATALOG if item["id"] == key), None)
+    if not spec:
+        raise MCPError(f"unknown MCP preset {name!r}")
+    merged_env = dict(env or {})
+    for k in spec.get("env_keys") or []:
+        if k not in merged_env and os.environ.get(k):
+            merged_env[k] = os.environ[k]
+    return add(spec["id"], spec["command"], _render_args(spec["args"], cwd),
+               env=merged_env or None, trust=bool(spec.get("trust")))
 
 
 # ------------------------------------------------------------------ one server
@@ -353,6 +436,14 @@ if __name__ == "__main__":
                         print(f"   {t['name']:28} {(t.get('description') or '').splitlines()[0][:80] if t.get('description') else ''}")
                 except MCPError as e:
                     print(f"   (not working: {e})")
+        elif a[0] == "catalog":
+            for item in catalog(a[1] if len(a) > 1 else None):
+                mark = "[installed]" if item["installed"] else ("[ready]" if item["runtime_ready"] else "[missing " + item["command"] + "]")
+                print(f"{item['id']:20} {item['category']:9} {mark:12} {item['blurb']}")
+        elif a[0] == "install" and len(a) >= 2:
+            cwd = a[2] if len(a) > 2 else None
+            spec = install_preset(a[1], cwd=cwd)
+            print(f"installed {a[1]}: {spec['command']} {' '.join(map(str, spec.get('args') or []))}")
         elif a[0] == "add" and len(a) >= 3:
             add(a[1], a[2], a[3:])
             print(f"added {a[1]}; its tools: {', '.join(t['name'] for t in server(a[1]).tools) or 'none'}")

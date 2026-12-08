@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Universal file analyzer for AGX: PDF, ZIP/TAR archives, DOCX/XLSX/PPTX/ODF, SQLite, and binaries.
+"""Universal file analyzer for AGX: PDF, ZIP/TAR archives, DOCX/XLSX/PPTX/ODF, CSV/HTML, SQLite, and binaries.
 
 Used by agent.py (`read_file`) and workspace.py (`ws_file_analyze` for web file drops).
-Uses Python stdlib + `pdftotext` / `file` / `strings` when available.
+Uses optional `docling` / `pdfplumber` when available, falling back to Python stdlib + `pdftotext` / `file`.
 """
+import csv
+from html.parser import HTMLParser
 import io
 import os
 import re
@@ -195,15 +197,133 @@ def json_preview(rows):
     return "; ".join(repr(r)[:200] for r in rows)
 
 
+def _docling_markdown(data, suffix):
+    """Use Docling DocumentConverter when installed; return Markdown or None."""
+    if os.environ.get("AGX_DISABLE_DOCLING") == "1":
+        return None
+    try:
+        from docling.document_converter import DocumentConverter  # type: ignore
+    except Exception:
+        return None
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tf:
+            tf.write(data)
+            tmp = tf.name
+        conv = DocumentConverter()
+        res = conv.convert(tmp)
+        md = res.document.export_to_markdown() if getattr(res, "document", None) else ""
+        return (md or "").strip() or None
+    except Exception:
+        return None
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _md_table(rows, max_rows=200):
+    clean = [[re.sub(r"\s+", " ", str(c or "")).replace("|", "\\|").strip() for c in r] for r in rows[:max_rows]]
+    clean = [r for r in clean if any(r)]
+    if not clean:
+        return ""
+    cols = max(len(r) for r in clean)
+    norm = [r + [""] * (cols - len(r)) for r in clean]
+    out = ["| " + " | ".join(norm[0]) + " |", "| " + " | ".join("---" for _ in range(cols)) + " |"]
+    for row in norm[1:]:
+        out.append("| " + " | ".join(row) + " |")
+    if len(rows) > max_rows:
+        out.append(f"\n_({len(rows) - max_rows} more rows omitted)_")
+    return "\n".join(out)
+
+
 def _analyze_pdf(data):
+    docling_md = _docling_markdown(data, ".pdf")
+    if docling_md:
+        return docling_md, "pdf"
+    try:
+        import pdfplumber  # type: ignore
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            pages = []
+            for idx, page in enumerate(pdf.pages, 1):
+                parts = []
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    parts.append(txt)
+                for tbl in page.extract_tables() or []:
+                    md_t = _md_table(tbl, max_rows=100)
+                    if md_t:
+                        parts.append(md_t)
+                if parts:
+                    pages.append(f"## Page {idx}\n\n" + "\n\n".join(parts))
+            out = "\n\n".join(pages).strip()
+            if out:
+                return out, "pdf"
+    except Exception:
+        pass
     if not shutil.which("pdftotext"):
-        raise RuntimeError("pdftotext is not installed (install poppler)")
+        raise RuntimeError("pdftotext is not installed (install poppler or pdfplumber/docling)")
     r = subprocess.run(["pdftotext", "-layout", "-enc", "UTF-8", "-", "-"],
                        input=data, capture_output=True, timeout=60)
     text = r.stdout.decode("utf-8", "replace").strip()
     if not text:
         raise RuntimeError("no extractable text in PDF (it may be a scanned image)")
     return text, "pdf"
+
+
+def _analyze_csv(data, name):
+    raw = data.decode("utf-8", "replace")
+    delim = "\t" if name.lower().endswith(".tsv") else ","
+    try:
+        rows = list(csv.reader(io.StringIO(raw), delimiter=delim))
+    except Exception:
+        return raw, "text"
+    if not rows:
+        return raw, "csv"
+    md = _md_table(rows, max_rows=200)
+    header = f"# {name} ({len(rows)} row{'s' if len(rows) != 1 else ''})\n\n"
+    return header + (md or raw), "csv"
+
+
+class _HtmlToMd(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.out = []
+        self.skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg"):
+            self.skip += 1
+        elif t in ("h1", "h2", "h3", "h4"):
+            self.out.append("\n\n" + "#" * int(t[1]) + " ")
+        elif t == "li":
+            self.out.append("\n- ")
+        elif t in ("p", "br", "tr", "div", "section", "article"):
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg") and self.skip:
+            self.skip -= 1
+        elif t in ("h1", "h2", "h3", "h4", "p"):
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(data)
+
+
+def _analyze_html(data, name):
+    docling_md = _docling_markdown(data, ".html")
+    if docling_md:
+        return docling_md, "html"
+    p = _HtmlToMd()
+    p.feed(data.decode("utf-8", "replace"))
+    cleaned = re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", "".join(p.out))).strip()
+    return cleaned or data.decode("utf-8", "replace"), "html"
 
 
 def _analyze_binary(data, name):
@@ -237,13 +357,20 @@ def analyze_bytes(data, filename="file"):
     if low.endswith(".pdf") or data.startswith(b"%PDF"):
         return _analyze_pdf(data)
     if low.endswith(".docx"):
-        return _analyze_docx(data)
+        docling_md = _docling_markdown(data, ".docx")
+        return (docling_md, "docx") if docling_md else _analyze_docx(data)
     if low.endswith(".xlsx"):
-        return _analyze_xlsx(data)
+        docling_md = _docling_markdown(data, ".xlsx")
+        return (docling_md, "xlsx") if docling_md else _analyze_xlsx(data)
     if low.endswith(".pptx"):
-        return _analyze_pptx(data)
+        docling_md = _docling_markdown(data, ".pptx")
+        return (docling_md, "pptx") if docling_md else _analyze_pptx(data)
     if low.endswith((".odt", ".ods", ".odp")):
         return _analyze_odf(data)
+    if low.endswith((".csv", ".tsv")):
+        return _analyze_csv(data, filename)
+    if low.endswith((".html", ".htm")):
+        return _analyze_html(data, filename)
     if low.endswith((".zip", ".whl", ".jar", ".apk")) or data.startswith(b"PK\x03\x04"):
         return _analyze_zip_archive(data, filename)
     if low.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):

@@ -201,6 +201,21 @@ def list_all():
     return sorted(out, key=lambda r: (not r.get("enabled", True), r.get("next_run") or 9e18, r["slug"]))
 
 
+TEMPLATES = [
+    {"id": "ai-trend-brief", "name": "AI & Agent Radar", "schedule": "every day at 8am",
+     "prompt": "Use trend_watch with keywords=['agent','mcp','llm','localai','ollama'] across sources=['hn','github','arxiv-ai']. Summarize top new tools and releases with links."},
+    {"id": "cve-ctf-watch", "name": "Security & CVE Digest", "schedule": "every day at 9am",
+     "prompt": "Use trend_watch with keywords=['cve','exploit','linux','kernel','chrome','openssl'] across sources=['hn'] and web_search for critical CVEs published in the last 24 hours."},
+    {"id": "github-radar", "name": "GitHub Trending Radar", "schedule": "weekdays at 18:00",
+     "prompt": "Use trend_watch with keywords=['voice','hyprland','python','mcp'] and sources=['github']. Highlight notable open-source projects."},
+]
+
+
+def templates():
+    """Curated TrendRadar & research starter routine presets."""
+    return [dict(t) for t in TEMPLATES]
+
+
 def set_enabled(name, on):
     rec = get(name)
     if not rec:

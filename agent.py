@@ -31,8 +31,9 @@ Code blocks in answers are saved as artifacts you can list and run.
 Only models that handle tool calls are used here; AGX tested them on the
 free tiers (Nemotron 3 Ultra/Super, gpt-oss, Mistral Small, Llama 3.3 70B).
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import base64, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
+import xml.etree.ElementTree as ET
 
 import providers
 from providers import ProviderError
@@ -193,13 +194,28 @@ TOOLS = {
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
                     "functions and methods, one per line. Call it first on a coding task in a folder you have not "
                     "seen; focus (part of a path) narrows it.", {"focus": {"type": "string"}}, []),
+    "knowledge_search": _fn("knowledge_search", "Hybrid semantic + keyword search across the indexed project/workspace "
+                            "documents (code, Markdown, PDF, DOCX, CSV, HTML). Call before reading many files.",
+                            {"query": {"type": "string", "description": "concept, symbol, or question"},
+                             "top_k": {"type": "integer", "description": "max chunks to return (default 6)"}}, ["query"]),
+    "trend_watch": _fn("trend_watch", "Fetch and filter live topic/trend feeds (Hacker News, GitHub, arXiv, or RSS/Atom URLs) "
+                       "using keyword matching and exclusion rules (TrendRadar).",
+                       {"keywords": {"type": "array", "items": {"type": "string"}, "description": "topics to match"},
+                        "sources": {"type": "array", "items": {"type": "string"}, "description": "hn, github, arxiv-ai, or feed URLs"},
+                        "feeds": {"type": "array", "items": {"type": "string"}, "description": "extra RSS/Atom/JSON feed URLs"},
+                        "limit": {"type": "integer", "description": "max ranked items (default 12)"}}, []),
+    "crew_run": _fn("crew_run", "Run a sequential multi-specialist agent crew (Researcher -> Builder -> Reviewer, or custom roles) "
+                    "passing structured handoffs cleanly to solve complex analysis/planning tasks.",
+                    {"goal": {"type": "string", "description": "overall objective for the crew"},
+                     "preset": {"type": "string", "enum": ["research_build_review", "code_audit", "ctf_triage"]},
+                     "roles": {"type": "array", "items": {"type": "string"}, "description": "optional custom role names"}}, ["goal"]),
 }
 # Plan mode: look, never touch.
 PLAN_TOOLS = ("web_search", "read_url", "browser", "list_files", "read_file", "search_files", "find_files",
-              "repo_map", "todo", "use_skill", "search_chats", "delegate")
+              "repo_map", "knowledge_search", "trend_watch", "todo", "use_skill", "search_chats", "delegate")
 # What a helper agent from delegate may use: read-only, and no helpers of its own.
 HELPER_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
-                "search_chats", "use_skill")
+                "knowledge_search", "trend_watch", "search_chats", "use_skill")
 HELPERS, HELPER_STEPS = 3, 10
 USER_SKILLS = os.path.expanduser("~/.agx/skills")
 PLAN_PROMPT = ("You are in PLAN MODE: do not change anything. Investigate with your read-only tools, then answer "
@@ -366,8 +382,210 @@ def form_text(form):
     return "\n".join(out)
 
 
+_GH_URL_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?(?:/(issues|pull|blob)/(\d+|[^?#]+))?/?(?:[?#].*)?$"
+)
+_ARXIV_RE = re.compile(r"^https?://(?:www\.)?arxiv\.org/(?:abs|html|pdf)/([\w.-]+?)(?:\.pdf)?(?:[?#].*)?$")
+_YT_RE = re.compile(r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?.*v=|shorts/|live/)|youtu\.be/)([A-Za-z0-9_-]{6,})")
+
+
+def _parse_feed_text(text, url):
+    stripped = (text or "").lstrip()
+    if stripped.startswith("{") and ("jsonfeed.org" in stripped[:600] or '"items"' in stripped[:600]):
+        try:
+            jf = json.loads(stripped)
+            items = jf.get("items") or []
+            if isinstance(items, list) and items:
+                lines = [f"# {jf.get('title') or 'JSON Feed'}", ""]
+                for it in items[:25]:
+                    t = it.get("title") or it.get("url") or "item"
+                    u = it.get("url") or ""
+                    d = (it.get("date_published") or "")[:10]
+                    s = re.sub(r"<[^>]+>", "", it.get("summary") or it.get("content_text") or "")[:240]
+                    lines.append(f"- [{t}]({u})" + (f" ({d})" if d else "") + (f": {s}" if s else ""))
+                out = "\n".join(lines)
+                return {"url": url, "title": jf.get("title") or "JSON Feed", "feed": True,
+                        "text": out[:24000], "truncated": len(out) > 24000}
+        except ValueError:
+            pass
+    if "<rss" in stripped[:600].lower() or "<feed" in stripped[:600].lower():
+        try:
+            root = ET.fromstring(stripped)
+            tag_name = root.tag.rsplit("}", 1)[-1].lower()
+            entries = []
+            title = ""
+            if tag_name == "rss":
+                ch = root.find("channel")
+                if ch is not None:
+                    title = (ch.findtext("title") or "").strip()
+                    for item in ch.findall("item")[:25]:
+                        entries.append((
+                            (item.findtext("title") or "").strip(),
+                            (item.findtext("link") or "").strip(),
+                            (item.findtext("pubDate") or "").strip()[:16],
+                            re.sub(r"<[^>]+>", "", item.findtext("description") or "")[:240].strip(),
+                        ))
+            elif tag_name == "feed":
+                ns = {"a": root.tag[1:root.tag.index("}")]} if root.tag.startswith("{") else {}
+                p = "a:" if ns else ""
+                title = (root.findtext(f"{p}title", namespaces=ns) or "").strip()
+                for entry in root.findall(f"{p}entry", namespaces=ns)[:25]:
+                    link_el = entry.find(f"{p}link", namespaces=ns)
+                    href = link_el.attrib.get("href", "") if link_el is not None else ""
+                    pub = (entry.findtext(f"{p}updated", namespaces=ns)
+                           or entry.findtext(f"{p}published", namespaces=ns) or "").strip()[:16]
+                    summ = (entry.findtext(f"{p}summary", namespaces=ns)
+                            or entry.findtext(f"{p}content", namespaces=ns) or "")
+                    entries.append((
+                        (entry.findtext(f"{p}title", namespaces=ns) or "").strip(),
+                        href, pub, re.sub(r"<[^>]+>", "", summ)[:240].strip(),
+                    ))
+            if entries:
+                lines = [f"# {title or 'Feed'}", ""]
+                for t, u, d, s in entries:
+                    lines.append(f"- [{t or u}]({u})" + (f" ({d})" if d else "") + (f": {s}" if s else ""))
+                out = "\n".join(lines)
+                return {"url": url, "title": title or "Feed", "feed": True,
+                        "text": out[:24000], "truncated": len(out) > 24000}
+        except ET.ParseError:
+            pass
+    return None
+
+
+def _read_github_url(url, fetch_fn):
+    m = _GH_URL_RE.match(url or "")
+    if not m:
+        return None
+    owner, repo, kind, rest = m.groups()
+    if kind == "blob" and rest:
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{rest}"
+        try:
+            body = fetch_fn(raw_url).decode("utf-8", "replace")
+            return {"url": url, "title": f"{owner}/{repo}/{rest}", "source": "github",
+                    "text": body[:24000], "truncated": len(body) > 24000}
+        except Exception:
+            return None
+    if kind in ("issues", "pull") and rest and rest.isdigit():
+        api_url = f"https://api.github.com/repos/{owner}/{repo}/issues/{rest}"
+        try:
+            issue = json.loads(fetch_fn(api_url).decode("utf-8", "replace"))
+            parts = [f"# {issue.get('title') or ''} (#{rest})",
+                     f"State: {issue.get('state')} · Author: {(issue.get('user') or {}).get('login', '')}",
+                     "", (issue.get("body") or "").strip()]
+            try:
+                cmts = json.loads(fetch_fn(api_url + "/comments?per_page=10").decode("utf-8", "replace"))
+                if isinstance(cmts, list) and cmts:
+                    parts.append("\n## Comments")
+                    for c in cmts[:10]:
+                        parts.append(f"\n**{(c.get('user') or {}).get('login', '')}**: {(c.get('body') or '')[:800]}")
+            except Exception:
+                pass
+            txt = "\n".join(parts).strip()
+            return {"url": url, "title": f"{owner}/{repo} #{rest}", "source": "github",
+                    "text": txt[:24000], "truncated": len(txt) > 24000}
+        except Exception:
+            return None
+    if not kind:
+        try:
+            meta = json.loads(fetch_fn(f"https://api.github.com/repos/{owner}/{repo}").decode("utf-8", "replace"))
+            lines = [f"# {meta.get('full_name') or f'{owner}/{repo}'}",
+                     meta.get("description") or "",
+                     f"Stars: {meta.get('stargazers_count', 0)} · Forks: {meta.get('forks_count', 0)} · Language: {meta.get('language') or 'n/a'}",
+                     ""]
+            try:
+                rd = json.loads(fetch_fn(f"https://api.github.com/repos/{owner}/{repo}/readme").decode("utf-8", "replace"))
+                if rd.get("content"):
+                    lines.append(base64.b64decode(rd["content"]).decode("utf-8", "replace"))
+            except Exception:
+                pass
+            txt = "\n".join(lines).strip()
+            return {"url": url, "title": meta.get("full_name") or f"{owner}/{repo}", "source": "github",
+                    "text": txt[:24000], "truncated": len(txt) > 24000}
+        except Exception:
+            return None
+    return None
+
+
+def _read_reddit_url(url, fetch_fn):
+    u = urllib.parse.urlsplit(url or "")
+    if "reddit.com" not in (u.hostname or "").lower():
+        return None
+    clean_path = (u.path or "/").rstrip("/")
+    if not clean_path.endswith(".json"):
+        api_url = f"https://www.reddit.com{clean_path}.json?limit=15"
+    else:
+        api_url = url
+    try:
+        data = json.loads(fetch_fn(api_url).decode("utf-8", "replace"))
+        if isinstance(data, list) and data:
+            post = ((data[0].get("data") or {}).get("children") or [{}])[0].get("data") or {}
+            lines = [f"# {post.get('title') or ''}",
+                     f"r/{post.get('subreddit', '')} · u/{post.get('author', '')} · score {post.get('score', 0)}",
+                     "", (post.get("selftext") or "").strip()]
+            if len(data) > 1:
+                cmts = (data[1].get("data") or {}).get("children") or []
+                if cmts:
+                    lines.append("\n## Top Comments")
+                    for ch in cmts[:12]:
+                        d = ch.get("data") or {}
+                        if d.get("body"):
+                            lines.append(f"\n**u/{d.get('author', '')}** ({d.get('score', 0)}): {d['body'][:800]}")
+            txt = "\n".join(lines).strip()
+            return {"url": url, "title": post.get("title") or "Reddit", "source": "reddit",
+                    "text": txt[:24000], "truncated": len(txt) > 24000}
+    except Exception:
+        return None
+    return None
+
+
+def _read_youtube_url(url, fetch_fn):
+    if not _YT_RE.match(url or ""):
+        return None
+    oembed = "https://www.youtube.com/oembed?" + urllib.parse.urlencode({"url": url, "format": "json"})
+    try:
+        meta = json.loads(fetch_fn(oembed).decode("utf-8", "replace"))
+        title = meta.get("title") or "YouTube Video"
+        lines = [f"# {title}", f"Channel: {meta.get('author_name') or ''}", f"URL: {url}"]
+        return {"url": url, "title": title, "source": "youtube", "text": "\n".join(lines), "truncated": False}
+    except Exception:
+        return None
+
+
+def _read_arxiv_url(url, fetch_fn):
+    m = _ARXIV_RE.match(url or "")
+    if not m:
+        return None
+    aid = m.group(1)
+    try:
+        xml_bytes = fetch_fn(f"https://export.arxiv.org/api/query?id_list={urllib.parse.quote(aid)}")
+        root = ET.fromstring(xml_bytes.decode("utf-8", "replace"))
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        entry = root.find("a:entry", ns)
+        if entry is None:
+            return None
+        title = re.sub(r"\s+", " ", entry.findtext("a:title", "", ns)).strip()
+        summary = re.sub(r"\s+", " ", entry.findtext("a:summary", "", ns)).strip()
+        authors = [a.findtext("a:name", "", ns).strip() for a in entry.findall("a:author", ns)]
+        lines = [f"# {title}", f"arXiv:{aid}", f"Authors: {', '.join(authors[:12])}", "", summary]
+        txt = "\n".join(lines).strip()
+        return {"url": url, "title": title or f"arXiv:{aid}", "source": "arxiv",
+                "text": txt[:24000], "truncated": len(txt) > 24000}
+    except Exception:
+        return None
+
+
 def read_url(url):
     import api                                   # its fetcher refuses private addresses
+    for extractor in (_read_github_url, _read_reddit_url, _read_arxiv_url, _read_youtube_url):
+        try:
+            got = extractor(url, api._fetch)
+            if got:
+                return got
+        except api.ApiError as e:
+            if "public http(s)" in str(e):
+                return {"error": str(e)}
+        except Exception:
+            pass
     try:
         raw = api._fetch(url)
     except api.ApiError as e:
@@ -382,6 +600,12 @@ def read_url(url):
     if FORM_URL.match(url or ""):
         return {"error": "this Google Form needs a sign-in (or is closed), so AGX cannot read it; "
                          "copy the questions and paste them instead"}
+    feed = _parse_feed_text(text, url)
+    if feed:
+        return feed
+    sample = text[:4096].lower()
+    if any(marker in sample for marker in ("cf-browser-verification", "/cdn-cgi/challenge-platform/", "just a moment...")):
+        return {"error": "page requires anti-bot / human verification and cannot be read automatically"}
     if "<html" in text[:2000].lower() or "<body" in text[:4000].lower():
         p = _Text()
         p.feed(text)
@@ -1231,6 +1455,12 @@ def system_prompt(cwd=None, tools=()):
         lines.append("- search_chats when the user refers to something from an earlier conversation.")
     if "delegate" in tools:
         lines.append("- delegate to split research with separate parts across helper agents working in parallel.")
+    if "knowledge_search" in tools:
+        lines.append("- knowledge_search for fast hybrid search over indexed project files, PDFs, docs, and code chunks.")
+    if "trend_watch" in tools:
+        lines.append("- trend_watch to gather and rank live topic news across Hacker News, GitHub, arXiv, and RSS feeds.")
+    if "crew_run" in tools:
+        lines.append("- crew_run to run a sequential Researcher -> Builder -> Reviewer (or audit/CTF) specialist crew.")
     if "make_skill" in tools:
         lines.append("- make_skill after you have worked out a method for a kind of task that will come up again "
                      "(and the user is likely to want it), so it is a skill next time. Do not save one for "
@@ -1647,6 +1877,28 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
         except ImportError:
             return {"error": "repo_map is not available"}
         return repomap.repo_map(cwd or os.getcwd(), focus=args.get("focus") or None)
+    if name == "knowledge_search":
+        try:
+            import knowledge
+        except ImportError:
+            return {"error": "knowledge search module is not available"}
+        return knowledge.search(args.get("query", ""), project=project, root=cwd,
+                                top_k=int(args.get("top_k") or 6))
+    if name == "trend_watch":
+        try:
+            import trends
+        except ImportError:
+            return {"error": "trends module is not available"}
+        return trends.watch(keywords=args.get("keywords") or (), sources=args.get("sources"),
+                            feeds=args.get("feeds") or (), limit=int(args.get("limit") or 12))
+    if name == "crew_run":
+        try:
+            import crews
+        except ImportError:
+            return {"error": "crews module is not available"}
+        return crews.run_crew(args.get("goal", ""), roles=args.get("roles"),
+                              preset=args.get("preset") or "research_build_review",
+                              cwd=cwd, project=project)
     if name == "web_search":
         return web_search(args.get("query", ""))
     if name == "read_url":
@@ -1717,6 +1969,18 @@ def summary(name, args, result):
         if result.get("error"):
             return "could not map the code"
         return f"mapped the code · {result.get('files', 0)} files"
+    if name == "knowledge_search":
+        hits = result.get("hits") or []
+        return f"searched indexed knowledge for “{args.get('query', '')[:40]}” · {len(hits)} hit{'s' if len(hits) != 1 else ''}"
+    if name == "trend_watch":
+        if result.get("error"):
+            return f"trend radar failed: {result['error'][:80]}"
+        return f"scanned trends · {result.get('count', 0)} item{'s' if result.get('count', 0) != 1 else ''}"
+    if name == "crew_run":
+        if result.get("error"):
+            return f"crew failed: {result['error'][:80]}"
+        st = result.get("stages") or []
+        return f"completed crew ({len(st)} stage{'s' if len(st) != 1 else ''})"
     if name == "computer":
         a = args.get("action", "")
         if result.get("error"):
@@ -1942,7 +2206,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
     if not candidates:
         yield "error", "no tool-capable model is ready (add an NVIDIA key, or check OVHcloud)"
         return
-    announced = None
+    announced, recent_sigs = None, []
     for step in range(max_steps):
         compact(convo)
         if step == max_steps - 1 and step:
@@ -2015,7 +2279,8 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
             yield "tool", {"name": c["name"], "args": args}
 
         slug = rec["slug"] if rec else None
-        parallel_safe = {"read_file", "search_files", "find_files", "list_files", "web_search", "read_url", "search_chats"}
+        parallel_safe = {"read_file", "search_files", "find_files", "list_files", "web_search", "read_url",
+                         "search_chats", "knowledge_search", "trend_watch"}
 
         def _exec_one(name, args):
             try:
@@ -2031,11 +2296,16 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         else:
             results = [_exec_one(c["name"], args) for _, c, args in parsed]
 
+        step_sig = tuple((c["name"], json.dumps(args, sort_keys=True)) for _, c, args in parsed)
         for (i, c, args), result in zip(parsed, results):
             yield "tool_done", {"name": c["name"], "args": args, "summary": summary(c["name"], args, result),
                                 "result": result, "error": result.get("error", "")}
             convo.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}",
                           "content": json.dumps(result)[:30000]})
+        if recent_sigs and recent_sigs[-1] == step_sig:
+            convo.append({"role": "user", "content": "(Self-check: you ran the exact same tool call(s) twice in a row. "
+                          "Use the results already returned or choose a different approach/tool.)"})
+        recent_sigs.append(step_sig)
     yield "error", "stopped after too many tool steps"
 
 

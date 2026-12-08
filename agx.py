@@ -2509,10 +2509,19 @@ def handle(be, s, line):
 
 
 def cmd_mcp(words):
-    """agx mcp [list] | add <name> <command> [args] | remove <name>"""
+    """agx mcp [list] | catalog | install <preset> | add <name> <command> [args] | remove <name>"""
     import mcpclient as M
     act = words[0].lower() if words else "list"
     try:
+        if act == "catalog":
+            for item in M.catalog(words[1] if len(words) > 1 else None):
+                mark = "[ok]installed[/ok]" if item["installed"] else ("[acc]ready[/acc]" if item["runtime_ready"] else f"[warn]needs {item['command']}[/warn]")
+                con.print(f"  [acc]{item['id']:20}[/acc] {mark:20} [dim]{item['blurb']}[/dim]")
+            return
+        if act == "install" and len(words) >= 2:
+            spec = M.install_preset(words[1], cwd=words[2] if len(words) > 2 else None)
+            con.print(f"  [ok]✓[/ok] installed preset [acc]{words[1]}[/acc] ({spec['command']} {' '.join(map(str, spec.get('args') or []))})")
+            return
         if act == "add" and len(words) >= 3:
             with spin("connecting", ["Starting " + words[1], "Asking for its tools"]):
                 M.add(words[1], words[2], words[3:])

@@ -188,11 +188,11 @@ def _resolve(body):
 # code need the user in the loop (agx asks; the web runs code only on a click);
 # a project's own folder, under state/projects, is the one place it may read.
 WEB_TOOLS = ("web_search", "read_url", "browser", "run_code", "run_command", "remember", "use_skill",
-             "search_chats", "delegate", "make_skill", "todo", "mcp", "computer")
+             "search_chats", "delegate", "make_skill", "todo", "mcp", "computer", "trend_watch", "crew_run")
 ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing waiting for the page's answer
 ASK_SECONDS = 600
 WEB_STEPS = 36               # tool steps per message: complex coding/browser tasks need headroom
-PROJECT_TOOLS = ("list_files", "read_file", "search_files", "find_files", "project_note")
+PROJECT_TOOLS = ("list_files", "read_file", "search_files", "find_files", "project_note", "knowledge_search")
 
 
 def _sources(name, result):
@@ -705,9 +705,12 @@ def run_code(body):
 
 def assistant_state(body):
     A = _agent()
+    import crews, mcpclient
     return {"ok": True, "memory": A.memory(), "search": A.search_backend(),
             "skills": [{"name": k, "description": v["description"]} for k, v in A.skills().items()],
-            "tools": bool(A.tool_models()), "sandbox": bool(__import__("shutil").which("bwrap"))}
+            "tools": bool(A.tool_models()), "sandbox": bool(__import__("shutil").which("bwrap")),
+            "mcp_catalog": mcpclient.catalog(), "mcp_installed": list(mcpclient.load()),
+            "crews": crews.crew_status()}
 
 
 def memory_edit(body):
@@ -752,6 +755,7 @@ def projects_list(body):
 
 def project_get(body):
     A, R = _agent(), _routines()
+    import knowledge
     rec = A.get_project(str(body.get("slug") or ""))
     if not rec:
         return {"ok": False, "msg": "no such project"}
@@ -759,7 +763,8 @@ def project_get(body):
     return {"ok": True, "project": _proj_card(A, rec, chats), "folder": rec["files"],
             "notes": [_note(n) for n in A.project_notes(rec["slug"])], "files": _files(A, rec),
             "chats": [c for c in chats if c.get("project") == rec["slug"]][:60],
-            "routines": [_routine_card(R, r) for r in R.list_all() if r.get("project") == rec["slug"]]}
+            "routines": [_routine_card(R, r) for r in R.list_all() if r.get("project") == rec["slug"]],
+            "knowledge": knowledge.status(project=rec["slug"])}
 
 
 def project_save(body):
@@ -816,7 +821,8 @@ def _routine_card(R, rec):
 def routines_list(body):
     R = _routines()
     return {"ok": True, "routines": [_routine_card(R, r) for r in R.list_all()],
-            "projects": [{"slug": p["slug"], "name": p["name"]} for p in _agent().list_projects()]}
+            "projects": [{"slug": p["slug"], "name": p["name"]} for p in _agent().list_projects()],
+            "templates": R.templates()}
 
 
 def routine_parse(body):
@@ -1461,6 +1467,76 @@ def voice_tts(body):
         return {"ok": False, "msg": str(e)}
 
 
+def mcp_catalog(body):
+    import mcpclient
+    return {"ok": True, "catalog": mcpclient.catalog(body.get("cwd") or None), "installed": mcpclient.load()}
+
+
+def mcp_install(body):
+    import mcpclient
+    preset = str(body.get("id") or body.get("preset") or "").strip().lower()
+    if preset:
+        try:
+            spec = mcpclient.install_preset(preset, cwd=body.get("cwd") or None, env=body.get("env"))
+            return {"ok": True, "id": preset, "spec": spec, "catalog": mcpclient.catalog(body.get("cwd") or None)}
+        except mcpclient.MCPError as e:
+            return {"ok": False, "msg": str(e)}
+    name = str(body.get("name") or "").strip().lower()
+    cmd = str(body.get("command") or "").strip()
+    args = body.get("args") or []
+    if isinstance(args, str):
+        args = [a for a in args.split() if a]
+    try:
+        spec = mcpclient.add(name, cmd, args, env=body.get("env"), trust=bool(body.get("trust")))
+        return {"ok": True, "id": name, "spec": spec, "catalog": mcpclient.catalog(body.get("cwd") or None)}
+    except mcpclient.MCPError as e:
+        return {"ok": False, "msg": str(e)}
+
+
+def mcp_remove(body):
+    import mcpclient
+    name = str(body.get("name") or body.get("id") or "").strip().lower()
+    ok = mcpclient.remove(name)
+    return {"ok": ok, "msg": "" if ok else "no such MCP server", "catalog": mcpclient.catalog()}
+
+
+def project_index(body):
+    import knowledge
+    slug = str(body.get("slug") or "")
+    if not slug:
+        return {"ok": False, "msg": "missing project slug"}
+    return knowledge.index_files(project=slug, force=bool(body.get("force")))
+
+
+def project_search(body):
+    import knowledge
+    slug = str(body.get("slug") or "") or None
+    return knowledge.search(str(body.get("query") or ""), project=slug, top_k=int(body.get("top_k") or 6))
+
+
+def routine_templates(_body):
+    return {"ok": True, "templates": _routines().templates()}
+
+
+def trends_watch(body):
+    import trends
+    return trends.watch(keywords=body.get("keywords") or (), sources=body.get("sources"),
+                        feeds=body.get("feeds") or (), exclude=body.get("exclude") or (),
+                        limit=int(body.get("limit") or 12))
+
+
+def crew_status(_body):
+    import crews
+    return {"ok": True, **crews.crew_status()}
+
+
+def goal_run(body):
+    import crews
+    proj = str(body.get("project") or "") or None
+    return crews.run_goal(str(body.get("goal") or ""), project=proj,
+                          max_phases=int(body.get("max_phases") or 3))
+
+
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
            "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
@@ -1468,11 +1544,14 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_image_delete": delete_image,
            "ws_projects": projects_list, "ws_project": project_get, "ws_project_save": project_save,
            "ws_project_note": project_note, "ws_project_delete": project_delete, "ws_project_file": project_file,
+           "ws_project_index": project_index, "ws_project_search": project_search,
            "ws_routines": routines_list, "ws_routine_parse": routine_parse, "ws_routine_save": routine_save,
            "ws_routine_toggle": routine_toggle, "ws_routine_delete": routine_delete, "ws_routine_run": routine_run,
-           "ws_routine_reports": routine_reports, "ws_answer": answer,
+           "ws_routine_reports": routine_reports, "ws_routine_templates": routine_templates, "ws_answer": answer,
            "ws_phone": phone_state, "ws_phone_do": phone_do,
            "ws_computer": computer_state, "ws_computer_do": computer_do,
            "ws_space": space_state, "ws_space_clean": space_clean, "ws_wall": wall_state,
            "ws_pdf_text": pdf_text, "ws_file_analyze": file_analyze, "ws_weather": weather,
-           "ws_voice_status": voice_status, "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts}
+           "ws_voice_status": voice_status, "ws_voice_stt": voice_stt, "ws_voice_tts": voice_tts,
+           "ws_mcp_catalog": mcp_catalog, "ws_mcp_install": mcp_install, "ws_mcp_remove": mcp_remove,
+           "ws_trends": trends_watch, "ws_crew_status": crew_status, "ws_goal": goal_run}

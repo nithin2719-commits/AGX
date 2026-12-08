@@ -656,6 +656,8 @@ async function loadAssistant() {
 function renderAssistant() {
   const box = $('#assist');
   if (!box) return;
+  const cat = ASSIST.mcp_catalog || [];
+  const crews = ASSIST.crews || {};
   setHTML(box, `<p class="hint">In <b>Auto</b> mode the assistant searches the web (${esc(ASSIST.search || 'Wikipedia')}), drives Chrome,
       remembers things, runs non-dangerous commands, and loads skills without asking. Use <b>Shift+Tab</b> (or the header pill) to switch to Ask or Plan.
       ${ASSIST.sandbox ? '' : '<span class="is-warn">Install bubblewrap to run code.</span>'}</p>
@@ -666,7 +668,14 @@ function renderAssistant() {
     <div class="row"><input type="text" id="memadd" placeholder="I prefer Python and use Arch with kitty"><button data-do="memAdd">Remember</button></div>
     <h4 class="as-h">Skills <small>type / in the chat</small></h4>
     <div class="skills">${(ASSIST.skills || []).map(k => `<button class="skill" data-do="useSkill" data-skill="${esc(k.name)}">
-      <b>/${esc(k.name)}</b><span>${esc(k.description)}</span></button>`).join('')}</div>`);
+      <b>/${esc(k.name)}</b><span>${esc(k.description)}</span></button>`).join('')}</div>
+    ${cat.length ? `<h4 class="as-h">MCP Servers <small>${cat.filter(c => c.installed).length} installed</small></h4>
+      <div class="mcp-grid">${cat.map(c => `<div class="mcp-pill${c.installed ? ' on' : ''}">
+        <div class="mcp-meta"><b>${esc(c.title)}</b><small>${esc(c.category)}${c.runtime_ready ? '' : ' · needs ' + esc(c.command)}</small></div>
+        <button class="btn sm ${c.installed ? 'plain' : ''}" data-do="${c.installed ? 'mcpRemove' : 'mcpInstall'}" data-id="${esc(c.id)}">${c.installed ? 'Remove' : 'Install'}</button>
+      </div>`).join('')}</div>` : ''}
+    ${crews.presets ? `<h4 class="as-h">Multi-Agent Crews <small>${crews.native_crewai ? 'CrewAI ready' : 'Built-in pipeline'}</small></h4>
+      <div class="as-crews">${Object.entries(crews.presets).map(([k, roles]) => `<span class="crew-chip"><b>${esc(k)}</b>: ${esc(roles.join(' → '))}</span>`).join('')}</div>` : ''}`);
 }
 // Typing / at the start of the box lists the skills and /img.
 function slashItems(q) {
@@ -1805,6 +1814,9 @@ function renderProject() {
     : `<p class="empty">Nothing runs on its own here yet. <button class="linkish" data-do="rtNewForProject">Add a routine</button>, say a daily check that adds a note.</p>`);
   setHTML($('#pjnotes'), d.notes.length ? d.notes.slice().reverse().map(n => `<li><p>${esc(n.text)}</p>${n.at ? `<small>${esc(ago(n.at))}</small>` : ''}</li>`).join('')
     : '<li class="empty">Notes keep what was decided and done, so the next session picks up from there.</li>');
+  const k = d.knowledge || {};
+  const ragEl = $('#pjragst');
+  if (ragEl) setText(ragEl, k.chunks ? `${plural(k.docs || 0, 'doc')} indexed · ${k.chunks} chunks` : 'not indexed yet');
   setHTML($('#pjfiles'), d.files.length ? `<ul class="flist">${d.files.map(f => `<li><button class="lrow" data-do="projFile" data-path="${esc(f.path)}">
       <span class="lr-ic">${ic('file')}</span><span class="lr-main"><b>${esc(f.path)}</b></span><small class="lr-at">${kb(f.size)}</small></button></li>`).join('')}</ul>`
     : '<p class="empty">No files yet. The assistant writes here when you ask it to in the terminal.</p>');
@@ -1836,11 +1848,11 @@ function renderChatProject() {
 }
 
 // ---------------------------------------------------------------- routines
-const RT = {list: null, projects: [], edit: null, rep: null};
+const RT = {list: null, projects: [], templates: [], edit: null, rep: null};
 async function loadRoutines() {
   const j = await post({action: 'ws_routines'}).catch(() => null);
   if (!j || !j.ok) return;
-  RT.list = j.routines; RT.projects = j.projects;
+  RT.list = j.routines; RT.projects = j.projects; RT.templates = j.templates || [];
   renderRoutines(); renderNavCounts();
 }
 function renderNavCounts() {
@@ -1864,9 +1876,10 @@ function renderRoutines() {
     ? `${on.length} on${list.length - on.length ? ` · ${list.length - on.length} paused` : ''} · ${plural(runs, 'run')} so far · they start while the dashboard service is running, and once on start-up for a run that was missed.`
     : 'A routine is a prompt and a schedule in plain words: every day at 8am, weekdays at 9:30, every 2 hours. Same as agx routine add in the terminal.');
   if (!list.length) {
+    const ideas = rtIdeas();
     setHTML($('#rtlist'), `<div class="rt-empty">
       <p>Try one of these:</p>
-      <div class="rt-ideas">${RT_IDEAS.map((x, k) => `<button class="rt-idea" data-do="rtIdea" data-k="${k}">
+      <div class="rt-ideas">${ideas.map((x, k) => `<button class="rt-idea" data-do="rtIdea" data-k="${k}">
         <b>${esc(x.name)}</b><small>${esc(x.when)}</small><span>${esc(x.prompt)}</span></button>`).join('')}</div></div>`);
     return;
   }
@@ -1897,6 +1910,9 @@ const RT_IDEAS = [
   {name: 'Paper watch', when: 'weekdays at 9:30', prompt: 'Find new arXiv papers on a topic I care about from the last day and summarise the three best, with links.'},
   {name: 'Weekend plan', when: 'every friday at 18:00', prompt: 'Check the weather for my city this weekend and suggest a plan for Saturday and Sunday.'},
 ];
+function rtIdeas() {
+  return RT_IDEAS.concat((RT.templates || []).map(t => ({name: t.name, when: t.schedule, prompt: t.prompt})));
+}
 const RT_EG = ['every day at 8am', 'weekdays at 9:30', 'every monday at 18:00', 'every 2 hours', 'manual'];
 function rtOpen(r, preset) {
   RT.edit = r ? r.slug : null;
@@ -2830,10 +2846,36 @@ const DO = {
     if (j.ok) { PJ.cur = null; PJ.data = null; loadProjects(); go('#/projects'); }
   },
   projAsk() { if (PJ.cur) startProjectChat(PJ.cur, $('#pjq').value.trim()); },
+  async projIndex(btn) {
+    if (!PJ.cur) return;
+    btn.disabled = true;
+    const j = await post({action: 'ws_project_index', slug: PJ.cur, force: true}).catch(() => ({ok: false}));
+    btn.disabled = false;
+    toast(j.ok ? `Indexed ${j.docs || 0} docs (${j.chunks || 0} chunks)` : (j.msg || 'Indexing failed'), !j.ok);
+    if (j.ok) loadProject(PJ.cur, true);
+  },
+  async mcpInstall(btn) {
+    btn.disabled = true;
+    const j = await post({action: 'ws_mcp_install', id: btn.dataset.id}).catch(() => ({ok: false}));
+    btn.disabled = false;
+    if (!j.ok) { toast(j.msg || 'Could not install MCP server', true); return; }
+    ASSIST.mcp_catalog = j.catalog || ASSIST.mcp_catalog;
+    renderAssistant();
+    toast(`Connected ${btn.dataset.id}`);
+  },
+  async mcpRemove(btn) {
+    btn.disabled = true;
+    const j = await post({action: 'ws_mcp_remove', id: btn.dataset.id}).catch(() => ({ok: false}));
+    btn.disabled = false;
+    if (!j.ok) { toast(j.msg || 'Could not remove MCP server', true); return; }
+    ASSIST.mcp_catalog = j.catalog || ASSIST.mcp_catalog;
+    renderAssistant();
+    toast(`Removed ${btn.dataset.id}`);
+  },
   // routines
   rtNew() { rtOpen(null); },
   rtNewForProject() { rtOpen(null, {project: PJ.cur}); },
-  rtIdea(btn) { rtOpen(null, RT_IDEAS[+btn.dataset.k]); },
+  rtIdea(btn) { rtOpen(null, rtIdeas()[+btn.dataset.k]); },
   rtEg(btn) { $('#rtwhen').value = btn.textContent; rtParse(); $('#rtwhen').focus(); },
   rtEdit(btn) { rtOpen((RT.list || []).find(r => r.slug === btn.closest('[data-slug]').dataset.slug)); },
   async rtSave() {

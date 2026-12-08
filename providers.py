@@ -57,7 +57,16 @@ def _ollama_url():
     return h.replace("://0.0.0.0", "://127.0.0.1").rstrip("/")
 
 
+def _localai_url():
+    h = (os.environ.get("AGX_LOCALAI_URL") or os.environ.get("LOCALAI_URL") or "").strip() or "127.0.0.1:8080"
+    if "://" not in h:
+        h = "http://" + h
+    h = h.replace("://0.0.0.0", "://127.0.0.1").rstrip("/")
+    return h[:-3] if h.endswith("/v1") else h
+
+
 OLLAMA = _ollama_url()
+LOCALAI = _localai_url()
 
 # Installed models AGX never picks on its own: abliterated or "uncensored"
 # fine-tunes and tools sold for writing malware. Autonomous workers have shell
@@ -291,6 +300,20 @@ PROVIDERS = {
                        r"^nemotron3:33b$"],
         },
     },
+    "localai": {
+        "label": "LocalAI (local)",
+        "url": LOCALAI + "/v1",
+        "env": "LOCALAI_API_KEY", "prefix": "",
+        "signup": "https://localai.io",
+        "blurb": "runs locally with OpenAI-compatible chat, audio TTS/STT and embeddings",
+        "local": True,
+        "openai_local": True,
+        "tiers": {
+            "big": [r"(?:coder|qwen3|deepseek|llama-?3\.[1-3]|gpt-oss|mistral|gemma|phi)", r".*"],
+            "small": [r"(?:fast|mini|small|tiny|nano|light|flash|[1-9]b\b)", r".*"],
+            "vision": [r"(?:vision|vl|llava|pixtral|minicpm|gemma-?3|multimodal)"],
+        },
+    },
 }
 
 # Provider order per tier. Big work goes to the strongest free models first,
@@ -299,10 +322,10 @@ PROVIDERS = {
 # to this machine first (RECOMMEND["cyber"]["order"]).
 ORDER = {
     "big": ["nvidia", "opencode", "openrouter", "github", "gemini", "huggingface", "zai",
-            "mistral", "chatanywhere", "groq", "cerebras", "ovh", "ollama"],
+            "mistral", "chatanywhere", "groq", "cerebras", "ovh", "ollama", "localai"],
     "small": ["groq", "cerebras", "nvidia", "gemini", "github", "opencode", "openrouter",
-              "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama"],
-    "vision": ["nvidia", "ollama", "gemini", "opencode", "github", "huggingface", "ovh", "zai",
+              "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama", "localai"],
+    "vision": ["nvidia", "ollama", "localai", "gemini", "opencode", "github", "huggingface", "ovh", "zai",
                "openrouter", "groq", "mistral"],
 }
 
@@ -334,7 +357,7 @@ RECOMMEND = {
     },
     "cyber": {
         "label": "Cyber / CTF", "tier": "big",
-        "order": ["ollama", "nvidia", "opencode", "openrouter", "github", "gemini", "zai", "groq",
+        "order": ["ollama", "localai", "nvidia", "opencode", "openrouter", "github", "gemini", "zai", "groq",
                   "cerebras", "mistral"],
         "blurb": "Security analysis, reverse engineering and CTF, kept local first "
                  "so nothing about a target leaves this machine",
@@ -645,9 +668,63 @@ def ollama_setup(verbose=True):
     return made
 
 
+# ------------------------------------------------------------------ localai
+_LOCALAI_NONCHAT_RE = re.compile(r"(?:whisper|piper|tts|bark|kokoro|coqui|xtts|stable-diffusion|stablediffusion|sdxl|flux|all-minilm|bge-|nomic-embed|bert-embeddings)", re.I)
+
+
+def localai_up():
+    """True if a LocalAI instance responds on LOCALAI (/readyz or /v1/models)."""
+    for path in ("/readyz", "/v1/models"):
+        try:
+            with urllib.request.urlopen(_request(LOCALAI + path, key=key_for("localai")), timeout=2) as r:
+                if r.status < 400:
+                    return True
+        except Exception:
+            continue
+    return False
+
+
+def localai_models(include_audio=False):
+    """Models served by LocalAI as a list of model IDs."""
+    try:
+        data = _http(LOCALAI + "/v1/models", key=key_for("localai"), timeout=5).get("data", [])
+    except ProviderError:
+        return []
+    out = []
+    for m in data:
+        mid = (m.get("id") or "").strip()
+        if not mid or OLLAMA_DENY.search(mid):
+            continue
+        if not include_audio and _LOCALAI_NONCHAT_RE.search(mid):
+            continue
+        out.append(mid)
+    return out
+
+
+def localai_embeddings(texts, model=""):
+    """Request embeddings from LocalAI /v1/embeddings when reachable; else []."""
+    if isinstance(texts, str):
+        texts = [texts]
+    if not texts:
+        return []
+    m = model or next((mid for mid in localai_models(include_audio=True)
+                       if re.search(r"embed|bge|minilm|nomic|bert", mid, re.I)), "")
+    if not m:
+        return []
+    try:
+        res = _http(LOCALAI + "/v1/embeddings", {"model": m, "input": list(texts)},
+                    key=key_for("localai"), timeout=15)
+        rows = sorted(res.get("data") or [], key=lambda d: d.get("index", 0))
+        return [r.get("embedding") or [] for r in rows]
+    except ProviderError:
+        return []
+
+
 # ------------------------------------------------------------------ catalog
 def ready(prov):
     cfg = PROVIDERS[prov]
+    if cfg.get("openai_local"):
+        return localai_up()
     if cfg.get("local"):
         return ollama_up()
     if cfg.get("cli"):            # driven through the opencode CLI
@@ -660,6 +737,8 @@ def ready(prov):
 def models(prov, refresh=False):
     """Model ids a provider serves for free right now (cached for six hours)."""
     cfg = PROVIDERS[prov]
+    if cfg.get("openai_local"):
+        return localai_models()
     if cfg.get("local"):
         return list(ollama_models())
     if cfg.get("cli"):
@@ -694,9 +773,10 @@ def candidates(prov, tier, avail=None):
             avail = models(prov)
         except ProviderError:
             return []
-    caps = ollama_models() if PROVIDERS[prov].get("local") else None
+    cfg = PROVIDERS[prov]
+    caps = ollama_models() if (cfg.get("local") and not cfg.get("openai_local")) else None
     out = []
-    for pat in PROVIDERS[prov]["tiers"][tier]:
+    for pat in cfg["tiers"][tier]:
         hits = [m for m in avail if re.search(pat, m, re.I)]
         if caps is not None:
             need = "vision" if tier == "vision" else "completion"
@@ -758,7 +838,8 @@ def recommend(task):
             avail = models(prov)
         except ProviderError:
             continue
-        caps = ollama_models() if PROVIDERS[prov].get("local") else None
+        cfg = PROVIDERS[prov]
+        caps = ollama_models() if (cfg.get("local") and not cfg.get("openai_local")) else None
         need = "vision" if tier == "vision" else "completion"
         for pat in spec["prefer"]:
             hits = [m for m in avail if re.search(pat, m, re.I)
@@ -809,14 +890,16 @@ def call(prov, model, messages, temperature=0.2, timeout=None):
     """One chat call. For cloud providers `timeout` is the longest wait for the
     next piece of the streamed reply. A model that is not served (404) or never
     starts answering (timeout, 5xx) rests, so the next pick skips it."""
-    if PROVIDERS[prov].get("local"):
+    cfg = PROVIDERS[prov]
+    if cfg.get("local") and not cfg.get("openai_local"):
         return _ollama_chat(model, messages, temperature, timeout or 900)
-    if PROVIDERS[prov].get("cli"):
+    if cfg.get("cli"):
         return _text("".join(call_stream(prov, model, messages, temperature, timeout)))
     try:
-        return _stream(PROVIDERS[prov]["url"] + "/chat/completions",
+        t = timeout or (900 if cfg.get("openai_local") else 90)
+        return _stream(cfg["url"] + "/chat/completions",
                        {"model": model, "messages": messages, "temperature": temperature},
-                       key_for(prov), timeout or 90)
+                       key_for(prov), t)
     except RateLimited as e:
         # "Provider returned error" is the model's own host limiting it, not
         # this account: rest the model and let the provider's others answer.
@@ -876,14 +959,16 @@ def _ollama_stream_iter(model, messages, temperature, timeout):
 def call_stream(prov, model, messages, temperature=0.2, timeout=None):
     """Yield a reply token by token, resting the model on failure like call()."""
     try:
-        if PROVIDERS[prov].get("local"):
+        cfg = PROVIDERS[prov]
+        if cfg.get("local") and not cfg.get("openai_local"):
             yield from _ollama_stream_iter(model, messages, temperature, timeout or 900)
-        elif PROVIDERS[prov].get("cli"):
+        elif cfg.get("cli"):
             yield from _opencode_stream_iter(model, messages, max(timeout or 0, 240))
         else:
-            yield from _stream_iter(PROVIDERS[prov]["url"] + "/chat/completions",
+            t = timeout or (900 if cfg.get("openai_local") else 90)
+            yield from _stream_iter(cfg["url"] + "/chat/completions",
                                     {"model": model, "messages": messages,
-                                     "temperature": temperature}, key_for(prov), timeout or 90)
+                                     "temperature": temperature}, key_for(prov), t)
     except RateLimited as e:
         if "Provider returned error" in str(e) or "HTTP 429 in stream" in str(e):
             rest_model(prov, model, BUSY_REST)
@@ -1224,7 +1309,7 @@ def status():
                     r["models"][t] = resolve(prov, t, avail) or ""
             except ProviderError as e:
                 r["error"] = str(e)[:160]
-        if cfg.get("local"):
+        if cfg.get("local") and not cfg.get("openai_local"):
             have = ollama_models() if r["ready"] else {}
             r["aliases"] = [a for a in ALIASES if a in have]
             r["missing_aliases"] = [a for a, s in ALIASES.items()
@@ -1279,8 +1364,9 @@ def test(prov):
     if prov not in PROVIDERS:
         sys.exit(f"unknown provider: {prov} (one of {', '.join(PROVIDERS)})")
     if not ready(prov):
-        sys.exit(f"{prov}: not ready - " + ("is Ollama running?" if PROVIDERS[prov].get("local")
-                                             else f"{PROVIDERS[prov]['env']} is not set"))
+        hint = (f"is {PROVIDERS[prov]['label'].split(' ')[0]} running?"
+                if PROVIDERS[prov].get("local") else f"{PROVIDERS[prov]['env']} is not set")
+        sys.exit(f"{prov}: not ready - {hint}")
     try:
         avail = models(prov, refresh=True)
     except ProviderError as e:
