@@ -3601,7 +3601,8 @@ function _voiceStreamReset() {
   VOICE.chunkPlaying = false;
   VOICE.streamOpen = (VOICE.live || VOICE.speak);
   if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
-  if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
+  if (VOICE.audio) { try { VOICE.audio.pause(); VOICE.audio.removeAttribute('src'); } catch {} VOICE.audio = null; }
+  if (VOICE.audioDone) { const d = VOICE.audioDone; VOICE.audioDone = null; try { d(); } catch {} }
   if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch {} }
 }
 function _voiceEnqueueSentence(rawText) {
@@ -3690,9 +3691,17 @@ function _playB64Audio(b64, mime, ep) {
   return new Promise(resolve => {
     if (ep !== VOICE.ttsEpoch) { resolve(); return; }
     const a = new Audio('data:' + mime + ';base64,' + b64);
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      if (VOICE.audio === a) VOICE.audio = null;
+      if (VOICE.audioDone === done) VOICE.audioDone = null;
+      resolve();
+    };
     VOICE.audio = a;
+    VOICE.audioDone = done;
     if (VOICE.live && !VOICE.bargeStop && !VOICE.muted && !VOICE.paused) _bargeStart(ep);
-    const done = () => { if (VOICE.audio === a) VOICE.audio = null; resolve(); };
     a.onended = done;
     a.onerror = done;
     a.play().catch(done);
@@ -3717,7 +3726,8 @@ function stopSpeakAudio() {
   VOICE.chunkPlaying = false;
   VOICE.streamOpen = false;
   if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
-  if (VOICE.audio) { try { VOICE.audio.pause(); } catch {} VOICE.audio = null; }
+  if (VOICE.audio) { try { VOICE.audio.pause(); VOICE.audio.removeAttribute('src'); } catch {} VOICE.audio = null; }
+  if (VOICE.audioDone) { const d = VOICE.audioDone; VOICE.audioDone = null; try { d(); } catch {} }
   if (window.speechSynthesis) { try { window.speechSynthesis.cancel(); } catch {} }
   const b = $('#cspeak'); if (b) b.classList.remove('speaking');
 }
@@ -4229,6 +4239,11 @@ async function liveListenStart() {
     _lvUI('ERROR', 'Mic error', e.message || String(e));
     toast('Live Voice mic failed: ' + (e.message || e), true);
     _releaseMicStream();
+    if (VOICE.sessionId) {
+      const sid = VOICE.sessionId;
+      VOICE.sessionId = '';
+      post({action: 'ws_voice_session', op: 'close', session_id: sid, detail: 'mic error'}).catch(() => {});
+    }
   }
 }
 async function _lvRestoreSession() {
