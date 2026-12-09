@@ -4,15 +4,19 @@
 
 <br>
 
+![AGX Cinematic Introduction](docs/assets/video/agx-intro.gif)
+
+<br>
+
 [![ci](https://img.shields.io/github/actions/workflow/status/nithin2719-commits/AGX/ci.yml?style=flat-square&label=ci&labelColor=1b2233&color=4f8cff)](.github/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-1b2233?style=flat-square&labelColor=1b2233&color=4f8cff)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.10%2B-1b2233?style=flat-square&logo=python&logoColor=white)](#install)
 [![api](https://img.shields.io/badge/API-OpenAI--compatible-1b2233?style=flat-square)](docs/API.md)
 [![cost](https://img.shields.io/badge/cost-%240%20%C2%B7%20free%20tiers%20only-1b2233?style=flat-square)](#models)
 
-**An AI agent on every free model tier: it codes, uses a real browser, and you steer it from your phone.<br>No per-token bills: free tiers and your own machine only.**
+**An AI agent platform across local models and free model tiers: full-screen TUI, Command Center, local live voice, coding agents, a real browser, and phone control — with zero per-token bills.**
 
-[Install](#install) · [Why AGX](#why-agx) · [Assistant](#the-assistant) · [Browser](#a-real-browser) · [Remote control](#remote-control) · [Routines](#routines) · [Terminal](#the-terminal) · [Web](#the-dashboard) · [API](#the-api) · [Models](#models) · [The crew](#the-crew) · [Docs](docs/)
+[Install](#install) · [Why AGX](#why-agx) · [Terminal](#the-terminal) · [Dashboard](#the-dashboard) · [Command Center](#command-center) · [Voice](#real-time-local-voice) · [Workflows](#workflows--persistent-memory) · [GPU & Offline](#gpu-vram-governance--offline-mode) · [API](#the-api) · [Docs](docs/)
 
 <br>
 
@@ -22,53 +26,32 @@
 
 ---
 
-AGX gathers the free tiers of NVIDIA NIM, OpenCode Zen, OpenRouter, OVHcloud,
-Hugging Face, GitHub Models and more — plus Ollama on your own machine — behind
-one router that picks the best model for the job and quietly falls back when one
-is busy, slow or out of quota. You reach it three ways:
+AGX unites **local AI inference (Ollama, Faster-Whisper, Kokoro-82M)** with the
+free tiers of NVIDIA NIM, OpenCode Zen, OpenRouter, OVHcloud, Hugging Face,
+GitHub Models, Groq, Cerebras and more behind one resilient router. You reach it
+three ways:
 
 | | |
 |---|---|
-| **`agx`** in your terminal | An assistant that searches the web, reads and creates your files, runs code in a sandbox, keeps projects and remembers you; images drawn inline (kitty, Ghostty, WezTerm); 28 skills as slash commands. |
-| **The dashboard** at `localhost:8765` | A chat app with image mode, a gallery, model and key management — and the control room for your agent crew. |
-| **`/v1`** | An OpenAI-compatible API. Point any OpenAI SDK, opencode, or your own scripts at it and every free model is one `base_url` away. |
+| **`agx`** in your terminal | Full-screen Rich TUI with coding checklists, diff approvals, inline kitty/Half-block images, `/voice`, `/pc`, `/phone`, `/rc`, and 31 built-in skills as slash commands. |
+| **The dashboard & Command Center** at `localhost:8765` | Obsidian frosted-glass UI with live system gauges, Live Voice orb, 12 specialist agents (`#/os`), workflows DAG, persistent SQLite memory, gallery, computer controls and key manager. |
+| **`/v1`** | An OpenAI-compatible HTTP API (`/v1/chat/completions`, `/v1/images/*`, `/v1/models`) protected by your local token and latency-aware router. |
 
-Nothing here spends money: providers are used on their free tiers only, and
-AGX already works with no keys at all (OpenCode Zen for chat, Pollinations for
-images). A free NVIDIA key adds the fastest models and FLUX image generation.
+Nothing here spends money: providers are used on their free tiers or directly on
+your own machine, and offline mode (`AGX_OFFLINE=1` / `agx offline on`) locks all
+routing and voice inference strictly to local models.
 
 ## Why AGX
 
-- **It costs nothing.** Every model and image comes from a free tier or your own
-  machine, behind one router that picks the best one and falls back when one is
-  busy, slow or out of quota. It even works with no keys at all.
-- **It writes code, not just chat.** A coding agent that searches your codebase,
-  edits files as diffs you approve, runs your tests and git, and can undo its
-  own changes — plus web search, a sandbox, memory and 28 skills.
-- **It uses a real browser.** Chromium, driven like a person: it opens pages,
-  clicks, types, scrolls and takes screenshots, and asks you once per site
-  before it acts. [More](#a-real-browser)
-- **Start at your desk, finish on your phone.** `/rc` hands a running terminal
-  session to Telegram or the web app: watch each step, approve commands and
-  edits with a tap, send the next message. [More](#remote-control)
-- **Real web search with no key.** `agx search setup` runs your own SearXNG
-  (Google, Bing, DuckDuckGo and more) in Docker, on this machine only.
-- **Any MCP server's tools.** `agx mcp add <name> <command>` connects GitHub,
-  databases, Notion, draw.io or your own tools; it asks before each call that
-  can change something. [More](docs/MCP.md)
-- **It keeps your work.** Projects hold a goal, notes, files and chats, so you
-  pick up any day where you stopped, in the terminal or the web app.
-- **It works while you don't.** [Routines](#routines) run on a schedule:
-  "every day at 8am, put today's AI news in brief.md".
-- **It's a personal agent.** Text it on [Telegram](docs/TELEGRAM.md) or your own
-  [WhatsApp](docs/WHATSAPP.md); it recalls your earlier chats, splits research
-  across helper agents working in parallel, and saves what it learns as new
-  skills.
-- **One install, three ways in.** A full-screen terminal app, a web app with
-  image mode and a gallery, and an OpenAI-compatible API for anything else.
-- **Pictures too.** FLUX images in seconds, drawn right in the terminal.
-- **Many models, one glance.** [Compare](#compare-models) the same prompt across
-  several free models at once and keep the answer you like best.
+- **Zero subscriptions, local-first optionality.** Every model and image runs locally (Ollama, Faster-Whisper CUDA, Kokoro-82M CPU ONNX) or on free tiers — behind one latency-aware router with circuit-breaker fallback.
+- **Full-screen Terminal TUI (`agx`) & coding agent.** Searches and maps codebases across 20+ languages, edits files as diffs, syntax-checks writes, runs tests in a `bwrap` sandbox, keeps live checklists, and supports `/undo`, **31 skills**, and `agx exec`.
+- **Command Center & 12-agent Supervisor (`#/os`).** Decomposes complex goals into checkpointed DAG plans (`agx plan`, `agx supervise`), coordinates **12 scoped specialist roles** (`ro`, `write`, `exec`) across 5 dedicated workspaces, and recovers interrupted runs (`agx recover`).
+- **Real-time local voice with barge-in (`agx voice`, [docs/VOICE.md](docs/VOICE.md)).** Continuous 16 kHz capture → **Faster-Whisper** (`small.en` CUDA) → AGX Agent → **Kokoro-82M INT8** (CPU ONNX, `0 MiB` VRAM), governed by an 11-state session machine with sub-millisecond interruption cancellation and full tool approval parity.
+- **Thread-safe GPU / VRAM governance (`providers.py`).** Reserves VRAM headroom, preloads CUDA `libcublas.so.12`, evicts idle Ollama models automatically under contention, and falls back cleanly to CPU `int8`.
+- **Workflows DAG & SQLite WAL + FTS5 memory.** Plan natural-language workflows with approval checkpoints (`agx workflow`), search secret-scrubbed cross-session memory, and enable configurable proactive health/repo alerts (`agx proactive`).
+- **A real browser & MCP ecosystem.** Chromium driven via Playwright asks before acting per site ([docs/BROWSER.md](docs/BROWSER.md)), while stdio MCP servers (`agx mcp add`) add external tools behind explicit approval gates ([docs/MCP.md](docs/MCP.md)).
+- **Start at your desk, control from your phone.** `/rc` hands live terminal sessions to [Telegram](docs/TELEGRAM.md) or [WhatsApp](docs/WHATSAPP.md) QR links with Yes/Always/No approval buttons, `/shot` screenshots, and sandboxed code execution (`/py`, `/c`, `/cpp`, `/rs`, `/go`, `/js`).
+- **Real web search & free image engines.** Local Docker SearXNG (`agx search setup`) plus 8+ zero-cost image engines (FLUX.2 klein, Z-Image Turbo, SD 3.5 Large Turbo, FLUX.1 Krea, FLUX.1 dev/Kontext, Qwen-Image 2512, HiDream I1) rendered right in your terminal and gallery.
 
 ## Install
 
@@ -85,19 +68,21 @@ cd ~/agx && bash install.sh
 
 `install.sh` puts `agx` on your `PATH`, runs the dashboard as a user service and
 tells you what is missing (`AGX_HOME` picks the folder, `AGX_NO_SERVICE=1`
-skips the service). Update any time with `agx upgrade` (`agx upgrade --check`
-just looks). Then:
+skips the service). Control and update any time via `agx up | down | restart | status`
+and `agx upgrade` (`agx upgrade --check` just looks). Then:
 
 ```bash
-agx                                  # chat in the terminal
+agx                                  # full-screen terminal TUI
+agx voice --auto                     # local Faster-Whisper + Kokoro voice loop
 agx img "a neon ramen stall in the rain" -a 16:9
-open http://localhost:8765           # the dashboard
+open http://localhost:8765           # dashboard & Command Center (#/os)
 ```
 
 Optional, each adds more: [`opencode`](https://opencode.ai) (nine free models,
 no key), a free [NVIDIA key](https://build.nvidia.com) (Nemotron, Qwen Coder,
-FLUX), [Ollama](https://ollama.com) (private local models). Keys go in through
-the dashboard's **Models & keys** panel and are stored in `config.env` (mode 600).
+FLUX), [Ollama](https://ollama.com) (private local models), or local voice models
+(`./scripts/setup-voice.sh`). Keys go in through the dashboard's **Models & keys**
+panel and are stored in `config.env` (mode 600).
 
 ---
 
@@ -107,7 +92,9 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
 
 - **Web search and reading pages**, with the sources listed under the answer:
   your own SearXNG (`agx search setup`, no key), Tavily or Brave with a free
-  key, or Wikipedia with nothing set up.
+  key, or Wikipedia with nothing set up. Untrusted page extractions (GitHub,
+  Reddit, ArXiv, YouTube, Forms, Feeds) are automatically wrapped with injection
+  fencing.
 - **A real browser** for pages that need one: it clicks, types and takes
   screenshots, and asks before it acts on a site ([below](#a-real-browser)).
 - **Outside tools over MCP**: connect any MCP server (`agx mcp add`, or paste a
@@ -116,12 +103,16 @@ On Auto, AGX is not just a chat model: it has **tools** and uses them.
   tool read-only ([docs/MCP.md](docs/MCP.md)).
 - **Your files**: it lists and reads the folder you started `agx` in, PDFs too.
 - **A code sandbox**: Python, JavaScript, Bash, C, C++, Java, Go and Rust run
-  in bubblewrap with no network and no access to your home folder, only after
-  you say yes (`agx`) or press **Run** (web).
+  in bubblewrap (`--unshare-net`, no home folder access) only after you approve.
+- **Computer controls (`/pc`, Computer page)**: live gauges (Battery, CPU, Memory,
+  Disk, Wi-Fi, Heat), Sound cover & volume/brightness sliders, Lock, Sleep,
+  Screenshot-to-chat, and Free-Up-Space cache cleaning — gated against unintended
+  suffixed invocations (`launch`, `press_key`, `type_text`, `clipboard_set`).
 - **Artifacts**: every code block it writes is saved; `/run 1` compiles and
   runs it, `/show 1` prints it, `/write 1 main.c` puts it in your folder.
-- **Memory**: it remembers what you tell it about yourself across chats.
-- **28 skills**, each also a command: `/plan`, `/research`, `/debug`, `/mcq`,
+- **Memory**: persistent SQLite `WAL` + `FTS5` memory (`agx memory`) remembers
+  preferences and project notes across terminal, web, and voice sessions.
+- **31 skills**, each also a command: `/plan`, `/research`, `/debug`, `/mcq`,
   `/code-review`, `/write-tests`, `/diagram` (drawn as a Mermaid diagram in the
   web app), `/webapp`, `/learn`, `/study`, `/sql`, `/git` … and your own in
   `~/.agx/skills`.
@@ -280,32 +271,39 @@ schedule as you type and tells you when the first run will be.
 <td width="50%"><img src="assets/terminal-image.jpg" alt="agx drawing an isometric neon server room inside the full-screen app with FLUX.2 klein in 1.9 seconds"></td>
 </tr>
 <tr>
-<td align="center"><sub><b>Answers</b> stream in at full width. The assistant runs its code in a sandbox (after you say yes) and shows the output before it answers.</sub></td>
-<td align="center"><sub><b>Pictures</b> appear inside the app at full resolution in kitty, and scroll with the conversation; colour blocks anywhere else.</sub></td>
+<td align="center"><sub><b>Answers &amp; sandboxed runs</b> stream at full width, showing exit code and timing before answering.</sub></td>
+<td align="center"><sub><b>Inline images</b> appear inside the TUI at full resolution in kitty (colour half-blocks elsewhere).</sub></td>
 </tr>
 </table>
 
 ```bash
-agx                                   # interactive chat; agx -c carries on the last one
+agx                                   # interactive full-screen TUI; agx -c continues last chat
 agx "why does my build take so long?" # one answer, streamed
 git diff | agx -m code "review this"  # piped input is attached
-agx -m opencode/big-pickle "hi"       # any exact model
+agx voice --auto                      # live Faster-Whisper + Kokoro voice session
+agx voice health | models | warmup | unload
+agx plan "audit tests and docs"       # build adaptive Supervisor DAG plan
+agx supervise "fix lint failures"     # execute multi-agent crew · inspect / approve / recover
+agx workflow plan "build & test"      # reusable workflows DAG · run / schedule / history
+agx offline on | off · agx usage · agx audit
 agx img "isometric tiny server room" --wide --dev -n 2
 agx see screenshot.png "what is wrong with this layout?"
 agx remix photo.jpg "make it a snowy night"
 agx models · agx status · agx gallery · agx api
-agx crew · agx task SignFlow "fix the login bug" · agx run SignFlow both
+agx up | down | restart | upgrade
 ```
 
-`agx` opens **full screen**, like an app: the conversation scrolls inside it
-(mouse wheel, <kbd>PgUp</kbd>/<kbd>PgDn</kbd>), the input box stays at the bottom,
-and resizing or switching tabs redraws everything cleanly. <kbd>Enter</kbd> sends
-(or queues while a reply is coming), <kbd>Alt</kbd>+<kbd>Enter</kbd> adds a line,
-<kbd>Esc</kbd> stops a reply, <kbd>/</kbd> opens the command and skill menu
-(`/img`, `/see`, `/remix`, `/model`, `/plan`, `/research`, `/history` …), and
-dropping a picture into the window attaches it. `agx --inline` keeps the older
-prompt that prints into your scrollback. From another machine on your tailnet:
-`AGX_URL=https://<host>.ts.net AGX_TOKEN=<token> agx`.
+`agx` opens **full screen**, like a native TUI application: the conversation
+scrolls smoothly inside it (mouse wheel, <kbd>PgUp</kbd>/<kbd>PgDn</kbd>), the
+bordered input box and shimmer spinner stay pinned at the bottom, queued
+messages wait safely while replies stream, and drag-to-copy strips gutters.
+<kbd>Shift</kbd>+<kbd>Tab</kbd> cycles **ask** / **auto** / **plan** modes,
+<kbd>Enter</kbd> sends, <kbd>Alt</kbd>+<kbd>Enter</kbd> adds a newline,
+<kbd>Esc</kbd> cancels mid-stream, and <kbd>/</kbd> opens the live slash menu
+(`/img`, `/see`, `/remix`, `/voice`, `/pc`, `/phone`, `/rc`, `/map`, `/todo`,
+`/project`, `/model`, `/plan`, `/research`, `/history`, …). `agx --inline` keeps
+the scrollback prompt, and dropping a picture attaches it directly. From another
+machine on your tailnet: `AGX_URL=https://<host>.ts.net AGX_TOKEN=<token> agx`.
 The full guide is in [docs/TERMINAL.md](docs/TERMINAL.md).
 
 ## Compare models
@@ -421,24 +419,95 @@ answering in about a second.
 
 | Engine | Needs | Speed | Notes |
 |---|---|---|---|
-| `flux-fast` — FLUX.2 klein 4B | NVIDIA key | 2–5 s | the default; up to 1344×768 |
-| `hf-flux` — FLUX.1 schnell | nothing (a Hugging Face token raises the quota) | ~6 s | the official Space, on the free daily ZeroGPU quota |
-| `pollinations` | nothing | ~5 s | the last no-key fallback |
-| `flux-dev` — FLUX.1 dev | NVIDIA key | 5–45 s | most detail |
+| `flux2-dev` — FLUX.2 dev (32B) | nothing | ~30 s | top auto detail on Black Forest Labs' Space |
+| `qwen-image` — Qwen-Image 2512 (20B) | nothing | ~45 s | best with signs & text inside images |
+| `z-image` — Z-Image Turbo | nothing | ~10 s | crisp fast auto leader (Tongyi Space) |
+| `flux-fast` — FLUX.2 klein 4B | NVIDIA key | 2–5 s | fastest NVIDIA tier; up to 1344×768 |
+| `hf-flux` — FLUX.1 schnell | nothing (HF token raises quota) | ~6 s | official Hugging Face Space |
+| `sd-turbo` · `krea` · `sd35` · `hidream` | nothing | 7–50 s | SD 3.5 Large Turbo/Large, FLUX.1 Krea, HiDream I1 |
+| `flux-dev` — FLUX.1 dev | NVIDIA key | 5–45 s | high-detail NVIDIA endpoint |
+| `pollinations` | nothing | ~5 s | zero-key fallback |
 
-Seven shapes (square, wide, tall, 4:3, 3:4, 3:2, 2:3), optional prompt
-enhancement by a fast model, and **remix**: a vision model describes your
-picture with the change applied and FLUX redraws it. Every image lands in
-`state/images` with its prompt, seed and engine, shared by all three front ends.
+Seven shapes (`1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`), optional prompt
+enhancement by a fast model, and **remix** (`FLUX.1 Kontext dev`, editing the
+actual image cleanly before falling back to vision redraw). Every image lands
+in `state/images` with its prompt, seed and engine, shared across TUI, web and API.
+
+---
+
+## Command Center
+
+Open `http://localhost:8765/#/os` or control everything directly from CLI (`agx`):
+
+- **Central AI Supervisor (`agx plan`, `agx supervise`)**: analyzes complex
+  goals into adaptive DAG steps with checkpoint recovery (`agx inspect`,
+  `agx approve`, `agx cancel`, `agx recover`), thread-safe timeline/artifact sharing,
+  and live SSE event streaming.
+- **12 Specialist Agents (`agx agents`, `agx agents create`)**: built-in scoped
+  roles (`research`, `coding`, `debugging`, `code_review`, `linux_admin`,
+  `cyber_learning`, `ctf_analysis`, `forensics`, `osint`, `documentation`,
+  `data_analysis`, `project_management`) enforcing strict `ro` / `write` / `exec`
+  boundaries across 5 dedicated workspaces (`agx workspace dev | research | cyber | personal | system`).
+- **Home System Deck & Computer Control**: frosted obsidian deck (`#/` with
+  optional HyDE/awww desktop wallpaper tinting), battery/CPU/memory/disk/Wi-Fi/heat
+  rings, <kbd>Ctrl</kbd>+<kbd>K</kbd> command palette, cache cleaner (`agx space` /
+  **Free up space**), and phone pairing (`agx whatsapp`, `agx telegram`).
+
+## Real-Time Local Voice
+
+Full guide and measured latency benchmarks: **[docs/VOICE.md](docs/VOICE.md)**.
+
+```text
+Mic (16 kHz WAV + DC-corrected VAD)
+  ├── Partial STT stream (~850 ms chunks)
+  └── POST /api/voice/stream (NDJSON)
+        ├── VoiceSessionManager (11-state persisted lifecycle + recovery)
+        ├── Faster-Whisper (small.en CUDA int8_float16 · CPU int8 fallback)
+        ├── AGX Agent / Supervisor (unified Ask tool approval parity)
+        └── Kokoro-82M INT8 (CPU ONNX Runtime · 0 MiB VRAM · Active Barge-In)
+```
+
+- **External Weight Storage (`~/.local/share/agx/models/`)**: all local speech
+  weights stay cleanly outside Git (`./scripts/setup-voice.sh`,
+  `.venv/bin/python scripts/install_voice_models.py --check | --offline | --uninstall`).
+- **Continuous Turn & Instant Barge-In**: Web Live Voice (`#livevoice`) and CLI
+  (`agx voice --auto`) support live partial user transcripts, sentence-chunked
+  streaming replies, device/voice/speech-rate controls, echo-safe interruption,
+  and restart/reload session recovery (`IDLE` through `CLOSED`).
+- **CLI Ops**: `agx voice status | health | models | warmup | unload | config [k=v ...] | say <text>`.
+
+## Workflows & Persistent Memory
+
+- **Checkpointed Workflows DAG (`workflows.py`, `agx workflow`)**: convert natural
+  language into inspectable multi-step graphs (`agx workflow plan`), run built-in
+  templates (`dev_feature_test`, `research_digest_report`, `ctf_forensics_triage`,
+  `system_health_audit`), gate execution with `requires_approval` checkpoints
+  (`agx workflow approve`), enforce required-node failure propagation, and schedule
+  recurring runs (`agx workflow schedule`).
+- **SQLite WAL + FTS5 Memory (`memory_os.py`, `knowledge.py`)**: scoped
+  project and cross-session memory with automatic secret scrubbing, `WAL` mode,
+  `busy_timeout=10000`, integrity checks, and online backup/restore — plus
+  hybrid document search (`knowledge_search`) and configurable proactive alerts (`agx proactive`).
+
+## GPU VRAM Governance & Offline Mode
+
+- **Central VRAM Governor (`providers.py`)**: tracks local speech and LLM VRAM
+  allocations thread-safely, enforces reserve headroom (`gpu_reserve_mb` default
+  `768 MiB` and `AGX_GPU_MAX_MB` cap), preloads PyPI CUDA `libcublas.so.12`,
+  evicts idle Ollama models automatically under contention, and cleanly falls
+  back to CPU `int8` instead of crashing with OOM errors.
+- **Strict Offline-First Mode (`agx offline on|off`, `AGX_OFFLINE=1`)**:
+  enforces local-only inference across LLM routing, Faster-Whisper STT, Kokoro
+  TTS, agent tool execution, and offline-guarded voice installers (`agx usage`).
 
 ---
 
 ## The crew
 
-AGX began as an operations console for a team of autonomous coding agents, and
-that team is still here: Claude Code and Antigravity (`agy`) plan, build, review
-and commit work across your projects on a schedule, and resume on their own after
-a usage limit resets.
+AGX began as an operations console for autonomous coding agents, and that crew
+is still here: Claude Code and Antigravity (`agy`) plan, build, review and commit
+work across your projects on a schedule, and resume on their own after a usage
+limit resets.
 
 | Capability | How it works |
 |---|---|
@@ -453,17 +522,17 @@ a usage limit resets.
 <p align="center"><img src="assets/code-graph.png" alt="A Graphify code graph of a project, nodes coloured by community" width="70%"><br>
 <sub>The code graph agents navigate by, built per project with Graphify.</sub></p>
 
-```
-            agx (terminal)        dashboard (web)        any OpenAI client
-                   │                     │                       │
-                   └──────────┬──────────┴───────────┬───────────┘
-                              ▼                      ▼
-                   providers.py · router      images.py · engines
-           NVIDIA · OpenCode · OVH · OpenRouter   FLUX · Pollinations · HF
-             HF · GitHub · … · Ollama (local)          state/images
-                              │
-                              ▼
-          the crew: meet.sh · run.sh · systemd timers · Neo4j · Graphify
+```text
+   agx (Rich TUI + Voice)       dashboard (:8765 & #/os)       /v1 (OpenAI API)
+            │                              │                          │
+            └───────────────┬──────────────┴──────────────┬───────────┘
+                            ▼                             ▼
+             providers.py · router · VRAM guard     images.py · voice.py
+               Ollama · Faster-Whisper · Kokoro      FLUX · SD 3.5 · Z-Image
+             NVIDIA · OpenCode · Groq · OpenRouter   11-state VoiceSessionMgr
+                            │                             │
+                            ▼                             ▼
+      supervisor DAG · 12 agents · workflows · SQLite WAL FTS5 · bwrap sandbox
 ```
 
 ```bash
@@ -475,54 +544,50 @@ bash stop.sh                        # stop every agent
 
 ## Roadmap
 
-- [x] Full-screen terminal app with mouse selection and pictures
-- [x] Assistant with web search, files, sandboxed code, memory and skills
-- [x] Projects and scheduled routines
-- [x] Coding agent: search, diff edits, run tests, undo
-- [x] Plan and auto modes, a live checklist, repo map, checks after edits, `agx exec`
-- [x] Telegram, helper agents, skills it writes itself, searching past chats
-- [x] Watchers: the assistant acts when files change on your machine
-- [x] Projects and routines in the web app
-- [ ] Ask a whole folder of notes and PDFs, with cited answers
-- [x] Compare models side by side
-- [x] A real browser the assistant drives, asking before it acts
-- [x] Remote control from the phone: follow a terminal session, approve with a tap
-- [x] Real web search with no key (your own SearXNG)
-- [x] Connect outside tool servers (MCP)
+- [x] Full-screen terminal TUI with mouse selection, checklists, and inline pictures
+- [x] Assistant with web search, files, bubblewrap sandbox, memory and 31 skills
+- [x] Projects, scheduled routines, watchers, Telegram & WhatsApp control
+- [x] Coding agent: repo map, diff edits, syntax checks, tests, `/undo`, `agx exec`
+- [x] Document/knowledge chunking & cited FTS5 retrieval (`knowledge.py`)
+- [x] Compare free models side by side (`agx compare`)
+- [x] Real Playwright Chromium browser with per-site ask confirmation
+- [x] Remote control from phone (`agx rc`) & MCP external tool servers (`agx mcp`)
+- [x] Command Center (`#/os`), Central AI Supervisor DAG & 12 scoped specialist agents
+- [x] Real-time local Faster-Whisper CUDA + Kokoro-82M CPU voice with barge-in
+- [x] Thread-safe GPU/VRAM governance, offline-first lock, SQLite WAL memory & workflows DAG
 - [ ] Full-resolution pictures in Ghostty and WezTerm's full-screen mode
 
 Ideas and bug reports are welcome in [issues](../../issues).
 
 ## Requirements
 
-- Linux (developed on Arch) with Python 3.10+; `rich`, `prompt_toolkit` and
-  `pillow` make the terminal client look its best
-- Optional: opencode, Ollama, Tailscale, and free keys for any provider above
-- For the browser: Chromium or Chrome and `pip install playwright`; for your
-  own search engine: Docker
-- For the crew: Claude Code and/or Antigravity (`agy`), Docker for Neo4j, systemd
+- Linux (Arch Linux / Hyprland primary target) with Python 3.10+; `rich`,
+  `prompt_toolkit` and `pillow` for the TUI
+- Optional local AI & voice: [Ollama](https://ollama.com), `.venv` with
+  `faster-whisper`, `kokoro-onnx` (via `./scripts/setup-voice.sh`), CUDA 12/13 GPU
+  or CPU fallback
+- Optional cloud & tools: opencode, Tailscale, Chromium/Playwright (browser),
+  Docker (SearXNG & Neo4j), Claude Code / Antigravity (`agy`)
 
 ## Security
 
-The dashboard listens on 127.0.0.1 only. Every write and every `/v1` call needs
-the token in `state/token` (mode 600); requests addressed to any other host name
-are refused, which stops DNS rebinding; remote access is opt-in over Tailscale
-with a sign-in cookie. Keys never go back to the browser. Images fetched for the
-API must be on public addresses. OpenCode chat replies run its read-only plan
-agent in a fresh empty folder with shell and file access denied. The browser
-asks before it clicks or types on a site, never types passwords, and stays off
-localhost, your LAN, your tailnet and the dashboard. Remote control goes through
-the dashboard with the same token. Claude workers
-run with a scoped allowlist; `agy` has no allowlist option, so give it projects
-on a branch you can discard. Details and how to report a problem:
-[SECURITY.md](SECURITY.md).
+The dashboard binds to `127.0.0.1` only. Every mutating and `/v1` call requires
+the token in `state/token` (`mode 600`) with Host header validation to prevent
+DNS rebinding; remote access is opt-in over Tailscale with a sign-in cookie. API
+keys stay server-side and are scrubbed across logs, errors, and Ask cards.
+Voice and Command Center execution preserve strict approval parity with text:
+dangerous commands are blocked, mutating `run_command` shell invocations never
+cache under `"Always allow"`, argument-suffixed desktop actions (`launch`,
+`press_key`, `type_text`, `clipboard_set`, `sleep`/`reboot`/`poweroff`) require
+explicit confirmation, untrusted URL content is wrapped against prompt
+injection, code runs inside `bwrap --unshare-net`, and security events append to
+the audit log (`agx audit`). See [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
-`python3 -m unittest discover -s tests -v` runs the offline tests; CI also checks
-every module, the web app, the shell scripts and that the changelog covers the
-version. Releases are automated: `scripts/release.sh 0.12.0` tests and tags, and
-pushing the tag publishes a GitHub release with that version's changelog. See
-[CONTRIBUTING.md](CONTRIBUTING.md). AGX is [MIT licensed](LICENSE).
+`.venv/bin/python -m unittest discover -s tests -v` runs the test suite; CI checks
+modules, the web app, shell scripts, and changelog sync. Releases are automated
+via `scripts/release.sh 3.1.1`. See [CONTRIBUTING.md](CONTRIBUTING.md). AGX is
+[MIT licensed](LICENSE).
 
 <p align="center"><sub>If AGX saves you a subscription, a ⭐ helps other people find it.</sub></p>
