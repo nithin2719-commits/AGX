@@ -2,7 +2,7 @@
 
 The `agx` program is a command-line client for AGX. It provides a full-screen chat interface with local and free-tier cloud models, terminal image generation and editing, vision-based image inspection, agent crew status and task dispatch, and dashboard service control.
 
-<img src="../assets/terminal-commands.png" alt="The agx input box with the slash-command menu open, listing /img, /remix, /see, /attach and more with what each does" width="720">
+<img src="assets/v3/tui-commands.png" alt="The agx input box with the slash-command menu open, listing /mode, /todo, /map, /img, /remix, /pc, /phone, and /voice" width="100%">
 
 
 ## Installation and setup
@@ -146,7 +146,7 @@ agx -c
 
 When agx starts, it shows the home screen:
 
-<img src="../assets/terminal-home.png" alt="The full-screen home: the AGX logo at the top left, the welcome line, a card with Start here, Ready and Recent, and the input box at the bottom" width="100%">
+<img src="assets/v3/tui-home.png" alt="The full-screen home: the AGX logo at the top left, the welcome line, a card with Start here, Ready and Recent, and the input box at the bottom" width="100%">
 
 
 - **Logo**: The AGX logo sits at the top left. The letters jump in one after another, bob in a wave, and a light sweeps across them. While nothing else is on screen the wave and light repeat every six seconds.
