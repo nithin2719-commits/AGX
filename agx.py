@@ -88,7 +88,7 @@ import urllib.error, urllib.request
 VERSION = "3.1.1"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
-STATE = os.path.join(HOME, "state")
+STATE = os.environ.get("AGX_STATE_DIR") or os.path.join(HOME, "state")
 CHATS = os.path.join(STATE, "cli-chats")
 DASH = os.environ.get("AGX_DASH", "http://127.0.0.1:" + os.environ.get("AGX_PORT", "8765"))
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
@@ -3206,9 +3206,9 @@ def main(argv):
     elif cmd == "hud":
         if any(a in ("--gui", "--window", "-g") for a in sub):
             import subprocess
-            venv_py = os.path.join(HERE, ".venv", "bin", "python")
+            venv_py = os.path.join(HOME, ".venv", "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
             py = venv_py if os.path.isfile(venv_py) else sys.executable
-            subprocess.Popen([py, os.path.join(HERE, "scripts", "agx_hud_win.py")],
+            subprocess.Popen([py, os.path.join(HOME, "scripts", "agx_hud_win.py")],
                              start_new_session=True,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             print("AGX Tactical HUD launched.")

@@ -15,9 +15,10 @@ import threading
 import time
 from enum import Enum
 
-import providers
+from agx_env.core.paths import temp_dir
+from agx_env.core.resilience import CircuitBreaker, CircuitOpenError, CircuitState
 
-STATE_FILE = os.environ.get("AGX_HUD_STATE_FILE", "/tmp/agx_voice_state")
+STATE_FILE = os.environ.get("AGX_HUD_STATE_FILE") or os.path.join(temp_dir(), "agx_voice_state")
 STATE_JSON_FILE = STATE_FILE + ".json"
 SOCKET_TIMEOUT = 2.0
 
@@ -47,96 +48,7 @@ _TRACE_LOCK = threading.Lock()
 _RECENT_TRACES = []
 
 
-# ------------------------------------------------------------------ Circuit Breaker
-class CircuitState(str, Enum):
-    CLOSED = "closed"
-    OPEN = "open"
-    HALF_OPEN = "half_open"
-
-
-class CircuitOpenError(RuntimeError):
-    """Raised instead of calling an external backend whose circuit is open."""
-
-    def __init__(self, name, retry_after):
-        self.name = name
-        self.retry_after = float(retry_after)
-        super().__init__(f"circuit '{name}' is open; retry in {retry_after:.0f}s")
-
-
-class CircuitBreaker:
-    """Fail-fast breaker for local/remote model, STT, or TTS endpoints."""
-
-    def __init__(self, name, failure_threshold=2, recovery_timeout=30.0, clock=time.monotonic):
-        if failure_threshold < 1:
-            raise ValueError("failure_threshold must be >= 1")
-        if recovery_timeout < 0:
-            raise ValueError("recovery_timeout must be >= 0")
-        self.name = name
-        self.failure_threshold = int(failure_threshold)
-        self.recovery_timeout = float(recovery_timeout)
-        self._clock = clock
-        self._lock = threading.Lock()
-        self._state = CircuitState.CLOSED
-        self._failures = 0
-        self._opened_at = 0.0
-        self._probe_in_flight = False
-
-    def _current_state(self):
-        if self._state == CircuitState.OPEN:
-            if (self._clock() - self._opened_at) >= self.recovery_timeout:
-                self._state = CircuitState.HALF_OPEN
-                self._probe_in_flight = False
-        return self._state
-
-    @property
-    def state(self):
-        with self._lock:
-            return self._current_state()
-
-    def retry_after(self):
-        with self._lock:
-            if self._current_state() != CircuitState.OPEN:
-                return 0.0
-            return max(0.0, self._opened_at + self.recovery_timeout - self._clock())
-
-    def allow(self):
-        """Raise CircuitOpenError if calls should fail fast right now."""
-        with self._lock:
-            st = self._current_state()
-            if st == CircuitState.OPEN:
-                raise CircuitOpenError(self.name, max(0.0, self._opened_at + self.recovery_timeout - self._clock()))
-            if st == CircuitState.HALF_OPEN:
-                if self._probe_in_flight:
-                    raise CircuitOpenError(self.name, 1.0)
-                self._probe_in_flight = True
-
-    def record_success(self):
-        with self._lock:
-            self._state = CircuitState.CLOSED
-            self._failures = 0
-            self._probe_in_flight = False
-
-    def record_failure(self):
-        with self._lock:
-            self._probe_in_flight = False
-            if self._state == CircuitState.HALF_OPEN:
-                self._state = CircuitState.OPEN
-                self._opened_at = self._clock()
-                return
-            self._failures += 1
-            if self._failures >= self.failure_threshold:
-                self._state = CircuitState.OPEN
-                self._opened_at = self._clock()
-
-    def call(self, fn, *args, **kwargs):
-        self.allow()
-        try:
-            out = fn(*args, **kwargs)
-        except Exception:
-            self.record_failure()
-            raise
-        self.record_success()
-        return out
+# CircuitState, CircuitOpenError, CircuitBreaker imported from agx_env.core.resilience above.
 
 
 # ------------------------------------------------------------------ Hyprland UNIX Socket IPC
@@ -375,8 +287,12 @@ def snapshot():
         pass
 
     gpu = None
+    ollama_status = None
     try:
-        gpu = providers.gpu_stats()
+        import providers as _providers
+        gpu = _providers.gpu_stats()
+        if os.environ.get("AGX_HUD_PROBE_LOCAL") == "1":
+            ollama_status = _providers.ollama_up()
     except Exception:
         pass
 
@@ -392,7 +308,7 @@ def snapshot():
         },
         "chrome_ext": ext_ok,
         "runtimes": {
-            "ollama": providers.ollama_up() if os.environ.get("AGX_HUD_PROBE_LOCAL") == "1" else None,
+            "ollama": ollama_status,
             "bwrap": bool(shutil.which("bwrap")),
             "uv": bool(shutil.which("uv")),
             "docker": bool(shutil.which("docker")),
