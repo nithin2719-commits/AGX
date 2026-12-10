@@ -77,6 +77,11 @@ The threat model addresses the following attack vectors:
   - Planning meetings (`claude_meet_tools`): restricted to read-only tools (`Read(/$proj/**)`, `git log`, `git diff`, `git show`).
 - **Antigravity (`agy`):** As documented in `README.md`, `agy` does not provide an allowlist configuration flag and runs with `--dangerously-skip-permissions`. Its boundary enforcement relies entirely on system prompt instructions. Users should run `agy` only on dedicated git branches that can be cleanly discarded if necessary.
 
+### AGX 4.0 Core Security Architecture (`agx_env/core/`)
+- **Unified Security & Redaction (`agx_env/core/security.py`)**: Scrubs Anthropic/OpenAI/NVIDIA/Groq/HF/GitHub/AWS/Slack/Bot keys, JWTs, URL userinfo credentials, private keys, active secret env vars, OTPs, and Luhn payment numbers while preserving numeric token metrics (`input_tokens`, `output_tokens`, `max_tokens`). Guards regex compilation against nested-quantifier ReDoS and enforces a layered `ToolInspectorPipeline` (`AlwaysAllow`, `AskBefore`, `NeverAllow`) including PowerShell encoded/IEX and process-substitution blocks.
+- **Unified Network & Browser SSRF Boundary (`agx_env/core/net.py`, `browser.py`, `api.py`)**: Rejects `file://`, `javascript:`, `data:`, `chrome://`, `@` userinfo confusion, disguised decimal/hex/octal IPv4 notations, NAT64/6to4 embedded IPs, loopback, LAN, metadata IPs, and CGNAT (`100.64.0.0/10`), and disables automatic HTTP redirects (`NoRedirectHandler`).
+- **MCP & Dashboard Protection (`mcpclient.py`, `dashboard.py`)**: Prevents mutating MCP tool names (`delete*`, `write*`, `exec*`, `run*`, etc.) from trusting unverified `readOnlyHint` annotations, quarantines/redacts external MCP output via `wrap_untrusted()`, rejects `@` Host/Origin spoofing, and rate-limits `/login` attempts per IP.
+
 ## Reporting a vulnerability
 
 If you discover a security vulnerability in AGX, do not disclose it in a public issue or forum.

@@ -575,3 +575,38 @@ Browser (app.js)         dashboard.py          workspace.py            images.py
    - `images.path_for()` ensures the filename matches the strict naming pattern and exists inside `state/images/`.
    - `dashboard.py` returns HTTP 200 with `Content-Type: image/jpeg`, `Cache-Control: private, max-age=31536000, immutable`, and the raw image bytes.
    - The image renders in the browser chat thread and appears in the gallery view.
+
+---
+
+## AGX 4.0 Modular Layer Architecture (`agx_env/`)
+
+AGX 4.0 introduces clean cross-platform architectural layers under `agx_env/` while keeping root `.py` entrypoints 100% compatible as thin facades/delegates:
+
+```
++-----------------------------------------------------------------------+
+| Layer 6: Interfaces      (agx.py, agxui.py, web/, desktop_hud.py,     |
+|                           voice_runtime.py, dashboard.py, api.py)     |
++-----------------------------------------------------------------------+
+| Layer 5: Automation      (agx_env/automation/job_runner.py,           |
+|                           routines.py, watchers.py, browser.py, mcp)  |
++-----------------------------------------------------------------------+
+| Layer 4: Agent Env       (agx_env/agents/coding.py, agent.py,         |
+|                           agentsys.py, workspaces_os.py)              |
++-----------------------------------------------------------------------+
+| Layer 3: Intelligence    (agx_env/intelligence/{dag,workforce,        |
+|                           knowledge_utils}.py, supervisor.py)         |
++-----------------------------------------------------------------------+
+| Layer 2: AI Runtime      (providers.py, voice.py, images.py,          |
+|                           CircuitBreaker, LimitLearner)               |
++-----------------------------------------------------------------------+
+| Layer 1: AGX Core        (agx_env/core/{paths,config,net,locks,       |
+|                           events,security,resilience,lifecycle}.py)   |
++-----------------------------------------------------------------------+
+| Layer 7: Platform Adapt  (agx_env/platforms/{detect,process,system,   |
+|                           gpu,audio,sandbox,desktop,windows_uia}.py)  |
++-----------------------------------------------------------------------+
+```
+
+- **Zero Core OS Assumptions**: Platform-specific APIs (`Win32JobObject`, `SendInput`, `bwrap`, `/proc/meminfo`, `GlobalMemoryStatusEx`, `SAPI.SpVoice`, `pw-record`) are strictly isolated inside `agx_env/platforms/`.
+- **Central Security & Lifecycle**: `security.py`, `hud.py`, `api.py`, and `browser.py` delegate directly to `agx_env/core/` singletons (`check_tool_policy`, `validate_http_url`, `request_cancel`, `LIFECYCLE.health_report()`).
+

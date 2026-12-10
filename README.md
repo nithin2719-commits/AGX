@@ -1,20 +1,20 @@
 <div align="center">
 
-<img src="docs/assets/v3/hero-banner.png" alt="AGX 3.1.1 — Local-first AI platform, frosted System Deck, Command Center #/os, and Terminal TUI" width="100%">
+<img src="docs/assets/v3/hero-banner.png" alt="AGX 4.0 — Cross-Platform Local-First AI Operating Environment" width="100%">
 
 <br><br>
 
 [![ci](https://img.shields.io/github/actions/workflow/status/nithin2719-commits/AGX/ci.yml?style=flat-square&label=ci&labelColor=0c0c0d&color=4f8cff)](.github/workflows/ci.yml)
-[![version](https://img.shields.io/badge/release-v3.1.1-0c0c0d?style=flat-square&labelColor=0c0c0d&color=4f8cff)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/release-v4.0.0-0c0c0d?style=flat-square&labelColor=0c0c0d&color=4f8cff)](CHANGELOG.md)
+[![platforms](https://img.shields.io/badge/platforms-Arch%20%7C%20Debian%20%7C%20Ubuntu%20%7C%20Win10%2F11-0c0c0d?style=flat-square&labelColor=0c0c0d&color=1c1e26)](docs/platforms/INSTALLATION.md)
 [![python](https://img.shields.io/badge/python-3.10%2B-0c0c0d?style=flat-square&logo=python&logoColor=white&labelColor=0c0c0d&color=1c1e26)](.github/workflows/ci.yml)
-[![backend](https://img.shields.io/badge/backend-stdlib--first-0c0c0d?style=flat-square&labelColor=0c0c0d&color=1c1e26)](#developer-guide)
 [![api](https://img.shields.io/badge/api-OpenAI%20%2Fv1-0c0c0d?style=flat-square&labelColor=0c0c0d&color=1c1e26)](docs/API.md)
 [![license](https://img.shields.io/badge/license-MIT-0c0c0d?style=flat-square&labelColor=0c0c0d&color=1c1e26)](LICENSE)
 
 <br>
 
-**Zero-dependency Python stdlib server · Rich/prompt_toolkit TUI · Frosted glass System Deck · 14-provider TTFT router**<br>
-<sub>12 scoped specialist agents · Supervisor &amp; Workflow DAGs · SQLite WAL+FTS5 memory · Faster-Whisper CUDA + Kokoro-82M voice · bubblewrap sandboxing</sub>
+**Cross-Platform Local-First AI Operating Environment (`agx_env` 7-layer core + OS adapters)**<br>
+<sub>12 scoped specialist agents · Pre-flight DAG &amp; evidence gates · SQLite WAL+FTS5 memory · Faster-Whisper CUDA + Kokoro-82M + SAPI voice · Win32/Linux Desktop Orb HUD</sub>
 
 <br>
 
@@ -22,7 +22,7 @@
 
 <br><br>
 
-<img src="docs/assets/v3/agx-tui-intro.gif" alt="AGX 3.1.1 — Animated bouncing AGX TUI intro with diagonal light sweep and live composer" width="92%">
+<img src="docs/assets/v3/agx-tui-intro.gif" alt="AGX 4.0 — Animated bouncing AGX TUI intro with diagonal light sweep and live composer" width="92%">
 
 <sub><b>Live Terminal Intro</b> · Bouncing <code>AGX</code> pixel header (<code>agxui.Logo</code>), diagonal light sweep, <code>Shift+Tab</code> mode bar, and prompt composer</sub>
 
@@ -32,36 +32,49 @@
 
 ## Quick Start
 
-Install AGX and register the `agx` CLI + user systemd dashboard service (`AGX_HOME` sets target dir, `AGX_NO_SERVICE=1` skips systemd):
+Install AGX 4.0 using the dedicated installer for your OS ([full install guide](docs/platforms/INSTALLATION.md)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nithin2719-commits/AGX/main/install.sh | bash
+git clone https://github.com/nithin2719-commits/AGX.git ~/agx && cd ~/agx
+
+# Arch Linux:
+bash installers/arch/install.sh
+# Debian 12 / 13 (PEP 668 isolated .venv):
+bash installers/debian/install.sh
+# Ubuntu 22.04 / 24.04 LTS:
+bash installers/ubuntu/install.sh
 ```
-
-Or clone and bootstrap manually:
-
-```bash
-git clone https://github.com/nithin2719-commits/AGX.git ~/agx
-cd ~/agx && bash install.sh
-
-# Optional: provision external neural voice weights (~/.local/share/agx/models/)
-./scripts/setup-voice.sh
+On **Windows 10 / 11 (PowerShell, no WSL required)**:
+```powershell
+.\installers\windows\setup.ps1
+.\installers\windows\agx.cmd up
 ```
 
 Core entrypoints:
 
 ```bash
-agx                                      # full-screen Terminal TUI (ask / auto / plan)
-agx exec --auto "add unit tests"         # non-interactive coding loop (--yes, --plan, --json)
-agx voice --auto                         # Faster-Whisper CUDA + Kokoro-82M local voice loop
-agx supervise "audit repo and run tests" # multi-agent Supervisor DAG execution
-agx img "isometric server rack" -a 16:9  # generate images across 11 free engines
-agx up | down | restart | status         # manage enabled systemd AGX units & timers
-open http://localhost:8765               # Home System Deck & Command Center (#/os)
+./agx                                      # full-screen Terminal TUI (ask / auto / plan)
+./agx exec --auto "add unit tests"         # non-interactive coding loop (--yes, --plan, --json)
+./agx voice --auto                         # Faster-Whisper CUDA + Kokoro-82M + OS fallback voice loop
+./agx hud --gui                            # floating orbital desktop HUD companion
+./agx supervise "audit repo and run tests" # multi-agent Supervisor DAG execution
+./agx diagnose                             # cross-platform platform/GPU/sandbox/provider diagnostics
+./agx up | down | restart | status         # manage systemd units or container/process dashboard
+open http://localhost:8765                 # Home System Deck & Command Center (#/os)
 ```
 
 > [!TIP]
 > AGX works out of the box with **zero API keys** via local **Ollama** / **LocalAI**, **OpenCode Zen**, **OVHcloud**, **Pollinations**, and **Hugging Face Spaces**. Adding free keys in **Models &amp; keys** (`config.env`, `mode 600`) unlocks **NVIDIA NIM**, **OpenRouter**, **GitHub Models**, **Groq**, **Cerebras**, **Gemini**, **Hugging Face**, **Mistral**, **Z.ai**, and **ChatAnywhere**.
+
+### Platform Compatibility Matrix
+
+| Operating System | Installer | Core / CLI / Dashboard / AI Runtime | Sandbox &amp; Process Engine | Voice &amp; Desktop HUD |
+|---|---|---|---|---|
+| **Arch Linux** | `installers/arch/install.sh` | Full support | `bwrap` namespaces + `systemd --user` or PID mode | PipeWire / ALSA + Whisper CUDA / Kokoro + tkinter orb |
+| **Debian 12 / 13** | `installers/debian/install.sh` | Full support (PEP 668 `.venv`-isolated) | `bwrap` (`usrmerge`-aware) + `systemd` / PID mode | ALSA / FFmpeg + Whisper / Kokoro / `espeak-ng` |
+| **Ubuntu 22.04 / 24.04+** | `installers/ubuntu/install.sh` | Full support (PEP 668 `.venv`-isolated) | `bwrap` + `systemd --user` or PID mode | PipeWire / PulseAudio + Whisper CUDA / Kokoro |
+| **Windows 10** | `installers/windows/setup.ps1` | Full support (native, no WSL required) | `Win32JobObject` + isolated workdir (`sandboxed: false`) | `sounddevice` (MME-filtered) / SAPI + Win32 UIA / tkinter orb |
+| **Windows 11** | `installers/windows/setup.ps1` | Full support (native, no WSL required) | `Win32JobObject` + `WT_SESSION` UTF-8 VT | `sounddevice` (MME-filtered) / SAPI + Win32 UIA / tkinter orb |
 
 ---
 
@@ -452,19 +465,20 @@ python3 -m unittest tests/test_agxtui.py -v          # interactive prompt_toolki
 
 | Document | Topic |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System overview, module map, request flows &amp; crew architecture |
+| [docs/platforms/INSTALLATION.md](docs/platforms/INSTALLATION.md) | Cross-platform setup overview (**Arch · Debian · Ubuntu · Windows 10/11**) |
+| [docs/platforms/ARCH.md](docs/platforms/ARCH.md) · [DEBIAN.md](docs/platforms/DEBIAN.md) · [UBUNTU.md](docs/platforms/UBUNTU.md) · [LINUX.md](docs/platforms/LINUX.md) | Distro installers, PEP 668 `.venv`, systemd/container supervision &amp; `bwrap` |
+| [docs/platforms/WINDOWS.md](docs/platforms/WINDOWS.md) | Native Windows 10/11 PowerShell setup (`installers/windows/`), UIA companion &amp; SAPI voice |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System overview, AGX 4.0 7-layer `agx_env/` architecture &amp; module map |
+| [docs/WORKFLOWS.md](docs/WORKFLOWS.md) | Pre-flight DAG verification, evidence gates, workforce ledger &amp; idempotent routines |
 | [docs/TERMINAL.md](docs/TERMINAL.md) | Full-screen TUI keybindings, slash commands, coding modes &amp; remote attach |
 | [docs/ASSISTANT.md](docs/ASSISTANT.md) | 24 tools, artifacts, projects, 31 skills &amp; safety model |
-| [docs/VOICE.md](docs/VOICE.md) | Faster-Whisper + Kokoro-82M architecture, 11-state lifecycle &amp; benchmarks |
-| [docs/MODELS.md](docs/MODELS.md) | All 14 providers, API keys, tiers &amp; task routing |
-| [docs/API.md](docs/API.md) | OpenAI-compatible `/v1` reference, auth, SSRF rules &amp; Tailscale |
-| [docs/BROWSER.md](docs/BROWSER.md) | Playwright Chromium + Chrome MV3 extension &amp; per-site permissions |
-| [docs/REMOTE.md](docs/REMOTE.md) | Terminal Remote Control (`agx rc`) over web &amp; Telegram |
-| [docs/ROUTINES.md](docs/ROUTINES.md) | Plain-English scheduled routines &amp; Markdown reports |
-| [docs/TELEGRAM.md](docs/TELEGRAM.md) | Telegram bot pairing, `/shot` &amp; button-gated execution |
-| [docs/WHATSAPP.md](docs/WHATSAPP.md) | WhatsApp QR device linking, self-chat isolation &amp; code runner |
-| [docs/MCP.md](docs/MCP.md) | Connecting external stdio MCP tool servers (`~/.agx/mcp.json`) |
-| [docs/FAQ.md](docs/FAQ.md) · [HOWTO.md](HOWTO.md) | Quick reference &amp; troubleshooting |
+| [docs/VOICE.md](docs/VOICE.md) | Faster-Whisper + Kokoro-82M + SAPI architecture, endpointing, fast-path &amp; orb HUD |
+| [docs/MODELS.md](docs/MODELS.md) | All 14+ providers, API keys, tiers, VRAM governance &amp; LimitLearner |
+| [docs/API.md](docs/API.md) | OpenAI-compatible `/v1` reference, `/api/health`, SSRF rules &amp; Tailscale |
+| [docs/BROWSER.md](docs/BROWSER.md) | Playwright Chromium/Edge + Chrome MV3 extension &amp; AXTree perception |
+| [docs/REMOTE.md](docs/REMOTE.md) · [ROUTINES.md](docs/ROUTINES.md) · [MCP.md](docs/MCP.md) | Remote Control (`agx rc`), scheduled routines &amp; stdio MCP tool servers |
+| [docs/TELEGRAM.md](docs/TELEGRAM.md) · [docs/WHATSAPP.md](docs/WHATSAPP.md) | Telegram &amp; WhatsApp device gateways |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) · [docs/FAQ.md](docs/FAQ.md) · [HOWTO.md](HOWTO.md) | Diagnostics (`./agx diagnose`), DB recovery &amp; troubleshooting |
 | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) | Contributor workflows, threat model &amp; release history |
 
 </details>
