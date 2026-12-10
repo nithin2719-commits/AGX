@@ -544,13 +544,20 @@ def detect_conflicts(findings):
     return conflicts
 
 
-def handoff(from_agent, to_agent, run_id, goal, artifacts=None, findings=None, notes=""):
-    """Construct and log a complete-context handoff bundle between two agents."""
+def handoff(from_agent, to_agent, run_id, goal, artifacts=None, findings=None, notes="", *, hops=0, history=None):
+    """Construct and log a bounded, sanitized handoff bundle between two agents."""
+    from agx_env.intelligence.workforce import MAX_HANDOFF_HOPS, sanitize_handoff_messages
+
+    if int(hops or 0) > MAX_HANDOFF_HOPS:
+        raise ValueError(f"handoff blocked: hop count {hops} exceeds MAX_HANDOFF_HOPS={MAX_HANDOFF_HOPS}")
+    safe_history = sanitize_handoff_messages(history) if history else []
     bundle = {
         "goal": str(goal or "")[:300],
         "notes": security.redact_secrets(str(notes or "")[:1200]),
         "artifacts": list(artifacts or [])[:15],
         "findings": list(findings or [])[:10],
+        "hops": int(hops or 0),
+        "history": safe_history[-12:],
     }
     send_message(from_agent, to_agent, f"handoff:{from_agent}->{to_agent}", bundle, run_id=run_id, kind="handoff")
     parts = [f"Handoff from {from_agent} to {to_agent}", f"Goal: {bundle['goal']}"]

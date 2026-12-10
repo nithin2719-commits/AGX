@@ -411,7 +411,12 @@ def run_workflow(wf_or_id, goal="", approve=None, runner=None, cwd=None, project
             "required": bool(n.get("required", not n.get("optional", False))),
         })
 
+    from agx_env.intelligence.dag import validate_dag
+
     base_runner = runner or supervisor._default_step_runner
+    dag_ok, dag_errs = validate_dag(steps)
+    if not dag_ok:
+        return {"ok": False, "error": "; ".join(dag_errs), "workflow_id": wf.get("id")}
     observed_outputs = {}
     skipped_nodes = []
     failed_required_nodes = []

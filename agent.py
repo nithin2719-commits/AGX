@@ -643,9 +643,9 @@ def read_url(url):
 
 # ------------------------------------------------------------------ files
 def _inside(path, root):
-    real = os.path.realpath(os.path.join(root, os.path.expanduser(path or ".")))
-    root = os.path.realpath(root)
-    return real if os.path.commonpath([real, root]) == root else None
+    from agx_env.core.paths import safe_path
+
+    return safe_path(path, root)
 
 
 def list_files(path=".", root=None):
@@ -929,6 +929,9 @@ _DANGEROUS_CMD_RE = re.compile(
     r"|chmod\s+-[a-zA-Z]*R[^\n]*\s+/\s*$"
     r"|chown\s+-[a-zA-Z]*R[^\n]*\s+/\s*$"
     r"|(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|zsh|dash)\b"
+    r"|<\s*\(\s*(?:curl|wget)\b"
+    r"|(?:powershell(?:\.exe)?|pwsh)\b[^\n]*(?:-enc(?:odedcommand)?\b|iex\b|invoke-expression|downloadstring\s*\()"
+    r"|(?:cat|head|tail)\s+~?/\.ssh/id_|\benv\b[^\n]*\|\s*(?:curl|nc|ncat|netcat)\b"
     r"|(?:shutdown|poweroff|reboot|halt)\b|init\s+[06]\b|systemctl\s+(?:poweroff|reboot|halt)\b"
     r")",
     re.I,

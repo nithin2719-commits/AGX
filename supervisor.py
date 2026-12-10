@@ -190,17 +190,17 @@ def build_plan(goal, project=None, context="", offline=None, max_tasks=6):
 
 
 def verify_output(step, text, raw_res=None):
-    """Detect failed, empty, refused, or error subtask results before downstream consumption."""
-    res = raw_res or {}
-    if res.get("error"):
-        return False, str(res["error"])[:200]
+    """Detect failed, empty, refused, or unverifiable subtask results before downstream consumption."""
+    from agx_env.intelligence.dag import verify_evidence
+
+    res = dict(raw_res or {})
+    if "answer" not in res and "text" not in res:
+        res["answer"] = text
     cleaned = (text or "").strip()
-    if len(cleaned) < 8:
+    if len(cleaned) < 8 and not res.get("error"):
         return False, "empty or trivially short agent output"
-    first_line = cleaned.splitlines()[0].strip()
-    if _STOP_PHRASES.match(first_line) and len(cleaned) < 160:
-        return False, f"agent reported failure: {first_line[:120]}"
-    return True, "ok"
+    ok, reason, _meta = verify_evidence(step or {}, res, require_tool_evidence=False)
+    return ok, reason
 
 
 def _adapt_plan(step, ans, raw_res, steps, step_map, done_ids, goal, rid):
@@ -380,10 +380,15 @@ def recover_interrupted_runs(stale_after_s=15.0):
 
 def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_workers=3,
                  run_id=None, pause_after=None, step_timeout=120.0, adaptive=True):
-    """Execute a DAG plan with dependency ordering, timeouts, adaptive replanning, approvals, cancellation, and checkpoints."""
+    """Execute a DAG plan with pre-flight validation, dependency ordering, timeouts, approvals, cancellation, and checkpoints."""
+    from agx_env.intelligence.dag import validate_dag
+
     steps = [dict(s) for s in (plan.get("steps") or [])]
     if not steps:
         return {"ok": False, "error": "plan has no steps", "results": {}}
+    dag_ok, dag_errs = validate_dag(steps)
+    if not dag_ok:
+        return {"ok": False, "error": "; ".join(dag_errs), "results": {}}
     rid = run_id or plan.get("plan_id") or f"sup_{int(time.time() * 1000)}"
     proj = project or plan.get("project") or ""
     ckpt = load_checkpoint(rid) or {}
