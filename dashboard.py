@@ -132,13 +132,17 @@ def settings():
 
 def who():
     """The first name to greet: the account's full name if set, else its login."""
-    import pwd
-    try:
-        rec = pwd.getpwuid(os.getuid())
-    except KeyError:
-        return ""
-    name = (rec.pw_gecos or "").split(",")[0].split()
-    return (name[0] if name else rec.pw_name).capitalize()
+    from agx_env.platforms.system import current_user
+    if os.name != "nt":
+        try:
+            import pwd
+            rec = pwd.getpwuid(os.getuid())
+            name = (rec.pw_gecos or "").split(",")[0].split()
+            if name or rec.pw_name:
+                return (name[0] if name else rec.pw_name).capitalize()
+        except Exception:
+            pass
+    return current_user().capitalize()
 
 
 # What cycle.sh's lines mean, for the Crew page's "last auto cycle" line. A
@@ -828,13 +832,18 @@ class H(http.server.BaseHTTPRequestHandler):
         Remote (forwarded by tailscale serve): remote access must be on, the
         name the browser used must be the tailnet host, and the browser must be
         signed in. Signed-out browsers are sent to /login."""
-        host = host_name(self.headers.get("Host"))
+        raw_host = self.headers.get("Host") or ""
+        raw_xfh = self.headers.get("X-Forwarded-Host") or ""
+        if "@" in raw_host or "@" in raw_xfh or "@" in (self.headers.get("Origin") or ""):
+            self._deny(403, "host not allowed")
+            return False
+        host = host_name(raw_host)
         forwarded = any(self.headers.get(h) for h in FORWARDED)
         self.local = not forwarded and host in LOCAL_HOSTS
         if self.local:
             return True
         hosts = tailnet_hosts()
-        xfh = self.headers.get("X-Forwarded-Host")
+        xfh = raw_xfh
         name = host_name(xfh.split(",")[0]) if xfh else host
         # If the proxy rewrote Host to the loopback address without saying
         # where the request was addressed, the request is still forwarded.
@@ -857,11 +866,22 @@ class H(http.server.BaseHTTPRequestHandler):
         allowed = LOCAL_HOSTS if self.local else tailnet_hosts()
         return not origin or host_name(urlparse(origin).netloc) in allowed
 
+    _login_lock = threading.RLock()
+    _login_fails = {}
+
     def _login(self):
         """POST /login: compare the token, then set the session cookie."""
         if not self._origin_ok():
             self._deny(403, "origin not allowed")
             return
+        client_ip = (self.client_address[0] if self.client_address else "unknown")
+        now = time.monotonic()
+        with H._login_lock:
+            hist = [t for t in H._login_fails.get(client_ip, []) if (now - t) < 60.0]
+            H._login_fails[client_ip] = hist
+            if len(hist) >= 10:
+                self._deny(429, "too many login attempts; try again later")
+                return
         try:
             n = int(self.headers.get("Content-Length", 0))
         except ValueError:
@@ -872,9 +892,13 @@ class H(http.server.BaseHTTPRequestHandler):
         form = parse_qs(self.rfile.read(n).decode(errors="replace"))
         given = (form.get("token") or [""])[0].strip()
         if not hmac.compare_digest(given.encode(), TOKEN.encode()):
-            time.sleep(1)                        # slow down guessing
+            with H._login_lock:
+                H._login_fails.setdefault(client_ip, []).append(time.monotonic())
+            time.sleep(0.5)                      # slow down guessing
             self._redirect("/login?e=1")
             return
+        with H._login_lock:
+            H._login_fails.pop(client_ip, None)
         secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "") == "https" else ""
         self._redirect("/", f"agx_session={SESSION}; Path=/; Max-Age={SESSION_AGE}; "
                             f"HttpOnly; SameSite=Strict{secure}")
@@ -923,6 +947,19 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path == "/api/os":
             import workspace
             self._send(json.dumps(workspace.os_overview({})).encode(), "application/json")
+        elif u.path == "/api/health":
+            import providers as _prov
+            st_prov = _prov.status() if hasattr(_prov, "status") else {}
+            ready_provs = [k for k, v in (st_prov or {}).items() if isinstance(v, dict) and v.get("ready")]
+            has_open = any(bool(v.get("circuit_open")) for v in (st_prov or {}).values() if isinstance(v, dict))
+            status_val = "degraded" if has_open or not ready_provs else "healthy"
+            return self._json({
+                "ok": status_val == "healthy",
+                "status": status_val,
+                "version": "4.0.0",
+                "providers_ready": len(ready_provs),
+                "degraded": status_val != "healthy",
+            })
         elif u.path == "/api/os/stream":
             import queue
             import security
@@ -1270,14 +1307,22 @@ def _chain(first, rest):
 
 
 if __name__ == "__main__":
-    import signal
+    import errno
+    import socket
+    from agx_env.core.lifecycle import LIFECYCLE
+
     os.environ["AGX_DASHBOARD_SERVER"] = "1"
     # Threaded: an ASK or a commit message can take minutes, and the page's
     # refresh must keep working meanwhile.
-    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    socketserver.ThreadingTCPServer.allow_reuse_address = (os.name != "nt")
     socketserver.ThreadingTCPServer.daemon_threads = True
 
     class Server(socketserver.ThreadingTCPServer):
+        def server_bind(self):
+            if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
         def handle_error(self, request, client_address):
             # a tab closed or reloaded mid-reply: nothing to report
             if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
@@ -1287,21 +1332,21 @@ if __name__ == "__main__":
     try:
         srv = Server(("127.0.0.1", PORT), H)
     except OSError as e:
-        if getattr(e, "errno", None) == 98:
+        if getattr(e, "errno", None) in (errno.EADDRINUSE, 98, 10048):
             print(f"Dashboard already running -> http://localhost:{PORT}")
             print("Restart with:  agx restart")
             raise SystemExit(0)
         raise
 
-    def _request_shutdown(_signum=None, _frame=None):
+    def _shutdown_srv():
         _SHUTDOWN.set()
-        threading.Thread(target=srv.shutdown, daemon=True).start()
-
-    for _sig in (signal.SIGTERM, signal.SIGINT):
         try:
-            signal.signal(_sig, _request_shutdown)
+            srv.shutdown()
         except Exception:
             pass
+
+    LIFECYCLE.register_cleanup("dashboard_server", _shutdown_srv)
+    LIFECYCLE.install_signal_handlers()
 
     threading.Thread(target=discover_models, daemon=True).start()   # warm: the first page load should not wait 4 s
     try:                                         # routines run here: this service is always on
@@ -1330,9 +1375,11 @@ if __name__ == "__main__":
             s.serve_forever(poll_interval=0.5)
         except KeyboardInterrupt:
             _SHUTDOWN.set()
+            LIFECYCLE.shutdown()
             print("\nstopped")
         finally:
             _SHUTDOWN.set()
+            LIFECYCLE.shutdown()
             try:
                 import voice
                 voice.stop_speaking()

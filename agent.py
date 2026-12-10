@@ -1574,12 +1574,19 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18)
     arrives and finally ('calls', [...]) if the model asked for tools."""
     if providers.is_offline() and not providers._is_local_provider(prov):
         raise ProviderError(f"{prov} skipped: offline mode is enabled")
+    cb = providers.provider_breaker(prov) if hasattr(providers, "provider_breaker") else None
+    if cb is not None:
+        try:
+            cb.allow()
+        except Exception as e:
+            raise ProviderError(str(e))
     payload = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto",
                "temperature": 0.3, "stream": True}
     req = providers._request(providers.PROVIDERS[prov]["url"] + "/chat/completions", payload,
                              providers.key_for(prov), True)
     calls = {}
     raised_idle = False
+    completed = False
     try:
         with urllib.request.urlopen(req, timeout=first_token_timeout) as r:
             for raw in r:
@@ -1613,12 +1620,28 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18)
                         fn = tc.get("function") or {}
                         c["name"] += fn.get("name") or ""
                         c["arguments"] += fn.get("arguments") or ""
+        if cb is not None:
+            cb.record_success()
+        completed = True
     except urllib.error.HTTPError as e:
-        raise providers._http_error(e)
+        err = providers._http_error(e)
+        if cb is not None:
+            cb.record_failure()
+        completed = True
+        raise err
     except ProviderError:
+        if cb is not None:
+            cb.record_failure()
+        completed = True
         raise
     except Exception as e:
+        if cb is not None:
+            cb.record_failure()
+        completed = True
         raise ProviderError(f"unreachable: {e}")
+    finally:
+        if cb is not None and not completed and hasattr(cb, "abort_probe"):
+            cb.abort_probe()
     if calls:
         yield "calls", [calls[k] for k in sorted(calls)]
 

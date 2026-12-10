@@ -23,11 +23,16 @@ Commands
 """
 import base64, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
 
+from agx_env.core.config import atomic_write_json, set_config_env_value
+from agx_env.core.resilience import CircuitBreaker as _CoreCircuitBreaker, LimitLearner
+from agx_env.platforms import gpu as _plat_gpu
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-STATE = os.path.join(BASE, "state")
+STATE = os.environ.get("AGX_STATE_DIR") or os.path.join(BASE, "state")
 CONFIG = os.path.join(BASE, "config.env")
 SETTINGS = os.path.join(BASE, "settings.json")
 TIERS = ("small", "big", "vision")
+LIMIT_LEARNER = LimitLearner()
 
 
 def load_config():
@@ -415,35 +420,12 @@ _BREAKERS = {}
 
 
 def provider_breaker(prov):
-    """Per-provider CircuitBreaker backed by hud.CircuitBreaker (keyed by STATE + provider)."""
+    """Per-provider CircuitBreaker backed by agx_env.core.resilience (keyed by STATE + provider)."""
     key = (STATE, str(prov or ""))
     with _CB_LOCK:
         cb = _BREAKERS.get(key)
         if cb is None:
-            try:
-                import hud
-                cb = hud.CircuitBreaker(str(prov), failure_threshold=3, recovery_timeout=60.0)
-            except Exception:
-                class _SimpleCB:
-                    def __init__(self, name):
-                        self.name = name
-                        self._failures = 0
-                        self._opened_at = 0.0
-                        self.state = type("_S", (), {"value": "closed"})()
-                    def allow(self):
-                        if self._failures >= 3 and (time.time() - self._opened_at) < 60.0:
-                            raise ProviderError(f"circuit '{self.name}' is open")
-                    def retry_after(self):
-                        return max(0.0, self._opened_at + 60.0 - time.time()) if self._failures >= 3 else 0.0
-                    def record_success(self):
-                        self._failures = 0
-                        self.state = type("_S", (), {"value": "closed"})()
-                    def record_failure(self):
-                        self._failures += 1
-                        if self._failures >= 3:
-                            self._opened_at = time.time()
-                            self.state = type("_S", (), {"value": "open"})()
-                cb = _SimpleCB(str(prov))
+            cb = _CoreCircuitBreaker(str(prov), failure_threshold=3, recovery_timeout=60.0)
             _BREAKERS[key] = cb
         return cb
 
@@ -477,10 +459,7 @@ def _load(name, default):
 
 
 def _save(name, data):
-    tmp = _state(name) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, _state(name))
+    atomic_write_json(_state(name), data, indent=1, private=True)
 
 
 def cooling(prov):
@@ -1224,6 +1203,7 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
     t0 = time.time()
     p_toks = max(1, _msg_chars(messages) // 4)
     out_chars = 0
+    completed = False
     try:
         if cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom"):
             it = _ollama_stream_iter(model, messages, temperature, timeout or 900)
@@ -1238,19 +1218,24 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
             out_chars += len(piece or "")
             yield piece
         cb.record_success()
+        completed = True
         record_usage(prov, model, p_toks, max(1, out_chars // 4),
                      cost_usd=0.0 if cfg.get("local") else None,
                      latency_s=time.time() - t0, ok=True)
     except RateLimited as e:
+        completed = True
         record_usage(prov, model, p_toks, max(0, out_chars // 4), latency_s=time.time() - t0, ok=False)
+        LIMIT_LEARNER.record_error(f"{prov}/{model}", str(e))
         if "Provider returned error" in str(e) or "HTTP 429 in stream" in str(e):
             rest_model(prov, model, BUSY_REST)
             raise ProviderError(f"model busy upstream: {str(e)[:160]}")
         cb.record_failure()
         raise
     except ProviderError as e:
+        completed = True
         record_usage(prov, model, p_toks, max(0, out_chars // 4), latency_s=time.time() - t0, ok=False)
         s = str(e)
+        LIMIT_LEARNER.record_error(f"{prov}/{model}", s)
         if re.search(r"HTTP (404|410)\b", s) or (re.search(r"HTTP 403\b", s) and model in s):
             rest_model(prov, model, DEAD_REST)
         elif re.search(r"timed out|HTTP 5\d\d\b", s):
@@ -1261,6 +1246,9 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
         elif re.search(r"unreachable|HTTP 40[123]\b|connection|refused", s, re.I):
             cb.record_failure()
         raise
+    finally:
+        if not completed and hasattr(cb, "abort_probe"):
+            cb.abort_probe()
 
 
 FIRST_WORD = 45        # seconds an interactive chat waits for a model to start
@@ -1283,8 +1271,10 @@ def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
                 break
             tried.append(prov)
         started, t0 = False, time.time()
+        local_prov = _is_local_provider(prov, PROVIDERS.get(prov))
+        req_timeout = None if local_prov else FIRST_WORD
         try:
-            for piece in call_stream(prov, model, messages, temperature, FIRST_WORD):
+            for piece in call_stream(prov, model, messages, temperature, req_timeout):
                 if not started:
                     started = True
                     note_latency(prov, model, time.time() - t0)
@@ -1298,6 +1288,9 @@ def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
             rest_model(prov, model, STUCK_REST)
             errors.append(f"{prov}/{model}: empty")
         except RateLimited as e:
+            if started:
+                yield "error", f"the reply was cut off: {str(e)[:120]}"
+                return
             cool(prov, min(max(e.retry_after, 30), 3600))
             errors.append(f"{prov}: rate limited")
         except ProviderError as e:
@@ -1607,7 +1600,7 @@ def gpu_reserve_mb():
 
 
 def gpu_stats(ttl=5.0):
-    """Inspect NVIDIA GPU VRAM/utilization/temp (RTX 3070 Ti 8GB aware) with thread-safe TTL cache."""
+    """Inspect NVIDIA GPU VRAM/utilization/temp (Windows & Linux safe) with thread-safe TTL cache."""
     now = time.time()
     with _GPU_LOCK:
         if ttl > 0 and (now - _GPU_CACHE["at"]) < ttl and _GPU_CACHE["data"] is not None:
@@ -1617,35 +1610,18 @@ def gpu_stats(ttl=5.0):
                 int(v.get("est_mb") or 0) for v in _VRAM_ALLOCATIONS.values() if v.get("device") == "cuda"
             )
             return info
-    try:
-        r = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=2,
-        )
-        if r.returncode != 0 or not r.stdout.strip():
-            return None
-        parts = [p.strip() for p in r.stdout.splitlines()[0].split(",")]
-        if len(parts) < 6:
-            return None
-        info = {
-            "name": parts[0],
-            "vram_total_mb": int(float(parts[1])),
-            "vram_used_mb": int(float(parts[2])),
-            "vram_free_mb": int(float(parts[3])),
-            "util_pct": int(float(parts[4])),
-            "temp_c": int(float(parts[5])),
-        }
-        with _GPU_LOCK:
-            _GPU_CACHE["at"] = time.time()
-            _GPU_CACHE["data"] = dict(info)
-            info["reserve_mb"] = gpu_reserve_mb()
-            info["tracked_voice_mb"] = sum(
-                int(v.get("est_mb") or 0) for v in _VRAM_ALLOCATIONS.values() if v.get("device") == "cuda"
-            )
-        return info
-    except Exception:
+    raw_info = _plat_gpu.gpu_stats()
+    if not raw_info:
         return None
+    info = dict(raw_info)
+    with _GPU_LOCK:
+        _GPU_CACHE["at"] = time.time()
+        _GPU_CACHE["data"] = dict(info)
+        info["reserve_mb"] = gpu_reserve_mb()
+        info["tracked_voice_mb"] = sum(
+            int(v.get("est_mb") or 0) for v in _VRAM_ALLOCATIONS.values() if v.get("device") == "cuda"
+        )
+    return info
 
 
 def register_vram_allocation(component, model, est_mb, device="cuda", unload_cb=None):
@@ -1692,13 +1668,19 @@ def vram_allocations():
     return {"components": local_rows, "ollama": ollama_loaded()}
 
 
-def unload_ollama_model(model_name):
-    """Ask Ollama to unload a loaded model cleanly (keep_alive=0) to reclaim GPU VRAM."""
+def unload_ollama_model(model_name, wait_timeout=2.5):
+    """Ask Ollama to unload a loaded model cleanly (keep_alive=0) and poll briefly for VRAM release."""
     clean = str(model_name or "").strip()
     if not clean:
         return False
     try:
         _http(OLLAMA + "/api/generate", {"model": clean, "keep_alive": 0, "stream": False}, timeout=5)
+        deadline = time.monotonic() + max(0.0, float(wait_timeout or 0.0))
+        while time.monotonic() < deadline:
+            loaded = ollama_loaded()
+            if not any(str(m.get("name") or "").strip() == clean for m in (loaded or [])):
+                break
+            time.sleep(0.2)
         with _GPU_LOCK:
             _GPU_CACHE["at"] = 0.0
         return True
@@ -1901,19 +1883,7 @@ def add_custom_provider(pid, label, url, env_name="", api_key="", models_list=No
     if api_key and not env:
         env = f"AGX_CUSTOM_{clean_id.upper()}_KEY"
     if api_key and env:
-        os.environ[env] = str(api_key).strip()
-        try:
-            if os.path.isfile(CONFIG):
-                with open(CONFIG, encoding="utf-8") as cf:
-                    existing = cf.read().splitlines()
-            else:
-                existing = []
-            kept = [l for l in existing if not re.match(rf"\s*(?:export\s+)?{re.escape(env)}=", l)]
-            kept.append(f"{env}={str(api_key).strip()}")
-            with open(CONFIG, "w", encoding="utf-8") as f:
-                f.write("\n".join(kept) + "\n")
-        except OSError:
-            pass
+        set_config_env_value(env, str(api_key).strip(), config_path=CONFIG, update_environ=True)
     rows = custom_providers()
     rows[clean_id] = {
         "label": str(label or clean_id)[:60],

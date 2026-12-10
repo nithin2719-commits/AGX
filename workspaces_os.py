@@ -38,11 +38,12 @@ def _state_dir():
 # ================================================================== A. DEVELOPMENT WORKSPACE
 def _resolve_repo(path=None, project=None):
     if project:
-        p = agent.proj_by_name(project) if hasattr(agent, "proj_by_name") else None
-        if not p:
-            cand = os.path.join(agent.PROJECTS, re.sub(r"[^a-z0-9_-]", "", project.lower()), "files")
-            if os.path.isdir(cand):
-                return cand
+        p = agent.get_project(project) if hasattr(agent, "get_project") else None
+        if isinstance(p, dict) and p.get("path") and os.path.isdir(p["path"]):
+            return p["path"]
+        cand = os.path.join(agent.PROJECTS, re.sub(r"[^a-z0-9_-]", "", project.lower()), "files")
+        if os.path.isdir(cand):
+            return cand
     cand = os.path.abspath(os.path.expanduser(path)) if path else BASE
     return cand if os.path.isdir(cand) else BASE
 

@@ -472,10 +472,13 @@ def _resolve_project_root(project, root=None):
     if project and os.path.isdir(project):
         return os.path.abspath(project)
     try:
-        import projects as _proj_mod
-        loc = _proj_mod.locate(str(project or ""))
-        if loc and os.path.isdir(loc):
-            return os.path.abspath(loc)
+        import agent as _ag
+        rec = _ag.get_project(str(project or "")) if hasattr(_ag, "get_project") else None
+        if isinstance(rec, dict) and rec.get("path") and os.path.isdir(rec["path"]):
+            return os.path.abspath(rec["path"])
+        proj_files = os.path.join(getattr(_ag, "PROJECTS", ""), str(project or "").strip(), "files")
+        if proj_files and os.path.isdir(proj_files):
+            return os.path.abspath(proj_files)
     except Exception:
         pass
     cand = os.path.join(BASE, str(project or "").strip())

@@ -95,44 +95,28 @@ DATA_RE = re.compile(r"^data:image/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\s]+
 CGNAT = ipaddress.ip_network("100.64.0.0/10")        # Tailscale addresses
 
 
-def _public(host):
-    """True only if every address the name resolves to is on the public
-    internet, so an image URL cannot reach this machine, the LAN or the
-    tailnet. (Reviewed with Antigravity: server-side fetches are SSRF.)"""
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (OSError, UnicodeError):
-        return False
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
-                or ip.is_unspecified or (ip.version == 4 and ip in CGNAT)):
-            return False
-    return bool(infos)
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):
-        return None                      # every hop is checked by _fetch instead
+from agx_env.core.net import NoRedirectHandler as _NoRedirect, http_fetch_public as _net_fetch, is_public_host as _public
 
 
 def _fetch(url):
-    opener = urllib.request.build_opener(_NoRedirect)
-    for _ in range(4):
-        u = urllib.parse.urlsplit(url)
-        if u.scheme not in ("http", "https") or not u.hostname or not _public(u.hostname):
+    try:
+        _status, _headers, body, _final_url = _net_fetch(
+            url,
+            timeout=20.0,
+            max_bytes=MAX_IMG + 1,
+            max_hops=4,
+            headers={"User-Agent": "AGX/4.0"},
+        )
+        return body
+    except urllib.error.HTTPError as e:
+        raise ApiError(400, f"could not fetch the image (HTTP {e.code})")
+    except (OSError, ValueError) as e:
+        msg = str(e)
+        if "exceeded max_bytes" in msg:
+            return b"0" * (MAX_IMG + 1)
+        if "non-public" in msg or "disallowed" in msg or "userinfo" in msg:
             raise ApiError(400, "image URLs must point at a public http(s) address")
-        try:
-            with opener.open(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0"}), timeout=20) as r:
-                return r.read(MAX_IMG + 1)
-        except urllib.error.HTTPError as e:
-            if e.code in (301, 302, 303, 307, 308) and e.headers.get("Location"):
-                url = urllib.parse.urljoin(url, e.headers["Location"])
-                continue
-            raise ApiError(400, f"could not fetch the image (HTTP {e.code})")
-        except (OSError, ValueError):
-            raise ApiError(400, "could not fetch the image")
-    raise ApiError(400, "could not fetch the image (too many redirects)")
+        raise ApiError(400, "could not fetch the image")
 
 
 def _data_url(url):
@@ -353,5 +337,14 @@ def health():
     for t in TIERS:
         p, m = providers.pick(t)
         tiers[t] = f"{p}/{m}" if p else ""
-    return {"ok": True, "providers": rows, "tiers": tiers,
-            "images": {e["id"]: e["ready"] and not e["resting"] for e in images.engines()}}
+    ready_cnt = sum(1 for v in rows.values() if v)
+    open_cnt = sum(1 for p in PROVIDERS if rows.get(p) and providers.circuit_open(p))
+    status_val = "unavailable" if ready_cnt == 0 else ("degraded" if open_cnt > 0 or not tiers.get("small") else "healthy")
+    return {
+        "ok": status_val == "healthy",
+        "status": status_val,
+        "version": "4.0.0",
+        "providers": rows,
+        "tiers": tiers,
+        "images": {e["id"]: e["ready"] and not e["resting"] for e in images.engines()},
+    }
