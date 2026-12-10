@@ -22,7 +22,7 @@ cd /tmp/agx-work
 export AGX_STATE_DIR=/tmp/agx-work/state
 
 if [ "$TARGET_DISTRO" = "arch" ]; then
-  pacman -Sy --noconfirm --needed python python-pip sqlite ca-certificates
+  pacman -Syu --noconfirm --needed python python-pip sqlite ca-certificates
   bash installers/arch/install.sh
 elif [ "$TARGET_DISTRO" = "debian" ]; then
   apt-get update -qq

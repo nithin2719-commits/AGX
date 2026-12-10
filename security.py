@@ -43,13 +43,15 @@ from agx_env.core.security import (
     wrap_untrusted,
 )
 
+from agx_env.core import events as _core_events
+
 BASE = os.path.dirname(os.path.realpath(__file__))
 STATE = state_dir(BASE)
 
-_CANCEL_LOCK = threading.Lock()
-_CANCELLED: dict[str, str] = {}
-_EVENT_LOCK = threading.Lock()
-_EVENT_SUBS: list = []
+_CANCEL_LOCK = _core_events._CANCEL_LOCK
+_CANCELLED = _core_events._CANCELLED_MEM
+_EVENT_LOCK = _core_events._SUBS_LOCK
+_EVENT_SUBS = _core_events._OS_SUBS
 _EVENT_SEQ = 0
 
 
