@@ -18,7 +18,7 @@
 
 <br>
 
-[Quick Start](#quick-start) · [Architecture](#architecture) · [Web Deck &amp; TUI](#web-system-deck--terminal-tui) · [Agent OS](#multi-agent-os--persistence) · [Local Voice](#real-time-local-voice) · [Providers &amp; /v1 API](#providers-v1-api--image-engines) · [Developer Guide](#developer-guide) · [Security](#security-model) · [Docs](docs/)
+[Quick Start](#quick-start) · [Web Deck &amp; TUI](#web-system-deck--terminal-tui) · [Architecture](#architecture) · [Agent OS](#multi-agent-os--persistence) · [Local Voice](#real-time-local-voice) · [Providers &amp; /v1 API](#providers-v1-api--image-engines) · [Developer Guide](#developer-guide) · [Security](#security-model) · [Docs](docs/)
 
 <br><br>
 
@@ -62,6 +62,66 @@ open http://localhost:8765               # Home System Deck & Command Center (#/
 
 > [!TIP]
 > AGX works out of the box with **zero API keys** via local **Ollama** / **LocalAI**, **OpenCode Zen**, **OVHcloud**, **Pollinations**, and **Hugging Face Spaces**. Adding free keys in **Models &amp; keys** (`config.env`, `mode 600`) unlocks **NVIDIA NIM**, **OpenRouter**, **GitHub Models**, **Groq**, **Cerebras**, **Gemini**, **Hugging Face**, **Mistral**, **Z.ai**, and **ChatAnywhere**.
+
+---
+
+## Web System Deck & Terminal TUI
+
+The web interface (`http://localhost:8765`) layers translucent frosted glass directly over your live desktop wallpaper (`/wall.jpg` from HyDE/`awww`/`swww`), extracting wallpaper accents while sharing every chat, tool gate, and state file with the terminal.
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/v3/web-intro.png" alt="AGX Web 3D horizon and pixel-dust intro sequence"></td>
+<td width="50%"><img src="docs/assets/v3/home-deck.png" alt="AGX Web Home System Deck with live frosted wallpaper and 6 telemetry rings"></td>
+</tr>
+<tr>
+<td align="center"><b>Boot Telemetry Intro (<code>?intro=1</code>)</b><br>3D perspective grid &amp; ring lock-in checking Power, Crew, Phone, and Disk before dissolving into your wallpaper</td>
+<td align="center"><b>Home System Deck (<code>#/</code>)</b><br>Frosted glass over desktop wallpaper · 6 hardware rings · Sound/Crew/Phone row · <code>Ctrl+K</code> palette</td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/v3/web-chat.png" alt="AGX Web Chat with tool chips and syntax-highlighted Python code"></td>
+<td width="50%"><img src="docs/assets/v3/tui-home.png" alt="AGX 3.1.1 Terminal TUI in kitty"></td>
+</tr>
+<tr>
+<td align="center"><b>Unified Chat Workspace (<code>#/c/…</code>)</b><br>Tool execution pills (<code>repo_map</code>, <code>read_file</code>), fenced code runners, drag-and-drop PDF/file parsing &amp; <code>agx compare</code></td>
+<td align="center"><b>Terminal TUI (<code>agxtui.py</code>)</b><br>Full-screen Rich workspace · <code>Shift+Tab</code> modes · <code>@file</code> attach · kitty inline images · <code>/undo</code></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/v3/web-images.png" alt="AGX Web Image Studio and Gallery"></td>
+<td width="50%"><img src="docs/assets/v3/web-computer.png" alt="AGX Web Computer hardware telemetry and desktop controls"></td>
+</tr>
+<tr>
+<td align="center"><b>Image Studio &amp; Gallery (<code>#/images</code>)</b><br>11 free engines, 7 aspect ratios, FLUX.1 Kontext remix, Vary &amp; local JSON sidecars</td>
+<td align="center"><b>Computer &amp; Hyprland HUD (<code>#/computer</code>)</b><br>Segmented hardware meters, PipeWire/brightness sliders, power gates &amp; <code>hud.py</code> IPC telemetry</td>
+</tr>
+</table>
+
+### Coding Agent Engineering Highlights
+- **Modes &amp; Context Control**: Cycle `ask` (confirm edits/commands), `auto` (auto-apply edits with diff display; always gates commands), and `plan` (strictly read-only) via <kbd>Shift</kbd>+<kbd>Tab</kbd> or `/mode`; tunes step budget (`AGX_STEPS=40`) and rolling tool-output compaction (`AGX_CONTEXT_CHARS`).
+- **Codebase Intelligence &amp; Verification**: `repo_map` generates an AST symbol outline across 20+ languages (`/map`, respecting `.gitignore`); `checks.py` validates Python, JSON, TOML, YAML, HTML, shell, and JS syntax after every `edit_file`/`write_file` and feeds failures straight back to the loop.
+- **Sandboxed Execution &amp; Artifacts**: `run_code` executes Python, JS, Bash, C, C++, Java, Go, and Rust inside `bwrap --unshare-net`; generated fenced code blocks save as numbered artifacts (`/artifacts`, `/run 1`, `/show 1`, `/write 1`), and `/undo` restores automatic pre-edit backups.
+
+<details>
+<summary><b>Reference: TUI Command Palette, 24 Tools, 31 Skills &amp; CLI Commands</b></summary>
+
+<p align="center"><img src="docs/assets/v3/tui-commands.png" alt="AGX 3.1.1 Terminal TUI slash-command palette" width="100%"></p>
+
+- **24 Tools (`agent.py`)**: `repo_map`, `list_files`, `read_file` (with `fileanalyze.py` for PDF, ZIP/TAR, DOCX/XLSX/PPTX/ODF, CSV/HTML, SQLite, binaries), `search_files` (ripgrep + Python fallback), `find_files`, `edit_file`, `write_file`, `make_dir`, `run_command`, `run_code`, `web_search`, `read_url`, `browser`, `knowledge_search`, `trend_watch`, `search_chats`, `delegate` (up to 3 parallel read-only helpers), `crew_run`, `remember`, `project_note`, `computer`, `todo`, `use_skill`, `make_skill` (`~/.agx/skills`).
+- **31 Skills (`skills/*/SKILL.md`)**: `api-design`, `browser-automation`, `code-review`, `commit`, `data`, `debug`, `deep-research`, `diagram`, `docker`, `docs`, `explain`, `git`, `github-deep-research`, `interview`, `learn`, `math`, `mcq`, `notes`, `perf`, `plan`, `project`, `refactor`, `regex`, `research`, `shell`, `sql`, `study`, `translate`, `webapp`, `write-tests`, `writing`.
+- **CLI Utilities**:
+  ```bash
+  agx -c                                    # resume last conversation in its project
+  git diff | agx -m code "review this"      # pipe diffs/logs directly into a task-routed prompt
+  agx exec --yes "fix failing tests"        # CI/headless mode (--auto, --yes, --plan, --json)
+  agx sandbox main.c "input"                # run local file in bwrap --unshare-net
+  agx see screenshot.png "audit layout"     # vision analysis
+  agx remix photo.jpg "make it night"       # FLUX.1 Kontext image edit (vision+FLUX fallback)
+  agx compare "explain quicksort"           # benchmark up to 4 models side by side
+  agx hud [--gui]                           # Hyprland IPC snapshot JSON or floating tactical window
+  AGX_URL=https://host.ts.net AGX_TOKEN=... agx   # attach TUI to remote Tailscale AGX
+  ```
+
+</details>
 
 ---
 
@@ -131,66 +191,6 @@ flowchart TB
 | **Memory &amp; Knowledge** | `memory_os.py`, `knowledge.py`, `trends.py`, `localsearch.py` | SQLite `WAL` + `FTS5` memory (6 scopes, secret-scrubbed, atomic backup/restore), local chunked RAG, SearXNG/HN/GitHub/arXiv radar |
 | **Automation &amp; Remote** | `browser.py`, `extension/`, `mcpclient.py`, `mcp.py`, `routines.py`, `watchers.py`, `rc.py`, `tgbot.py`, `tgformat.py`, `wabot.py`, `wa/` | Playwright + Chrome MV3 extension, stdio MCP client, natural-language routines, folder watchers, terminal remote control, Telegram &amp; WhatsApp QR gateways |
 | **Security &amp; Git Crew** | `security.py`, `router.py`, `planner.py`, `roles.py`, `*.sh`, `systemd/` | Unified policy gate, secret redaction, prompt-injection wrapping, audit log, 3-round Claude ↔ `agy` meetings, `flock` workers, systemd timers |
-
-</details>
-
----
-
-## Web System Deck & Terminal TUI
-
-The web interface (`http://localhost:8765`) layers translucent frosted glass directly over your live desktop wallpaper (`/wall.jpg` from HyDE/`awww`/`swww`), extracting wallpaper accents while sharing every chat, tool gate, and state file with the terminal.
-
-<table>
-<tr>
-<td width="50%"><img src="docs/assets/v3/web-intro.png" alt="AGX Web 3D horizon and pixel-dust intro sequence"></td>
-<td width="50%"><img src="docs/assets/v3/home-deck.png" alt="AGX Web Home System Deck with live frosted wallpaper and 6 telemetry rings"></td>
-</tr>
-<tr>
-<td align="center"><b>Boot Telemetry Intro (<code>?intro=1</code>)</b><br>3D perspective grid &amp; ring lock-in checking Power, Crew, Phone, and Disk before dissolving into your wallpaper</td>
-<td align="center"><b>Home System Deck (<code>#/</code>)</b><br>Frosted glass over desktop wallpaper · 6 hardware rings · Sound/Crew/Phone row · <code>Ctrl+K</code> palette</td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/assets/v3/web-chat.png" alt="AGX Web Chat with tool chips and syntax-highlighted Python code"></td>
-<td width="50%"><img src="docs/assets/v3/tui-home.png" alt="AGX 3.1.1 Terminal TUI in kitty"></td>
-</tr>
-<tr>
-<td align="center"><b>Unified Chat Workspace (<code>#/c/…</code>)</b><br>Tool execution pills (<code>repo_map</code>, <code>read_file</code>), fenced code runners, drag-and-drop PDF/file parsing &amp; <code>agx compare</code></td>
-<td align="center"><b>Terminal TUI (<code>agxtui.py</code>)</b><br>Full-screen Rich workspace · <code>Shift+Tab</code> modes · <code>@file</code> attach · kitty inline images · <code>/undo</code></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/assets/v3/web-images.png" alt="AGX Web Image Studio and Gallery"></td>
-<td width="50%"><img src="docs/assets/v3/web-computer.png" alt="AGX Web Computer hardware telemetry and desktop controls"></td>
-</tr>
-<tr>
-<td align="center"><b>Image Studio &amp; Gallery (<code>#/images</code>)</b><br>11 free engines, 7 aspect ratios, FLUX.1 Kontext remix, Vary &amp; local JSON sidecars</td>
-<td align="center"><b>Computer &amp; Hyprland HUD (<code>#/computer</code>)</b><br>Segmented hardware meters, PipeWire/brightness sliders, power gates &amp; <code>hud.py</code> IPC telemetry</td>
-</tr>
-</table>
-
-### Coding Agent Engineering Highlights
-- **Modes &amp; Context Control**: Cycle `ask` (confirm edits/commands), `auto` (auto-apply edits with diff display; always gates commands), and `plan` (strictly read-only) via <kbd>Shift</kbd>+<kbd>Tab</kbd> or `/mode`; tunes step budget (`AGX_STEPS=40`) and rolling tool-output compaction (`AGX_CONTEXT_CHARS`).
-- **Codebase Intelligence &amp; Verification**: `repo_map` generates an AST symbol outline across 20+ languages (`/map`, respecting `.gitignore`); `checks.py` validates Python, JSON, TOML, YAML, HTML, shell, and JS syntax after every `edit_file`/`write_file` and feeds failures straight back to the loop.
-- **Sandboxed Execution &amp; Artifacts**: `run_code` executes Python, JS, Bash, C, C++, Java, Go, and Rust inside `bwrap --unshare-net`; generated fenced code blocks save as numbered artifacts (`/artifacts`, `/run 1`, `/show 1`, `/write 1`), and `/undo` restores automatic pre-edit backups.
-
-<details>
-<summary><b>Reference: TUI Command Palette, 24 Tools, 31 Skills &amp; CLI Commands</b></summary>
-
-<p align="center"><img src="docs/assets/v3/tui-commands.png" alt="AGX 3.1.1 Terminal TUI slash-command palette" width="100%"></p>
-
-- **24 Tools (`agent.py`)**: `repo_map`, `list_files`, `read_file` (with `fileanalyze.py` for PDF, ZIP/TAR, DOCX/XLSX/PPTX/ODF, CSV/HTML, SQLite, binaries), `search_files` (ripgrep + Python fallback), `find_files`, `edit_file`, `write_file`, `make_dir`, `run_command`, `run_code`, `web_search`, `read_url`, `browser`, `knowledge_search`, `trend_watch`, `search_chats`, `delegate` (up to 3 parallel read-only helpers), `crew_run`, `remember`, `project_note`, `computer`, `todo`, `use_skill`, `make_skill` (`~/.agx/skills`).
-- **31 Skills (`skills/*/SKILL.md`)**: `api-design`, `browser-automation`, `code-review`, `commit`, `data`, `debug`, `deep-research`, `diagram`, `docker`, `docs`, `explain`, `git`, `github-deep-research`, `interview`, `learn`, `math`, `mcq`, `notes`, `perf`, `plan`, `project`, `refactor`, `regex`, `research`, `shell`, `sql`, `study`, `translate`, `webapp`, `write-tests`, `writing`.
-- **CLI Utilities**:
-  ```bash
-  agx -c                                    # resume last conversation in its project
-  git diff | agx -m code "review this"      # pipe diffs/logs directly into a task-routed prompt
-  agx exec --yes "fix failing tests"        # CI/headless mode (--auto, --yes, --plan, --json)
-  agx sandbox main.c "input"                # run local file in bwrap --unshare-net
-  agx see screenshot.png "audit layout"     # vision analysis
-  agx remix photo.jpg "make it night"       # FLUX.1 Kontext image edit (vision+FLUX fallback)
-  agx compare "explain quicksort"           # benchmark up to 4 models side by side
-  agx hud [--gui]                           # Hyprland IPC snapshot JSON or floating tactical window
-  AGX_URL=https://host.ts.net AGX_TOKEN=... agx   # attach TUI to remote Tailscale AGX
-  ```
 
 </details>
 
