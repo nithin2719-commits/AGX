@@ -689,7 +689,6 @@ class TestAGX31RealtimeVoiceAndReliability(unittest.TestCase):
     # ------------------------------------------------------------ AGX 3.1.1 Audit Hardening Regressions
     def test_13_audit_hardening_regressions(self):
         import api
-        import faster_whisper
 
         # 1. VoiceSessionManager.transition on unknown session ID must not deadlock (RLock)
         t_res = {}
@@ -825,8 +824,14 @@ class TestAGX31RealtimeVoiceAndReliability(unittest.TestCase):
             f.write(b"0" * 16)
         voice.set_voice_config({"model_storage_path": self.tmp, "whisper_model": "small.en", "device": "cuda"})
         providers.register_vram_allocation("voice_stt", "stale", 650, device="cuda")
-        with mock.patch.object(providers, "ensure_vram_headroom", return_value={"gpu_present": True, "device_recommendation": "cuda", "ok": True, "free_mb": 6000, "unloaded": []}), \
-             mock.patch.object(faster_whisper, "WhisperModel", side_effect=RuntimeError("boom")):
+        try:
+            import faster_whisper as fw_mod
+        except ImportError:
+            import types
+            fw_mod = types.ModuleType("faster_whisper")
+        with mock.patch.dict(sys.modules, {"faster_whisper": fw_mod}), \
+             mock.patch.object(providers, "ensure_vram_headroom", return_value={"gpu_present": True, "device_recommendation": "cuda", "ok": True, "free_mb": 6000, "unloaded": []}), \
+             mock.patch.object(fw_mod, "WhisperModel", side_effect=RuntimeError("boom"), create=True):
             with self.assertRaises(RuntimeError):
                 voice._load_whisper_model("small.en")
         self.assertNotIn("voice_stt", providers.vram_allocations()["components"])

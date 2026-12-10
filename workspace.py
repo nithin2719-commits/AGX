@@ -1520,9 +1520,15 @@ def voice_status(_body):
     return {"ok": True, **voice.status()}
 
 
-def voice_health(_body):
+def _voice_health_payload():
     import voice
-    return {"ok": True, **voice.health_check()}
+    health = voice.health_check()
+    ready = bool(health.get("ok"))
+    return {**health, "ok": True, "ready": ready}
+
+
+def voice_health(_body):
+    return _voice_health_payload()
 
 
 def voice_models(_body):
@@ -2379,7 +2385,7 @@ def os_voice(body):
     if op == "execute":
         return voice.voice_execute(str(body.get("text") or ""), project=body.get("project"), session_id=body.get("session_id"))
     if op == "health":
-        return {"ok": True, **voice.health_check()}
+        return _voice_health_payload()
     if op == "models":
         return {"ok": True, **voice.model_status()}
     if op == "warmup":

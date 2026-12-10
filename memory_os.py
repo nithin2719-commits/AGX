@@ -4,12 +4,59 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 
 import security
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SCOPES = ("preference", "project", "agent", "task", "conversation", "note")
+
+_LOCK_GUARD = threading.Lock()
+_DB_LOCKS = {}
+_INITIALIZED_DBS = {}  # canonical_path -> (st_dev, st_ino)
+
+_SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope TEXT NOT NULL,
+    subject TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '[]',
+    importance REAL NOT NULL DEFAULT 1.0,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    superseded_by INTEGER DEFAULT NULL,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    access_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS task_contexts (
+    session_id TEXT PRIMARY KEY,
+    project TEXT NOT NULL DEFAULT '',
+    run_id TEXT NOT NULL DEFAULT '',
+    goal TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    state_json TEXT NOT NULL DEFAULT '{}',
+    updated_at REAL NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    content, subject, tags, content='memories', content_rowid='id'
+);
+CREATE TRIGGER IF NOT EXISTS mem_ai AFTER INSERT ON memories BEGIN
+    INSERT INTO memories_fts(rowid, content, subject, tags)
+    VALUES (new.id, new.content, new.subject, new.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS mem_ad AFTER DELETE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, subject, tags)
+    VALUES ('delete', old.id, old.content, old.subject, old.tags);
+END;
+CREATE TRIGGER IF NOT EXISTS mem_au AFTER UPDATE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, content, subject, tags)
+    VALUES ('delete', old.id, old.content, old.subject, old.tags);
+    INSERT INTO memories_fts(rowid, content, subject, tags)
+    VALUES (new.id, new.content, new.subject, new.tags);
+END;
+"""
 
 
 def _db_path():
@@ -24,66 +71,81 @@ def _db_path():
     return os.path.join(state, "memory_os.db")
 
 
+def _canonical_db_path(path=None):
+    return os.path.abspath(path or _db_path())
+
+
+def _db_lock(path=None):
+    key = _canonical_db_path(path)
+    with _LOCK_GUARD:
+        lk = _DB_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _DB_LOCKS[key] = lk
+        return lk
+
+
+def _invalidate_init(path=None):
+    key = _canonical_db_path(path)
+    with _LOCK_GUARD:
+        _INITIALIZED_DBS.pop(key, None)
+
+
+def _run_write(path, fn):
+    """Serialize in-process SQLite writes per DB path and retry transient external busy locks."""
+    lock = _db_lock(path)
+    deadline = time.monotonic() + 10.0
+    delay = 0.01
+    while True:
+        with lock:
+            try:
+                return fn()
+            except sqlite3.OperationalError as e:
+                msg = str(e).lower()
+                if ("locked" not in msg and "busy" not in msg) or time.monotonic() >= deadline:
+                    raise
+        time.sleep(delay)
+        delay = min(delay * 1.5, 0.1)
+
+
+def _ensure_schema(target):
+    with _db_lock(target):
+        try:
+            st = os.stat(target)
+            if _INITIALIZED_DBS.get(target) == (st.st_dev, st.st_ino):
+                return
+        except FileNotFoundError:
+            pass
+        conn = sqlite3.connect(target, timeout=30)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout=15000;")
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            conn.executescript(_SCHEMA_SQL)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+            if "superseded_by" not in cols:
+                conn.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER DEFAULT NULL")
+            conn.commit()
+            st = os.stat(target)
+            _INITIALIZED_DBS[target] = (st.st_dev, st.st_ino)
+        finally:
+            conn.close()
+
+
 def _open(path=None):
-    target = path or _db_path()
-    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
-    conn = sqlite3.connect(target, timeout=15)
+    target = _canonical_db_path(path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    _ensure_schema(target)
+    conn = sqlite3.connect(target, timeout=30)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA busy_timeout=15000;")
         conn.execute("PRAGMA foreign_keys=ON;")
     except sqlite3.DatabaseError:
         conn.close()
         raise
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS memories (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            scope TEXT NOT NULL,
-            subject TEXT NOT NULL DEFAULT '',
-            content TEXT NOT NULL,
-            tags TEXT NOT NULL DEFAULT '[]',
-            importance REAL NOT NULL DEFAULT 1.0,
-            pinned INTEGER NOT NULL DEFAULT 0,
-            superseded_by INTEGER DEFAULT NULL,
-            created_at REAL NOT NULL,
-            updated_at REAL NOT NULL,
-            access_count INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS task_contexts (
-            session_id TEXT PRIMARY KEY,
-            project TEXT NOT NULL DEFAULT '',
-            run_id TEXT NOT NULL DEFAULT '',
-            goal TEXT NOT NULL DEFAULT '',
-            summary TEXT NOT NULL DEFAULT '',
-            state_json TEXT NOT NULL DEFAULT '{}',
-            updated_at REAL NOT NULL
-        );
-        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-            content, subject, tags, content='memories', content_rowid='id'
-        );
-        CREATE TRIGGER IF NOT EXISTS mem_ai AFTER INSERT ON memories BEGIN
-            INSERT INTO memories_fts(rowid, content, subject, tags)
-            VALUES (new.id, new.content, new.subject, new.tags);
-        END;
-        CREATE TRIGGER IF NOT EXISTS mem_ad AFTER DELETE ON memories BEGIN
-            INSERT INTO memories_fts(memories_fts, rowid, content, subject, tags)
-            VALUES ('delete', old.id, old.content, old.subject, old.tags);
-        END;
-        CREATE TRIGGER IF NOT EXISTS mem_au AFTER UPDATE ON memories BEGIN
-            INSERT INTO memories_fts(memories_fts, rowid, content, subject, tags)
-            VALUES ('delete', old.id, old.content, old.subject, old.tags);
-            INSERT INTO memories_fts(rowid, content, subject, tags)
-            VALUES (new.id, new.content, new.subject, new.tags);
-        END;
-        """
-    )
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
-    if "superseded_by" not in cols:
-        conn.execute("ALTER TABLE memories ADD COLUMN superseded_by INTEGER DEFAULT NULL")
-        conn.commit()
     return conn
 
 
@@ -117,42 +179,47 @@ def add_memory(content, scope="note", subject="", tags=None, importance=1.0, pin
     subj = security.redact_secrets(str(subject or "")[:120]).strip()
     tag_list = [re.sub(r"[^a-zA-Z0-9_.\-]", "", str(t)) for t in (tags or []) if str(t).strip()][:12]
     now = time.time()
-    superseded = []
-    conn = _open(db_path)
-    try:
-        dup = conn.execute(
-            "SELECT id FROM memories WHERE scope = ? AND subject = ? AND content = ? AND superseded_by IS NULL",
-            (sc, subj, clean),
-        ).fetchone()
-        if dup:
-            return {"ok": True, "id": dup["id"], "duplicate": True, "superseded": []}
-        cur = conn.execute(
-            "INSERT INTO memories (scope, subject, content, tags, importance, pinned, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (sc, subj, clean, json.dumps(tag_list), max(0.1, min(float(importance), 5.0)), int(bool(pinned)), now, now),
-        )
-        mid = cur.lastrowid
-        if resolve_conflicts:
-            ckey, cval = _conflict_key(clean)
-            if ckey:
-                prev_rows = conn.execute(
-                    "SELECT id, content FROM memories WHERE id != ? AND scope = ? AND subject = ? AND superseded_by IS NULL",
-                    (mid, sc, subj),
-                ).fetchall()
-                for pr in prev_rows:
-                    pkey, pval = _conflict_key(pr["content"])
-                    if pkey == ckey and pval.lower() != cval.lower():
-                        superseded.append(pr["id"])
-                        conn.execute(
-                            "UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ?",
-                            (mid, now, pr["id"]),
-                        )
-        conn.commit()
-    finally:
-        conn.close()
-    if superseded:
-        security.audit_event("memory_conflict_resolved", {"scope": sc, "subject": subj, "new_id": mid, "superseded": superseded}, ok=True, actor="memory_os")
-    return {"ok": True, "id": mid, "scope": sc, "subject": subj, "content": clean, "superseded": superseded}
+
+    def _write():
+        superseded = []
+        conn = _open(db_path)
+        try:
+            dup = conn.execute(
+                "SELECT id FROM memories WHERE scope = ? AND subject = ? AND content = ? AND superseded_by IS NULL",
+                (sc, subj, clean),
+            ).fetchone()
+            if dup:
+                return {"ok": True, "id": dup["id"], "duplicate": True, "superseded": []}
+            cur = conn.execute(
+                "INSERT INTO memories (scope, subject, content, tags, importance, pinned, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (sc, subj, clean, json.dumps(tag_list), max(0.1, min(float(importance), 5.0)), int(bool(pinned)), now, now),
+            )
+            mid = cur.lastrowid
+            if resolve_conflicts:
+                ckey, cval = _conflict_key(clean)
+                if ckey:
+                    prev_rows = conn.execute(
+                        "SELECT id, content FROM memories WHERE id != ? AND scope = ? AND subject = ? AND superseded_by IS NULL",
+                        (mid, sc, subj),
+                    ).fetchall()
+                    for pr in prev_rows:
+                        pkey, pval = _conflict_key(pr["content"])
+                        if pkey == ckey and pval.lower() != cval.lower():
+                            superseded.append(pr["id"])
+                            conn.execute(
+                                "UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ?",
+                                (mid, now, pr["id"]),
+                            )
+            conn.commit()
+            return {"ok": True, "id": mid, "scope": sc, "subject": subj, "content": clean, "superseded": superseded}
+        finally:
+            conn.close()
+
+    res = _run_write(db_path, _write)
+    if res.get("superseded"):
+        security.audit_event("memory_conflict_resolved", {"scope": sc, "subject": subj, "new_id": res["id"], "superseded": res["superseded"]}, ok=True, actor="memory_os")
+    return res
 
 
 def list_memories(scope=None, subject=None, limit=50, include_superseded=False, db_path=None):
@@ -201,37 +268,42 @@ def _row_dict(r):
 
 def edit_memory(mem_id, content=None, scope=None, subject=None, tags=None, pinned=None, importance=None, db_path=None):
     """Edit an existing memory record cleanly (re-applying secret scrubbing)."""
-    conn = _open(db_path)
-    try:
-        row = conn.execute("SELECT * FROM memories WHERE id = ?", (int(mem_id),)).fetchone()
-        if not row:
-            return {"ok": False, "error": "memory not found"}
-        new_content = security.redact_secrets(re.sub(r"\s+", " ", content.strip())[:2000]) if content is not None else row["content"]
-        new_scope = str(scope).lower() if scope in SCOPES else row["scope"]
-        new_subj = security.redact_secrets(str(subject)[:120]) if subject is not None else row["subject"]
-        new_tags = json.dumps([str(t)[:30] for t in tags[:12]]) if tags is not None else row["tags"]
-        new_pin = int(bool(pinned)) if pinned is not None else row["pinned"]
-        new_imp = max(0.1, min(float(importance), 5.0)) if importance is not None else row["importance"]
-        conn.execute(
-            "UPDATE memories SET content=?, scope=?, subject=?, tags=?, pinned=?, importance=?, updated_at=? WHERE id=?",
-            (new_content, new_scope, new_subj, new_tags, new_pin, new_imp, time.time(), int(mem_id)),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    return {"ok": True, "id": int(mem_id), "content": new_content}
+    def _write():
+        conn = _open(db_path)
+        try:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (int(mem_id),)).fetchone()
+            if not row:
+                return {"ok": False, "error": "memory not found"}
+            new_content = security.redact_secrets(re.sub(r"\s+", " ", content.strip())[:2000]) if content is not None else row["content"]
+            new_scope = str(scope).lower() if scope in SCOPES else row["scope"]
+            new_subj = security.redact_secrets(str(subject)[:120]) if subject is not None else row["subject"]
+            new_tags = json.dumps([str(t)[:30] for t in tags[:12]]) if tags is not None else row["tags"]
+            new_pin = int(bool(pinned)) if pinned is not None else row["pinned"]
+            new_imp = max(0.1, min(float(importance), 5.0)) if importance is not None else row["importance"]
+            conn.execute(
+                "UPDATE memories SET content=?, scope=?, subject=?, tags=?, pinned=?, importance=?, updated_at=? WHERE id=?",
+                (new_content, new_scope, new_subj, new_tags, new_pin, new_imp, time.time(), int(mem_id)),
+            )
+            conn.commit()
+            return {"ok": True, "id": int(mem_id), "content": new_content}
+        finally:
+            conn.close()
+
+    return _run_write(db_path, _write)
 
 
 def delete_memory(mem_id, db_path=None):
     """Delete a memory entry by ID."""
-    conn = _open(db_path)
-    try:
-        cur = conn.execute("DELETE FROM memories WHERE id = ?", (int(mem_id),))
-        conn.commit()
-        deleted = cur.rowcount > 0
-    finally:
-        conn.close()
-    return {"ok": deleted, "id": int(mem_id)}
+    def _write():
+        conn = _open(db_path)
+        try:
+            cur = conn.execute("DELETE FROM memories WHERE id = ?", (int(mem_id),))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+    return {"ok": _run_write(db_path, _write), "id": int(mem_id)}
 
 
 def search_memory(query, scope=None, subject=None, limit=12, include_superseded=False, db_path=None):
@@ -281,12 +353,19 @@ def search_memory(query, scope=None, subject=None, limit=12, include_superseded=
             sql += " ORDER BY pinned DESC, updated_at DESC LIMIT ?"
             lparams.append(max(limit * 2, 20))
             rows = conn.execute(sql, lparams).fetchall()
-        ids = [r["id"] for r in rows[:limit]]
-        if ids:
-            conn.executemany("UPDATE memories SET access_count = access_count + 1 WHERE id = ?", [(i,) for i in ids])
-            conn.commit()
     finally:
         conn.close()
+    ids = [r["id"] for r in rows[:limit]]
+    if ids:
+        def _bump():
+            wconn = _open(db_path)
+            try:
+                wconn.executemany("UPDATE memories SET access_count = access_count + 1 WHERE id = ?", [(i,) for i in ids])
+                wconn.commit()
+            finally:
+                wconn.close()
+
+        _run_write(db_path, _bump)
     now = time.time()
     scored = []
     for r in rows:
@@ -477,18 +556,22 @@ def save_task_context(session_id, project="", goal="", summary="", next_steps=No
         "artifacts": list(artifacts or [])[:20],
     })
     now = time.time()
-    conn = _open(db_path)
-    try:
-        conn.execute(
-            "INSERT INTO task_contexts (session_id, project, run_id, goal, summary, state_json, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(session_id) DO UPDATE SET project=excluded.project, run_id=excluded.run_id, "
-            "goal=excluded.goal, summary=excluded.summary, state_json=excluded.state_json, updated_at=excluded.updated_at",
-            (sid, str(project or ""), str(run_id or ""), clean_goal, clean_summary, json.dumps(payload), now),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+
+    def _write_ctx():
+        conn = _open(db_path)
+        try:
+            conn.execute(
+                "INSERT INTO task_contexts (session_id, project, run_id, goal, summary, state_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(session_id) DO UPDATE SET project=excluded.project, run_id=excluded.run_id, "
+                "goal=excluded.goal, summary=excluded.summary, state_json=excluded.state_json, updated_at=excluded.updated_at",
+                (sid, str(project or ""), str(run_id or ""), clean_goal, clean_summary, json.dumps(payload), now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    _run_write(db_path, _write_ctx)
     if clean_goal or clean_summary:
         add_memory(
             f"session_{sid}: goal={clean_goal}; summary={clean_summary[:400]}",
@@ -592,8 +675,15 @@ def check_integrity(repair=False, db_path=None):
             fts_ok = False
             fts_err = str(fe)
             if repair:
-                conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
-                conn.commit()
+                def _rebuild():
+                    rconn = _open(target)
+                    try:
+                        rconn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
+                        rconn.commit()
+                    finally:
+                        rconn.close()
+
+                _run_write(target, _rebuild)
                 fts_ok = True
                 fts_err = "rebuilt"
         return {
@@ -619,7 +709,7 @@ def backup_memory(dest_path=None, db_path=None):
     tmp = dest_path + ".tmp"
     src = _open(src_path)
     try:
-        dst = sqlite3.connect(tmp, timeout=15)
+        dst = sqlite3.connect(tmp, timeout=30)
         try:
             src.backup(dst)
         finally:
@@ -636,18 +726,27 @@ def restore_memory(src_path, db_path=None):
         return {"ok": False, "error": f"backup not found: {src_path}"}
     target = db_path or _db_path()
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
-    src = sqlite3.connect(src_path, timeout=15)
-    try:
-        chk = src.execute("PRAGMA integrity_check;").fetchone()
-        if not chk or str(chk[0]).lower() != "ok":
-            return {"ok": False, "error": f"backup integrity check failed: {chk}"}
-        dst = sqlite3.connect(target, timeout=15)
+
+    def _restore():
+        src = sqlite3.connect(src_path, timeout=30)
         try:
-            src.backup(dst)
+            chk = src.execute("PRAGMA integrity_check;").fetchone()
+            if not chk or str(chk[0]).lower() != "ok":
+                return {"ok": False, "error": f"backup integrity check failed: {chk}"}
+            dst = sqlite3.connect(target, timeout=30)
+            try:
+                dst.execute("PRAGMA busy_timeout=15000;")
+                src.backup(dst)
+            finally:
+                dst.close()
         finally:
-            dst.close()
-    finally:
-        src.close()
+            src.close()
+        _invalidate_init(target)
+        return None
+
+    err = _run_write(target, _restore)
+    if err is not None:
+        return err
     check_integrity(repair=True, db_path=target)
     security.audit_event("memory_restored", {"src": src_path, "target": target}, ok=True, actor="memory_os", risk="medium")
     return {"ok": True, "restored_to": target, "from": src_path}
