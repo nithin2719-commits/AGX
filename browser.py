@@ -85,34 +85,34 @@ def graded(url):
 CGNAT = ipaddress.ip_network("100.64.0.0/10")        # Tailscale addresses
 
 
+from agx_env.core.locks import is_pid_alive as _is_pid_alive
+from agx_env.core.net import is_dangerous_scheme, is_public_host as _core_public_host
+
+
 def _public(host):
-    """Every address the name resolves to is on the public internet."""
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (OSError, UnicodeError):
-        return False
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
-                or ip.is_unspecified or (ip.version == 4 and ip in CGNAT)):
-            return False
-    return bool(infos)
+    """Every address the name resolves to is on the public internet (blocks disguised IPs & NAT64)."""
+    return _core_public_host(host)
 
 
 def off_limits(url):
     """Why AGX's browser stays away from url ('' when it may go there).
 
-    Pages on this machine, your LAN or your tailnet are off limits unless
-    AGX_BROWSER_LOCAL=1 (to test a web app you are building): a page the
-    assistant reads could otherwise steer it to your router, your local
-    services or AGX's own dashboard and carry what it saw back out in a link.
-    AGX's own dashboard is never opened."""
+    Blocks non-HTTP schemes (file://, javascript:, data:, chrome://) as well as localhost,
+    disguised IPv4 notations, LAN, metadata IPs, and tailnet hosts unless AGX_BROWSER_LOCAL=1."""
     try:
         u = urllib.parse.urlsplit(url or "")
     except ValueError:
         return "an address AGX cannot read"
-    if u.scheme not in ("http", "https") or not u.hostname:
+    raw = (url or "").strip()
+    if raw == "about:blank":
         return ""
+    scheme = (u.scheme or "").lower()
+    if is_dangerous_scheme(raw) or (scheme and scheme not in ("http", "https")):
+        return f"unsupported or unsafe URL scheme: {scheme}"
+    if scheme not in ("http", "https") or not u.hostname:
+        return "an address AGX cannot read"
+    if "@" in (u.netloc or "") or u.username or u.password:
+        return "userinfo in browser URL is disallowed"
     if _public(u.hostname):
         return ""
     try:
@@ -132,11 +132,31 @@ def site(url):
 
 
 def binaries():
-    """Every Chromium-family browser here, the one you chose (AGX_CHROMIUM) first."""
+    """Every Chromium-family browser here across Linux and Windows, AGX_CHROMIUM first."""
     out = []
-    for name in (os.environ.get("AGX_CHROMIUM", ""), "chromium", "google-chrome-stable", "google-chrome",
-                 "chromium-browser", "brave", "microsoft-edge-stable"):
-        path = shutil.which(name) if name else None
+    candidates = [
+        os.environ.get("AGX_CHROMIUM", ""),
+        "chromium",
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium-browser",
+        "brave",
+        "microsoft-edge-stable",
+        "msedge",
+    ]
+    if sys.platform == "win32":
+        for root_env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(root_env, "")
+            if base:
+                candidates.extend([
+                    os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"),
+                    os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                    os.path.join(base, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+                ])
+    for name in candidates:
+        if not name:
+            continue
+        path = name if os.path.isfile(name) else shutil.which(name)
         if path and os.path.realpath(path) not in [os.path.realpath(p) for p in out]:
             out.append(path)
     return out
@@ -160,14 +180,31 @@ def available():
 
 # ------------------------------------------------------------------ the shared Chromium process
 def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except (OSError, TypeError):
+    if not _is_pid_alive(pid):
         return False
     for p in _PROCS:                              # our own child that ended is a zombie until reaped
-        if p.pid == pid and p.poll() is not None:
+        if getattr(p, "pid", None) == pid and hasattr(p, "poll") and p.poll() is not None:
             return False
     return True
+
+
+def axtree_snapshot_script():
+    """Return compact DOM/ARIA accessibility tree JS extractor inspired by OpenUltron."""
+    return (
+        "(() => {"
+        "const out = [];"
+        "const els = document.querySelectorAll('a,button,input,select,textarea,[role],h1,h2,h3');"
+        "for (const el of els) {"
+        "if (out.length >= 120) break;"
+        "const r = el.getBoundingClientRect();"
+        "if (r.width <= 0 && r.height <= 0) continue;"
+        "const role = el.getAttribute('role') || el.tagName.toLowerCase();"
+        "const label = (el.getAttribute('aria-label') || el.innerText || el.placeholder || el.value || '').trim().slice(0, 80);"
+        "out.push({role, label, name: el.getAttribute('name') || '', disabled: !!el.disabled});"
+        "}"
+        "return out;"
+        "})()"
+    )
 
 
 def _run():
@@ -261,9 +298,25 @@ def _start(exe, env, show, port_file):
     else:
         args.append("--headless=new")
     args.append("about:blank")
+    from agx_env.platforms.process import Win32JobObject, kill_tree, popen_kwargs
+
     try:
-        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True, env=env, preexec_fn=None if show else _die_with_parent)
+        pk = popen_kwargs(hide_window=not show, new_group=True)
+        if not show and sys.platform.startswith("linux"):
+            pk["preexec_fn"] = _die_with_parent
+        proc = subprocess.Popen(
+            args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            **pk,
+        )
+        if sys.platform == "win32" and not show:
+            job = Win32JobObject()
+            if job.active:
+                job.assign_pid(proc.pid)
+                _PROCS.append(job)  # keep job handle alive until process exit
     except OSError:
         return None, None
     _PROCS.append(proc)                           # it outlives this call (and maybe this process)
@@ -279,15 +332,16 @@ def _start(exe, env, show, port_file):
             break
         time.sleep(0.1)
     try:
-        proc.kill()
-        proc.wait(2)
+        kill_tree(proc)
     except Exception:
         pass
     return None, None
 
 
 def stop():
-    """Close the shared Chromium."""
+    """Close the shared Chromium cleanly across Linux and Windows."""
+    from agx_env.platforms.process import kill_tree
+
     r = None
     try:
         with open(RUN) as f:
@@ -295,24 +349,9 @@ def stop():
     except (OSError, ValueError):
         pass
     if r and _alive(r.get("pid")):
-        try:
-            os.killpg(r["pid"], signal.SIGTERM)
-        except OSError:
-            try:
-                os.kill(r["pid"], signal.SIGTERM)
-            except OSError:
-                pass
-        for i in range(40):
-            if not _alive(r["pid"]):
-                break
-            if i == 20:                           # still there after 2 s
-                try:
-                    os.killpg(r["pid"], signal.SIGKILL)
-                except OSError:
-                    pass
-            time.sleep(0.1)
+        kill_tree(r["pid"])
         for p in _PROCS:                          # reap our own child
-            if p.pid == r["pid"]:
+            if getattr(p, "pid", None) == r["pid"]:
                 try:
                     p.wait(1)
                 except Exception:

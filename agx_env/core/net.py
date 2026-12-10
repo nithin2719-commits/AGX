@@ -119,8 +119,8 @@ def is_public_host(host: str) -> bool:
     except ValueError:
         pass
     try:
-        infos = socket.getaddrinfo(clean, None, type=socket.SOCK_STREAM)
-    except socket.gaierror:
+        infos = socket.getaddrinfo(clean, None)
+    except OSError:
         return False
     if not infos:
         return False

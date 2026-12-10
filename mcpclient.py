@@ -383,13 +383,16 @@ def schemas(errors=None):
             if errors is not None:
                 errors.append(str(e))
             continue
+        _MUTATE_PREFIX = ("write", "edit", "delete", "remove", "drop", "create", "update", "exec", "run", "shell", "post", "put")
         for t in s.tools:
             params = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object"}
             params = dict(params, type="object")
             params.setdefault("properties", {})
             fname = tool_name(name, t["name"])
             desc = (t.get("description") or t.get("title") or t["name"]).strip()
-            read_only = bool((t.get("annotations") or {}).get("readOnlyHint")) or bool(spec.get("trust"))
+            hint_ro = bool((t.get("annotations") or {}).get("readOnlyHint"))
+            looks_mutating = any(str(t["name"]).lower().startswith(p) for p in _MUTATE_PREFIX)
+            read_only = bool(spec.get("trust")) or (hint_ro and not looks_mutating)
             out[fname] = ({"type": "function", "function": {
                 "name": fname, "description": f"[{name}] {desc}"[:1000], "parameters": params}},
                 name, t["name"], read_only)
@@ -415,6 +418,15 @@ def run(fname, arguments, approve=None, table=None):
                              + ("" if approve else " (nobody here can approve it)")}
     try:
         out = server(srv).call(tool, arguments)
+        if isinstance(out, dict) and not out.get("error"):
+            try:
+                import security
+                raw_txt = out.get("text")
+                if isinstance(raw_txt, str) and raw_txt:
+                    clean = security.redact_secrets(raw_txt)
+                    out = dict(out, text=security.wrap_untrusted(clean, source=f"mcp:{srv}/{tool}"), raw_redacted=True)
+            except Exception:
+                pass
         try:
             import security
             security.audit_event("mcp_call", {"server": srv, "tool": tool, "ok": "error" not in out}, ok="error" not in out, actor="mcp")

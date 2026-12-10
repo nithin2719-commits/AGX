@@ -287,18 +287,14 @@ def search(query, project=None, root=None, top_k=6, auto_index=True):
             "score": score,
             "snippet": r["content"][:900],
         })
+    from agx_env.intelligence.knowledge_utils import dedupe_near_duplicates, rrf_fuse
+
     scored.sort(key=lambda x: x["score"], reverse=True)
     chroma_hits = _chroma_query(query, db_file, top_k=top_k)
     if chroma_hits:
-        by_key = {(h["path"], h["chunk"]): h for h in scored}
-        for ch in chroma_hits:
-            k = (ch["path"], ch["chunk"])
-            if k in by_key:
-                by_key[k]["score"] = round(by_key[k]["score"] + ch["score"], 4)
-            else:
-                scored.append(ch)
-        scored.sort(key=lambda x: x["score"], reverse=True)
-    return {"ok": True, "query": query, "hits": scored[:top_k]}
+        fused = rrf_fuse([scored, chroma_hits], top_k=top_k)
+        return {"ok": True, "query": query, "hits": fused}
+    return {"ok": True, "query": query, "hits": dedupe_near_duplicates(scored)[:top_k]}
 
 
 def _chroma_dir(db_file):

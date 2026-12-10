@@ -119,11 +119,22 @@ def scan(sys_metrics=None, gpu=None, workflows=None, personal_tasks=None):
     try:
         for rec in routines.list_all():
             reps = routines.reports(rec["slug"], 1)
-            if reps and reps[0].get("error"):
+            if not reps:
+                continue
+            r0 = reps[0]
+            if isinstance(r0, dict) and r0.get("error"):
                 add(f"rt_err_{rec['slug']}", "error", "routine",
                     f"Routine failed: {rec.get('name', rec['slug'])}",
-                    str(reps[0]["error"])[:140],
+                    str(r0["error"])[:140],
                     f"agx routine log {rec['slug']}")
+            elif isinstance(r0, str) and os.path.isfile(r0):
+                with open(r0, encoding="utf-8", errors="replace") as rf:
+                    head = rf.read(600)
+                if any(tok in head.lower() for tok in ("error:", "failed", "traceback", "exception")):
+                    add(f"rt_err_{rec['slug']}", "error", "routine",
+                        f"Routine failed: {rec.get('name', rec['slug'])}",
+                        head.splitlines()[0][:140] if head.splitlines() else "Routine reported an error",
+                        f"agx routine log {rec['slug']}")
     except Exception:
         pass
 
@@ -132,10 +143,20 @@ def scan(sys_metrics=None, gpu=None, workflows=None, personal_tasks=None):
         for w in watchers.list_all():
             if w.get("enabled"):
                 reps = watchers.reports(w["slug"], 1)
-                if reps and (now - float(reps[0].get("at", 0))) < 3600:
+                if not reps:
+                    continue
+                r0 = reps[0]
+                if isinstance(r0, dict) and (now - float(r0.get("at", 0))) < 3600:
                     add(f"watch_{w['slug']}", "info", "watcher",
                         f"Watcher updated: {w.get('name', w['slug'])}",
-                        str(reps[0].get("summary") or reps[0].get("files") or "")[:140],
+                        str(r0.get("summary") or r0.get("files") or "")[:140],
+                        f"agx watch log {w['slug']}")
+                elif isinstance(r0, str) and os.path.isfile(r0) and (now - os.path.getmtime(r0)) < 3600:
+                    with open(r0, encoding="utf-8", errors="replace") as wf:
+                        snippet = wf.read(300).replace("\n", " ").strip()
+                    add(f"watch_{w['slug']}", "info", "watcher",
+                        f"Watcher updated: {w.get('name', w['slug'])}",
+                        snippet[:140] or os.path.basename(r0),
                         f"agx watch log {w['slug']}")
     except Exception:
         pass

@@ -21,7 +21,7 @@ routine tied to a project adds a note to it, and a desktop notification says
 it is done.
 """
 import datetime as dt
-import fcntl, json, os, re, shutil, subprocess, threading, time
+import json, os, re, shutil, subprocess, threading, time
 
 import agent
 import providers
@@ -392,14 +392,14 @@ def due(now=None):
 
 def scheduler(every=30):
     """Start due routines forever; the dashboard service runs this. Only one
-    scheduler runs at a time (a second dashboard, say a test copy, does not
-    start routines twice)."""
+    scheduler runs at a time across Linux and Windows."""
+    from agx_env.core.locks import FileLock
+
     os.makedirs(ROUTINES, exist_ok=True)
-    with open(os.path.join(ROUTINES, ".scheduler.lock"), "w", encoding="utf-8") as held:
-        try:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return
+    lock = FileLock(os.path.join(ROUTINES, ".scheduler.lock"), timeout=0.05)
+    if not lock.acquire():
+        return
+    try:
         while True:
             try:
                 for r in due():
@@ -407,6 +407,8 @@ def scheduler(every=30):
             except Exception:
                 pass                                    # one bad routine never stops the others
             time.sleep(every)
+    finally:
+        lock.release()
 
 
 def start_scheduler():

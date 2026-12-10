@@ -13,7 +13,7 @@ the changed files and the web, remembers, searches your past chats and uses
 skills, but never writes files or runs commands. Its result is a report in
 state/watchers/<name>/runs/, a note on its project, and a notification.
 """
-import fcntl, glob as globmod, json, os, re, shutil, subprocess, threading, time
+import glob as globmod, json, os, re, shutil, subprocess, threading, time
 
 import agent
 import providers
@@ -314,18 +314,21 @@ def poll_once(now=None):
 
 
 def watcher_loop(every=20):
+    from agx_env.core.locks import FileLock
+
     os.makedirs(WATCHERS, exist_ok=True)
-    with open(os.path.join(WATCHERS, ".watcher.lock"), "w", encoding="utf-8") as held:
-        try:
-            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return
+    lock = FileLock(os.path.join(WATCHERS, ".watcher.lock"), timeout=0.05)
+    if not lock.acquire():
+        return
+    try:
         while True:
             try:
                 poll_once()
             except Exception:
                 pass
             time.sleep(every)
+    finally:
+        lock.release()
 
 
 def start_watchers():

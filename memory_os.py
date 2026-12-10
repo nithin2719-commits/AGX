@@ -755,3 +755,48 @@ def restore_memory(src_path, db_path=None):
     return {"ok": True, "restored_to": target, "from": src_path}
 
 
+def export_memories(dest_path=None, scope=None, project=None, db_path=None):
+    """Export redacted memory records cleanly to JSON for user inspection or migration."""
+    from agx_env.core.config import atomic_write_json
+
+    conn = _open(db_path)
+    try:
+        clauses, params = [], []
+        if scope:
+            clauses.append("scope = ?")
+            params.append(str(scope))
+        if project:
+            clauses.append("project = ?")
+            params.append(str(project))
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = [dict(r) for r in conn.execute(f"SELECT * FROM memories {where} ORDER BY id ASC", params).fetchall()]
+    finally:
+        conn.close()
+    safe_rows = security.redact_obj(rows)
+    if dest_path:
+        atomic_write_json(dest_path, {"version": SCHEMA_VERSION if "SCHEMA_VERSION" in globals() else 1, "count": len(safe_rows), "memories": safe_rows}, private=True)
+    return {"ok": True, "count": len(safe_rows), "dest_path": dest_path or "", "memories": safe_rows}
+
+
+def prune_stale_memories(max_age_days=90, include_superseded=True, db_path=None):
+    """Delete unpinned stale or superseded memory entries cleanly."""
+    cutoff = time.time() - (max(1, int(max_age_days)) * 86400.0)
+
+    def _prune():
+        conn = _open(db_path)
+        try:
+            cur = conn.execute(
+                "DELETE FROM memories WHERE pinned = 0 AND (("
+                + ("status IN ('superseded','deleted') OR " if include_superseded else "")
+                + "updated_at < ?))",
+                (cutoff,),
+            )
+            conn.commit()
+            return {"ok": True, "deleted": cur.rowcount}
+        finally:
+            conn.close()
+
+    return _run_write(db_path or _db_path(), _prune)
+
+
+
