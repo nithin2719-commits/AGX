@@ -1,0 +1,11 @@
+# Optional subsystems (Voice, Browser, Windows Desktop UIA, Tray, Vector DB)
+# Install selectively per feature set:
+faster-whisper>=1.0
+kokoro-onnx>=0.4
+soundfile>=0.12
+sounddevice>=0.4
+playwright>=1.45
+pillow>=10.0
+pystray>=0.19
+chromadb>=0.5
+uiautomation>=2.0; sys_platform == 'win32'

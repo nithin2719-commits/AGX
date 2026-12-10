@@ -10,18 +10,58 @@ here="$(dirname "$(readlink -f "$0")")"
 case "$1" in
 up | start | down | stop | restart)
   if [ -t 1 ]; then ok=$'\e[32m' bad=$'\e[31m' dim=$'\e[2m' off=$'\e[0m'; else ok= bad= dim= off=; fi
+  port=${AGX_PORT:-8765}
+  state_dir="${AGX_STATE_DIR:-$here/state}"
+  pid_file="$state_dir/dashboard.pid"
+
+  if [ ! -d /run/systemd/system ] || ! systemctl --user list-unit-files 'agent-*' >/dev/null 2>&1; then
+    py_bin="$here/.venv/bin/python3"
+    [ -x "$py_bin" ] || py_bin="$(command -v python3 || command -v python)"
+    mkdir -p "$state_dir"
+    case "$1" in
+    down | stop)
+      if [ -f "$pid_file" ]; then
+        dpid=$(cat "$pid_file" 2>/dev/null || true)
+        [ -n "$dpid" ] && kill "$dpid" 2>/dev/null || true
+        rm -f "$pid_file"
+      fi
+      echo "${dim}○${off} AGX is down (process mode)"
+      exit 0
+      ;;
+    restart | up | start)
+      if [ "$1" = "restart" ] && [ -f "$pid_file" ]; then
+        dpid=$(cat "$pid_file" 2>/dev/null || true)
+        [ -n "$dpid" ] && kill "$dpid" 2>/dev/null || true
+        rm -f "$pid_file"
+        sleep 0.3
+      fi
+      if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null; then
+        echo "${ok}●${off} dashboard http://localhost:$port"
+        exit 0
+      fi
+      nohup "$py_bin" "$here/dashboard.py" >"$state_dir/dashboard.log" 2>&1 &
+      echo $! > "$pid_file"
+      for _ in {1..50}; do
+        (: </dev/tcp/127.0.0.1/"$port") 2>/dev/null && break
+        sleep 0.1
+      done
+      echo "${ok}●${off} dashboard http://localhost:$port (pid $(cat "$pid_file"))"
+      exit 0
+      ;;
+    esac
+  fi
+
   sc() { systemctl --user "$@"; }
   name() { local n=${1#agent-}; echo "${n%.*}"; }
   mapfile -t units < <(sc list-unit-files 'agent-*' --state=enabled --no-legend 2>/dev/null | awk '{print $1}')
   if [ ${#units[@]} -eq 0 ]; then
-    echo "agx: no AGX services are set up here - run install.sh" >&2
+    echo "agx: no AGX services are set up here - run installers/<distro>/install.sh" >&2
     exit 1
   fi
   services=() timers=()
   for u in "${units[@]}"; do
     case $u in *.timer) timers+=("$u") ;; *.service) services+=("$u") ;; esac
   done
-  port=${AGX_PORT:-8765}
 
   case "$1" in
   down | stop)
@@ -90,14 +130,12 @@ up | start | down | stop | restart)
   ;;
 esac
 
-[ -d "$here/.venv/bin" ] && PATH="$PATH:$here/.venv/bin"
+[ -d "$here/.venv/bin" ] && PATH="$here/.venv/bin:$PATH"
 export PATH
 
-if [ "${1:-}" = "voice" ] && [ -x "$here/.venv/bin/python" ]; then
-  exec "$here/.venv/bin/python" "$here/agx.py" "$@"
-fi
-
-for py in /usr/bin/python3 python3; do
-  command -v "$py" >/dev/null 2>&1 && exec "$py" "$here/agx.py" "$@"
+for py in "$here/.venv/bin/python3" "$here/.venv/bin/python" python3 /usr/bin/python3; do
+  if command -v "$py" >/dev/null 2>&1 || [ -x "$py" ]; then
+    exec "$py" "$here/agx.py" "$@"
+  fi
 done
 echo "agx: no python3 found" >&2; exit 1

@@ -1028,6 +1028,7 @@ let MERMAID = null;
 async function renderMermaid() {
   const arts = $$('#wslog .artifact[data-lang="mermaid"]:not([data-drawn])');
   if (!arts.length) return;
+  if (window.S?.offline) return;               // offline mode: keep Mermaid code readable without external CDN requests
   if (!MERMAID) {
     try {
       MERMAID = (await import('https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs')).default;

@@ -982,14 +982,9 @@ class OpenWakeWordDetector:
 
 
 def _record_cmd(out_path, rate=16000):
-    if shutil.which("pw-record"):
-        return ["pw-record", "--rate", str(rate), "--channels", "1", "--format", "s16", out_path]
-    if shutil.which("arecord"):
-        return ["arecord", "-q", "-f", "S16_LE", "-r", str(rate), "-c", "1", "-t", "wav", out_path]
-    if shutil.which("ffmpeg"):
-        return ["ffmpeg", "-y", "-loglevel", "error", "-f", "pulse", "-i", "default",
-                "-ac", "1", "-ar", str(rate), out_path]
-    raise RuntimeError("No audio recorder found (install pipewire/pw-record, alsa-utils/arecord, or ffmpeg).")
+    from agx_env.platforms.audio import record_command
+
+    return record_command(out_path, rate=rate)
 
 
 def record_push_to_talk(out_path, wait_fn=input):
@@ -1077,30 +1072,13 @@ _CUDA_LIBS = []
 
 
 def _preload_cuda_libs():
-    """Preload PyPI nvidia-cublas-cu12 libraries so CTranslate2 finds libcublas.so.12 on CUDA 13 hosts."""
+    """Preload PyPI nvidia CUDA runtime libraries cleanly across Windows (add_dll_directory) and Linux (RTLD_GLOBAL)."""
     global _CUDA_LIBS
     if _CUDA_LIBS:
         return list(_CUDA_LIBS)
-    roots = list(sys.path)
-    repo_venv = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".venv", "lib")
-    if os.path.isdir(repo_venv):
-        roots.extend(glob.glob(os.path.join(repo_venv, "python*", "site-packages")))
-    loaded = []
-    seen = set()
-    for root in roots:
-        if not root or not os.path.isdir(root):
-            continue
-        pat = os.path.join(root, "nvidia", "cublas", "lib", "libcublas*.so.12")
-        for so in sorted(glob.glob(pat)):
-            if so in seen:
-                continue
-            seen.add(so)
-            try:
-                ctypes.CDLL(so, mode=ctypes.RTLD_GLOBAL)
-                loaded.append(so)
-            except OSError:
-                pass
-    _CUDA_LIBS = loaded
+    from agx_env.platforms.gpu import preload_cuda_libraries
+
+    _CUDA_LIBS = preload_cuda_libraries()
     return list(_CUDA_LIBS)
 
 
@@ -2209,9 +2187,15 @@ def play_audio(audio_bytes, ext="mp3", epoch=None):
 
 
 def speak(text, engine="auto", voice="", speed=None):
-    """Synthesize and play text aloud."""
+    """Synthesize and play text aloud (with native OS SAPI/espeak fallback on auto mode)."""
     ep = current_epoch()
-    data, _, ext = synthesize(text, engine=engine, voice=voice, speed=speed)
+    data = b""
+    ext = "wav"
+    try:
+        data, _, ext = synthesize(text, engine=engine, voice=voice, speed=speed)
+    except Exception:
+        if (engine or "auto").lower() != "auto":
+            raise
     if data:
         try:
             import hud
@@ -2226,6 +2210,10 @@ def speak(text, engine="auto", voice="", speed=None):
                 hud.set_voice_state("idle")
             except Exception:
                 pass
+        return
+    if (engine or "auto").lower() == "auto":
+        from agx_env.platforms.audio import speak_system_fallback
+        speak_system_fallback(text)
 
 
 def split_sentences(buffer, keep_remainder=False, max_chars=0):

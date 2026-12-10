@@ -85,7 +85,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "3.1.1"
+VERSION = "4.0.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HOME)
 STATE = os.environ.get("AGX_STATE_DIR") or os.path.join(HOME, "state")
@@ -2480,7 +2480,8 @@ def handle(be, s, line):
     elif cmd == "/crew":
         cmd_crew()
     elif cmd == "/web":
-        subprocess.Popen(["xdg-open", DASH], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        from agx_env.platforms.desktop import open_url
+        open_url(DASH)
         con.print(f"[mute]opening {DASH}[/mute]")
     elif cmd == "/code":
         import providers
@@ -3034,13 +3035,39 @@ def main(argv):
     cmd = rest[0] if rest else ""
     sub = rest[1:]
 
-    if cmd in ("up", "start", "down", "stop", "restart"):     # the agx launcher answers these, without Python
+    if cmd in ("up", "start", "down", "stop", "restart"):     # the agx launcher answers these on POSIX; Windows uses Python/PowerShell runner
+        if os.name == "nt":
+            if cmd in ("up", "start"):
+                subprocess.Popen([sys.executable, os.path.join(HOME, "dashboard.py")],
+                                 creationflags=0x08000000 | 0x00000200,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                print(f"AGX 4.0 dashboard started -> {DASH}")
+                return
+            die(f"On Windows run installers/windows/agx.ps1 {cmd} or close the background dashboard process.")
         os.execv("/bin/bash", ["bash", os.path.join(HOME, "agx"), cmd])
     if cmd in ("upgrade", "update", "self-update"):
         cmd_upgrade(sub)
         return
     if cmd == "web":
-        subprocess.Popen(["xdg-open", DASH], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        from agx_env.platforms.desktop import open_url
+        open_url(DASH)
+        return
+    if cmd == "diagnose":
+        from agx_env.platforms import detect, gpu, sandbox, system
+        import providers
+        diag = {
+            "version": VERSION,
+            "platform": detect.platform_info(),
+            "memory": system.memory_info(),
+            "cpu": system.cpu_load(),
+            "disk": system.disk_usage(HOME),
+            "gpu": gpu.gpu_stats(),
+            "cuda_runtime": gpu.has_cuda_runtime(),
+            "sandbox": sandbox.sandbox_capabilities(),
+            "offline": providers.is_offline(),
+            "providers": {k: v for k, v in providers.status().items()},
+        }
+        print(json.dumps(diag, indent=2, default=str))
         return
     if cmd == "api":
         cmd_api("--show-token" in sub)

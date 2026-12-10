@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-12-10
+
+### Cross-Platform AI Operating Environment & Layered Architecture
+- **7-Layer Architecture (`agx_env/`)**: Extracted modular packages (`agx_env.core`, `agx_env.platforms`, `agx_env.intelligence`, `agx_env.agents`, `agx_env.automation`, `agx_env.interfaces`) while preserving backward-compatible root module imports and APIs.
+- **Cross-Platform Installers & OS Adapters (`agx_env/platforms/`, `installers/{arch,debian,ubuntu,windows}/`)**: Native adapters for Arch Linux, Debian, Ubuntu, Windows 10, and Windows 11 (PowerShell setup/update/uninstall/diagnose scripts, Win32 Job Objects, `FileLock`, Win32 UIA/SendInput with protected-PID and password-box guards, Windows `sounddevice`/SAPI audio, CUDA DLL preloading, `WT_SESSION` VT UTF-8 support, and PEP-668 `.venv`-first CLI launcher).
+- **Reliability, Security & Runtime Governance**: Generator-safe `CircuitBreaker` (`abort_probe()`), `LimitLearner` adaptive limits, mid-stream fallback guard in `providers.chat_stream()`, atomic `0o600` provider secret writes, unified `agx_env.core.net` SSRF checks (blocking `file://`/disguised IPv4/NAT64), MCP read-only verb inspection and output quarantine, `/api/health` and truthful `/v1/health`, and `LIFECYCLE` graceful shutdown.
+- **Multi-Agent Workforce, Coding & Automation**: Pre-flight DAG cycle/reference validator (`validate_dag`), evidence verification gate (`verify_evidence`), handoff hop caps and message sanitization, workspace file lock registry, multi-file `CodingCheckpointManager`, large tool output spill reader, RRF + 5-gram dedupe in `knowledge.search()`, memory export/prune helpers, and `proactive.scan()` report parsing fix.
+- **Desktop Companion & Voice Upgrades**: Animated orbital neural HUD (`scripts/agx_hud_win.py`, single-instance lock, DPI virtual-screen clamp, optional `pystray` tray), bilingual `VOICE_MAP`, LiveKit-inspired endpointing and echo guard, pre-LLM instant fast-path, OS speech fallback (`speak_system_fallback`), and offline Mermaid CDN guard.
+
 ## [3.1.1] - 2026-12-08
 
 ### Security & Offline Enforcement

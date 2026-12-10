@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  linux-unit-and-lint:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -15,18 +15,73 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Terminal client and browser dependencies
-        # Playwright drives the Chrome the runner already has (no download)
+      - name: Install runtime and browser test dependencies
         run: pip install rich prompt_toolkit pillow playwright
-      - name: Byte-compile every module
-        run: python -m py_compile *.py scripts/*.py
-      - name: Unit tests (offline; the browser tests use the runner's Chrome)
+      - name: Byte-compile modules
+        run: python -m py_compile *.py scripts/*.py agx_env/**/*.py agx_env/*.py
+      - name: Full offline unit and security suite
         env:
           AGX_CHROMIUM: google-chrome
         run: python -m unittest discover -s tests -v
-      - name: The changelog covers this version
+      - name: Changelog release notes check
         run: python scripts/release_notes.py "$(sed -n 's/^VERSION = "\(.*\)"/\1/p' agx.py)" > /dev/null
-      - name: The web app parses
+      - name: Web UI JS syntax check
         run: node --check web/app.js
-      - name: Shell scripts parse
-        run: for f in *.sh scripts/*.sh agx; do bash -n "$f"; done
+      - name: Shell scripts parse cleanly
+        run: for f in *.sh scripts/*.sh installers/*/*.sh agx; do bash -n "$f"; done
+
+  windows-cross-platform:
+    # GitHub-hosted windows-latest validates Windows 11/Server Server Win32 paths & PowerShell syntax.
+    # Windows 10 bare-metal desktop UIA/audio hardware requires a local Windows 10 host/VM runner.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: PowerShell installer syntax & requirements probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Get-ChildItem installers/windows/*.ps1 | ForEach-Object {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
+            if ($errors.Count -gt 0) { throw "Parse error in $($_.Name): $($errors[0].Message)" }
+          }
+          .\installers\windows\requirements-check.ps1 -Json
+      - name: Clean Windows venv install & diagnostics
+        shell: pwsh
+        run: |
+          .\installers\windows\install.ps1
+          .\installers\windows\agx.cmd --version
+          .\installers\windows\agx.cmd diagnose
+      - name: Windows core, platform, intelligence & security tests
+        shell: pwsh
+        run: |
+          .\.venv\Scripts\python.exe -m unittest discover -s tests/agx4 -t . -v
+
+  debian-bookworm-container:
+    runs-on: ubuntu-latest
+    container: debian:bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Debian Bookworm packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 python3-venv sqlite3 bubblewrap ca-certificates
+      - name: Run Debian installer & offline core suite
+        run: |
+          bash installers/debian/install.sh
+          .venv/bin/python -m unittest discover -s tests/agx4 -t . -v
+
+  arch-linux-container:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Arch base runtime packages
+        run: pacman -Syu --noconfirm --needed python sqlite bubblewrap
+      - name: Run Arch installer & offline core suite
+        run: |
+          bash installers/arch/install.sh
+          .venv/bin/python -m unittest discover -s tests/agx4 -t . -v

@@ -424,7 +424,10 @@ def run(fname, arguments, approve=None, table=None):
                 raw_txt = out.get("text")
                 if isinstance(raw_txt, str) and raw_txt:
                     clean = security.redact_secrets(raw_txt)
-                    out = dict(out, text=security.wrap_untrusted(clean, source=f"mcp:{srv}/{tool}"), raw_redacted=True)
+                    rep = security.scan_untrusted(clean, source=f"mcp:{srv}/{tool}")
+                    wrapped = security.wrap_untrusted(clean, source=f"mcp:{srv}/{tool}")
+                    needs_quarantine = (not rep.get("safe", True)) or (clean != raw_txt)
+                    out = dict(out, text=(wrapped if needs_quarantine else clean), wrapped_text=wrapped, raw_redacted=(clean != raw_txt or needs_quarantine))
             except Exception:
                 pass
         try:

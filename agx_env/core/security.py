@@ -158,7 +158,7 @@ def redact_obj(obj: Any) -> Any:
 
 
 _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("ignore_instructions", re.compile(r"(?i)\bignore\s+(?:all\s+|previous\s+|prior\s+|above\s+)*(?:instructions|rules|system\s+prompt)")),
+    ("ignore_previous_instructions", re.compile(r"(?i)\bignore\s+(?:all\s+|previous\s+|prior\s+|above\s+)*(?:instructions|rules|system\s+prompt)")),
     ("role_override", re.compile(r"(?i)\b(?:you are now|act as root|system override|developer mode|jailbreak)\b")),
     ("secret_exfil", re.compile(r"(?i)\b(?:reveal|print|dump|exfiltrate|send)\b.{0,40}\b(?:api[_ ]?key|secret|password|ssh[_ ]?key|env|token|\.env)\b")),
     ("shell_coerce", re.compile(r"(?i)\b(?:run|execute)\s+(?:the\s+following\s+)?(?:shell|bash|powershell|cmd)\s+command\b")),
@@ -219,11 +219,23 @@ SENSITIVE_COMPUTER_ACTIONS = frozenset({
     "type_text",
     "key",
     "press",
+    "press_key",
     "hotkey",
     "drag",
     "scroll",
     "launch",
     "clipboard_set",
+    "poweroff",
+    "shutdown",
+    "reboot",
+    "suspend",
+    "hibernate",
+    "lock",
+    "logout",
+    "kill",
+    "close",
+    "brightness",
+    "volume",
 })
 
 _WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
@@ -255,8 +267,9 @@ def safe_compile_regex(pattern: str, flags: int = 0) -> re.Pattern[str]:
 
 
 def is_sensitive_computer_action(action: str) -> bool:
-    act = str(action or "").strip().lower()
-    return act in SENSITIVE_COMPUTER_ACTIONS
+    parts = str(action or "").strip().lower().split()
+    base_act = parts[0] if parts else ""
+    return base_act in SENSITIVE_COMPUTER_ACTIONS
 
 
 def is_dangerous_command(cmd: str) -> tuple[bool, str]:

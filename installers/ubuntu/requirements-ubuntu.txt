@@ -1,0 +1,15 @@
+# Ubuntu LTS (22.04 / 24.04+) apt package list
+python3
+python3-venv
+python3-dev
+build-essential
+sqlite3
+bubblewrap
+ffmpeg
+pulseaudio-utils
+alsa-utils
+libsndfile1
+libportaudio2
+git
+curl
+# Browser: use chromium / google-chrome or `playwright install chromium`

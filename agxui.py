@@ -13,6 +13,24 @@ AGX_NO_ANIM=1 or a narrow window, and a plain prompt without prompt_toolkit.
 """
 import math, os, random, re, shutil, sys, threading, time
 
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+    try:
+        import ctypes
+        _k32 = ctypes.windll.kernel32
+        _h = _k32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        if _h:
+            _mode = ctypes.c_uint32()
+            if _k32.GetConsoleMode(_h, ctypes.byref(_mode)):
+                _k32.SetConsoleMode(_h, _mode.value | 0x0004)  # ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    except Exception:
+        pass
+
 from rich.cells import cell_len
 from rich.color import ColorType
 from rich.console import Group

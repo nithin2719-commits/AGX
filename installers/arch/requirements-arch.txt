@@ -1,0 +1,15 @@
+# Arch Linux system packages (pacman / optional AUR)
+# Core runtime
+python
+python-pip
+sqlite
+git
+# Optional security sandbox, browser, media, audio
+bubblewrap
+chromium
+ffmpeg
+alsa-utils
+pipewire-alsa
+# Optional GPU / Local LLM
+# ollama  (pacman -S ollama or ollama-cuda)
+# AUR note (manual approval required, never auto-installed): paru/yay packages if needed
