@@ -20,6 +20,12 @@
 
 [Quick Start](#quick-start) · [Architecture](#architecture) · [Web Deck &amp; TUI](#web-system-deck--terminal-tui) · [Agent OS](#multi-agent-os--persistence) · [Local Voice](#real-time-local-voice) · [Providers &amp; /v1 API](#providers-v1-api--image-engines) · [Developer Guide](#developer-guide) · [Security](#security-model) · [Docs](docs/)
 
+<br><br>
+
+<img src="docs/assets/v3/agx-tui-intro.gif" alt="AGX 3.1.1 — Animated bouncing AGX TUI intro with diagonal light sweep and live composer" width="92%">
+
+<sub><b>Live Terminal Intro</b> · Bouncing <code>AGX</code> pixel header (<code>agxui.Logo</code>), diagonal light sweep, <code>Shift+Tab</code> mode bar, and prompt composer</sub>
+
 </div>
 
 ---
