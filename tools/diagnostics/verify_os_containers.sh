@@ -61,7 +61,8 @@ t.start()
 try:
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as resp:
         data = json.loads(resp.read().decode())
-        assert data["version"] == "4.0.0"
+        import agx_env
+        assert data["version"] == agx_env.VERSION, (data["version"], agx_env.VERSION)
         print("dashboard /api/health:", data["status"])
 finally:
     srv.shutdown()

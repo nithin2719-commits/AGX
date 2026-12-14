@@ -588,6 +588,41 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_release_version_is_the_same_in_every_file_and_bumps_together(self):
+        """4.x keeps the version in three files; release.sh used to bump only agx.py (wheel stayed old)."""
+        import importlib.util
+        import agx_env
+
+        def versions(root):
+            out = {}
+            for rel, pat in (("agx.py", r'^VERSION = "([^"]*)"$'), ("agx_env/__init__.py", r'^VERSION = "([^"]*)"$'),
+                             ("pyproject.toml", r'^version = "([^"]*)"$')):
+                with open(os.path.join(root, rel), encoding="utf-8") as f:
+                    out[rel] = re.search(pat, f.read(), re.M).group(1)
+            return out
+
+        now = versions(REPO)
+        self.assertEqual(len(set(now.values())), 1, now)
+        self.assertEqual(now["agx_env/__init__.py"], agx_env.VERSION)
+
+        spec = importlib.util.spec_from_file_location("bump_version", os.path.join(REPO, "scripts", "bump_version.py"))
+        bv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bv)
+        tmp = tempfile.mkdtemp(prefix="agx-bump-")
+        try:
+            for rel in now:
+                os.makedirs(os.path.join(tmp, os.path.dirname(rel)), exist_ok=True)
+                shutil.copy(os.path.join(REPO, rel), os.path.join(tmp, rel))
+            self.assertEqual(sorted(bv.bump(tmp, "9.8.7")), sorted(now))
+            self.assertEqual(set(versions(tmp).values()), {"9.8.7"})
+            self.assertEqual(bv.bump(tmp, "9.8.7"), [])                         # idempotent
+            with self.assertRaises(ValueError):
+                bv.bump(tmp, "4.0.1-dev")
+            with open(os.path.join(REPO, "scripts", "release.sh"), encoding="utf-8") as f:
+                self.assertIn("scripts/bump_version.py", f.read())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_m5_planner_imports_without_crewai(self):
         code = ("import planner\n"
                 "assert planner.CREWAI_MISSING or planner.Agent is not None\n"

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Make a release: scripts/release.sh 0.12.0
 #
-# Checks CHANGELOG.md has a section for the version, sets VERSION in agx.py,
+# Checks CHANGELOG.md has a section for the version, sets the version in agx.py,
+# agx_env/__init__.py and pyproject.toml (scripts/bump_version.py),
 # runs the tests and the web app's syntax check, commits the version bump if
 # there is one, and tags it. Nothing is pushed: when you are happy,
 #   git push && git push origin v0.12.0
@@ -13,11 +14,12 @@ v="${1:-}"
 git diff --quiet && git diff --cached --quiet || { echo "commit or stash your changes first"; exit 1; }
 git rev-parse -q --verify "refs/tags/v$v" >/dev/null && { echo "v$v is already tagged"; exit 1; }
 python3 scripts/release_notes.py "$v" >/dev/null
-sed -i -E "s/^VERSION = \"[^\"]*\"/VERSION = \"$v\"/" agx.py
-python3 -m unittest discover -s tests >/dev/null 2>&1 || { echo "tests fail: python3 -m unittest discover -s tests -v"; git checkout agx.py; exit 1; }
+VFILES="agx.py agx_env/__init__.py pyproject.toml"     # every place the version lives (scripts/bump_version.py)
+python3 scripts/bump_version.py "$v" >/dev/null
+python3 -m unittest discover -s tests -t . >/dev/null 2>&1 || { echo "tests fail: python3 -m unittest discover -s tests -t . -v"; git checkout $VFILES; exit 1; }
 node --check web/app.js
-if ! git diff --quiet agx.py; then
-  git commit -q -m "Version $v" agx.py
+if ! git diff --quiet $VFILES; then
+  git commit -q -m "Version $v" $VFILES
 fi
 git tag -a "v$v" -m "AGX $v"
 echo "tagged v$v. Publish it with: git push && git push origin v$v"
