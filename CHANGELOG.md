@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Planned as **4.0.1**: security, runtime and release stabilization. The version number stays 4.0.0 until the release is approved.
+
+### Security
+- **Sandbox isolation (`agx_env/platforms/sandbox.py`, `agent.py`)**: bubblewrap commands start from a cleared environment with an allowlist, see only minimal read-only system paths plus the work folder, and get their own user/PID/IPC/UTS/network namespaces. Host-mode commands that the user approves still get API keys and tokens scrubbed from their environment.
+- **One authorization path (`agx_env/core/security.py`)**: every tool call from the CLI, dashboard, API, agents, WhatsApp and the dev workspace goes through `check_tool_policy`, which denies unknown tools by default. Window, cursor, workspace and clipboard actions need approval. Computer-control calls are audited with the actor and the real outcome.
+- **MCP (`mcpclient.py`)**: a server's `readOnlyHint` is no longer trusted on its own, tool errors are redacted and quarantined like normal output, and remote MCP servers are refused offline.
+- **Offline mode (`AGX_OFFLINE=1`)**: enforced at the socket level for the whole AGX process (loopback and Unix sockets stay allowed; private LAN only with `AGX_OFFLINE_ALLOW_LAN=1`). Provider, image and search requests are refused before they are built. The browser blocks page subresources, not just navigation. The dashboard no longer starts the `agy` cloud CLI.
+- **Dangerous commands**: detection parses shell segments, so path-qualified, quoted, piped-to-shell, inline-interpreter and secret-exfiltration forms are caught. They are refused even after approval.
+- **`/ext/token`**: needs a signed-in browser or a browser-extension origin, and is never cached.
+- **MCP output**: API keys and tokens in a tool's normal output are redacted before the model sees it, not only when the output also looks like a prompt injection (now covered by a test).
+- **ReDoS guard (`safe_compile_regex`)**: still rejects nested quantifiers and ambiguous repeated alternations such as `(a|aa)+`, but no longer rejects harmless ones such as `(foo|bar)+` or `(?:jpg|png)*` (prefix-free literal alternatives).
+- **Process control (`agx_env/platforms/process.py`)**: `kill_tree` no longer signals the caller's own process group when its target does not lead a group, which could kill the caller. Plain PIDs get a grace period before SIGKILL.
+
+### Fixed
+- **`/api/health`**: reads the real provider schema and reports `ready`, `degraded` or `unavailable` from live provider and circuit-breaker state.
+- **Dashboard shutdown**: SIGTERM and SIGINT stop the dashboard. It used to deadlock, so `systemctl stop`, `agx down` and Ctrl+C hung until it was killed.
+- **`agx up/down/restart` without systemd**: stopping waits for the dashboard to exit (SIGKILL after 5 s). Starting refuses a port another program holds and reports a crash with the log tail; it never leaves a PID file pointing at a dead process. This covers both the bash launcher's process mode and the native Python lifecycle used on Windows and by pip installs.
+- **Windows runtime**: no POSIX-only calls on Windows paths (`fcntl`, `os.killpg`, `bash -c`, `systemctl`). Native `agx up/down/status`. Fixes to `install.ps1`, `uninstall.ps1` and `update.ps1` (exit codes, scoping to this install, Windows PowerShell 5.1 native-stderr handling). `SendInput` uses the correct struct size and handles characters outside the BMP. *Not yet verified on a real Windows machine.*
+- **`agx diagnose`**: on the test machine a cold run dropped from 5.4 s to 3.2 s and a warm run from 3.2 s to 2.2 s. The provider report reads the Ollama inventory once instead of once per model, and the CUDA and provider probes run side by side.
+- FTS5 corruption recovery, bwrap on usr-merged distros, cross-drive paths on Windows, `planner` importing without `crewai`, the TOML check on Python 3.10, and test discovery with `-t .` on Python 3.10.
+
+### Packaging
+- **The wheel runs the dashboard.** The web UI (`web/`) ships as package data (`agx_env/web/`), so a clean `pip install` serves the full dashboard with no Git checkout. A missing UI is reported with where it looked and how to fix it (`agx up` fails; the page answers 503; `AGX_WEB_DIR` overrides), instead of a blank page.
+- Installed packages keep settings, logs, the project list and runtime state in the user data directory, never in `site-packages`.
+- `agx` console script fixed (`main(argv=None)`). All root modules are packaged. `tomli` is a dependency on Python < 3.11, and a `crew` extra is added.
+- CI builds the wheel and sdist from a clean export, installs each into a fresh venv, and checks the CLI and the dashboard UI (`tools/diagnostics/verify_wheel_dashboard.py`).
+- **Release tooling**: `scripts/release.sh` set the version only in `agx.py`, but 4.x also stores it in `agx_env/__init__.py` and `pyproject.toml`, so a release would have shipped a wheel with the old version. The new `scripts/bump_version.py` sets all three, `release.sh` uses it, a test keeps them equal, and the container check reads the version instead of a hard-coded `4.0.0`.
+
 ## [4.0.0] - 2026-12-10
 
 ### Cross-Platform AI Operating Environment & Layered Architecture

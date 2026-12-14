@@ -21,6 +21,35 @@ AGX 4.0 provides dedicated, data-preserving installers across all five supported
 | **Ubuntu 22.04 / 24.04+** | `bash installers/ubuntu/install.sh` | [UBUNTU.md](UBUNTU.md) |
 | **Windows 10 / 11** | `.\installers\windows\setup.ps1` | [WINDOWS.md](WINDOWS.md) |
 
+## Installing from a wheel (pip)
+
+The installers above set up the full environment: systemd units or the process launcher, the crew shell scripts, and the optional voice, browser and desktop extras. If you only need the `agx` CLI and the web dashboard, a wheel is enough:
+
+```bash
+python -m venv ~/.venvs/agx && . ~/.venvs/agx/bin/activate     # Windows: ~\.venvs\agx\Scripts\Activate.ps1
+pip install agx-4.0.0-py3-none-any.whl                          # or the .tar.gz source distribution
+agx --version
+agx up            # starts the dashboard on http://127.0.0.1:8765 (AGX_PORT changes the port)
+agx status
+agx down
+```
+
+What a pip install contains, and where it keeps its files:
+
+| | Location |
+|---|---|
+| Code, and the dashboard UI (`agx_env/web/`: `index.html`, `login.html`, `app.css`, `app.js`) | the venv's `site-packages` |
+| Runtime state (token, PID file, databases) | `~/.local/share/agx/state` (`%LOCALAPPDATA%\AGX\state` on Windows); `AGX_STATE_DIR` overrides |
+| Settings, logs, project list | `~/.local/share/agx` (`%LOCALAPPDATA%\AGX`); `AGX_DATA_DIR` overrides |
+
+Nothing is written into `site-packages`. If the dashboard cannot find its UI files, `agx up` fails and the page answers 503, both naming the folders it searched and the fix: reinstall with `pip install --force-reinstall`, or set `AGX_WEB_DIR` to a folder holding the four files. The API keeps working in the meantime.
+
+A pip install does **not** include the crew shell scripts (`stop.sh`, `add-project.sh`, ...), systemd units or the optional extras. The dashboard says so when you use those controls. Use a checkout and its installer for them.
+
+Verified on Linux: a wheel on Python 3.10 and the sdist on Python 3.14, each in a clean virtual environment. The pip install has not yet been run on Windows.
+
+See [docs/PACKAGING.md](../PACKAGING.md) for how the packages are built and verified.
+
 ## Verification After Install
 ```bash
 ./agx --version

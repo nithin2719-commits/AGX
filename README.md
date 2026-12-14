@@ -466,6 +466,7 @@ python3 -m unittest tests/test_agxtui.py -v          # interactive prompt_toolki
 | Document | Topic |
 |---|---|
 | [docs/platforms/INSTALLATION.md](docs/platforms/INSTALLATION.md) | Cross-platform setup overview (**Arch · Debian · Ubuntu · Windows 10/11**) |
+| [docs/PACKAGING.md](docs/PACKAGING.md) | Wheel and sdist contents, building, clean-venv verification, release steps |
 | [docs/platforms/ARCH.md](docs/platforms/ARCH.md) · [DEBIAN.md](docs/platforms/DEBIAN.md) · [UBUNTU.md](docs/platforms/UBUNTU.md) · [LINUX.md](docs/platforms/LINUX.md) | Distro installers, PEP 668 `.venv`, systemd/container supervision &amp; `bwrap` |
 | [docs/platforms/WINDOWS.md](docs/platforms/WINDOWS.md) | Native Windows 10/11 PowerShell setup (`installers/windows/`), UIA companion &amp; SAPI voice |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System overview, AGX 4.0 7-layer `agx_env/` architecture &amp; module map |
