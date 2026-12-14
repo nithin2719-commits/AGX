@@ -331,10 +331,26 @@ _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _NESTED_QUANT_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*?]")
 # A repeated group with alternatives, e.g. (a|ab)+ or (?:jpg|png)*: group body, then + * or {n,}
 _QUANT_ALT_GROUP_RE = re.compile(r"\(((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*)\)(?:[+*]|\{\d*,\d*\})")
+_REGEX_META = frozenset(".^$*+?{}[]()|\\")
+
+
+def _ambiguous_alternation(body: str) -> bool:
+    """True unless every alternative is a plain literal and none is a prefix of another.
+
+    Prefix-free literal alternatives can match in at most one way at any position, so repeating
+    the group backtracks linearly: (foo|bar)+ is fine, (a|aa)+, (x|xy)* and (\\w|x)+ are not."""
+    if body.startswith("?:"):
+        body = body[2:]
+    elif body.startswith("?"):
+        return True                                    # lookarounds, named groups, flags: stay conservative
+    alts = body.split("|")
+    if any(not a or any(ch in _REGEX_META for ch in a) for a in alts):
+        return True
+    return any(i != j and b.startswith(a) for i, a in enumerate(alts) for j, b in enumerate(alts))
 
 
 def _has_overlapping_alternation(pattern: str) -> bool:
-    return bool(_QUANT_ALT_GROUP_RE.search(pattern))
+    return any(_ambiguous_alternation(m.group(1)) for m in _QUANT_ALT_GROUP_RE.finditer(pattern))
 
 
 def safe_compile_regex(pattern: str, flags: int = 0) -> re.Pattern[str]:

@@ -485,8 +485,19 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
                     "(?:a|aa){2,}", "(.|a)*", "(?=a|b)+", "(a+)+b"):
             with self.assertRaises(ValueError, msg=bad):
                 safe_compile_regex(bad)
-        for ok in (r"^\d{3}-\d{4}$", "(foo|bar)", r"[a-z]+\.py", r"(\.py|\.txt)"):
+        for ok in (r"^\d{3}-\d{4}$", "(foo|bar)", r"[a-z]+\.py", "(foo|bar)+", "(?:jpg|png|gif)*",
+                   "x(get|set)+y", "(ab|ba)+", r"(\.py|\.txt)"):
             self.assertTrue(safe_compile_regex(ok).pattern, ok)
+
+    def test_l1_guard_stays_linear_on_the_patterns_it_allows(self):
+        """What the guard lets through must not backtrack exponentially on a hostile subject."""
+        from agx_env.core.security import safe_compile_regex
+
+        subject = "foobar" * 4000 + "!"
+        for ok in ("^(foo|bar)+$", "^(?:foo|bar|baz)*$", "^(ab|ba)+$"):
+            t0 = time.monotonic()
+            self.assertIsNone(safe_compile_regex(ok).match(subject))
+            self.assertLess(time.monotonic() - t0, 1.0, ok)
 
     def test_l2_sendinput_layout_surrogates_and_return_checks(self):
         import ctypes
