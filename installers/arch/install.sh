@@ -83,9 +83,9 @@ fi
 echo "[agx-arch] Installing core Python dependencies into $VENV..."
 "$VENV/bin/pip" install -r "$ROOT/requirements.txt"
 
-[ "$WITH_VOICE" -eq 1 ] && "$VENV/bin/pip" install faster-whisper kokoro-onnx soundfile sounddevice || true
-[ "$WITH_BROWSER" -eq 1 ] && "$VENV/bin/pip" install playwright pillow || true
-[ "$WITH_DESKTOP" -eq 1 ] && "$VENV/bin/pip" install pillow pystray || true
+if [ "$WITH_VOICE" -eq 1 ]; then "$VENV/bin/pip" install faster-whisper kokoro-onnx soundfile sounddevice; fi
+if [ "$WITH_BROWSER" -eq 1 ]; then "$VENV/bin/pip" install playwright pillow; fi
+if [ "$WITH_DESKTOP" -eq 1 ]; then "$VENV/bin/pip" install pillow pystray; fi
 
 # Preserve existing config.env and state/
 STATE_DIR="${AGX_STATE_DIR:-$ROOT/state}"

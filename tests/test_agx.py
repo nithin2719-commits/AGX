@@ -197,6 +197,9 @@ class Terminal(unittest.TestCase):
             self.assertTrue(all(len(r) == 28 for r in grid))
 
 
+@unittest.skipUnless(os.path.isdir("/run/systemd/system"),
+                     "the launcher only uses systemd on a systemd host; process mode (no systemd) is "
+                     "tested live in tests/agx4/cross_platform/test_agx401_lifecycle.py")
 class UpDown(unittest.TestCase):
     """agx up / down / restart, answered by the bash launcher against a fake systemctl."""
     FAKE = r"""#!/usr/bin/env bash

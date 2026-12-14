@@ -18,33 +18,51 @@ up | start | down | stop | restart)
     py_bin="$here/.venv/bin/python3"
     [ -x "$py_bin" ] || py_bin="$(command -v python3 || command -v python)"
     mkdir -p "$state_dir"
+    # Stop the dashboard in the pid file and wait for it to exit (SIGKILL after 5 s), so a
+    # restart never races the old process for the port.
+    stop_dashboard() {
+      local dpid
+      [ -f "$pid_file" ] || return 0
+      dpid=$(cat "$pid_file" 2>/dev/null || true)
+      if [ -n "$dpid" ] && kill "$dpid" 2>/dev/null; then
+        for _ in {1..50}; do
+          kill -0 "$dpid" 2>/dev/null || break
+          sleep 0.1
+        done
+        kill -0 "$dpid" 2>/dev/null && kill -9 "$dpid" 2>/dev/null
+      fi
+      rm -f "$pid_file"
+    }
     case "$1" in
     down | stop)
-      if [ -f "$pid_file" ]; then
-        dpid=$(cat "$pid_file" 2>/dev/null || true)
-        [ -n "$dpid" ] && kill "$dpid" 2>/dev/null || true
-        rm -f "$pid_file"
-      fi
+      stop_dashboard
       echo "${dim}○${off} AGX is down (process mode)"
       exit 0
       ;;
     restart | up | start)
-      if [ "$1" = "restart" ] && [ -f "$pid_file" ]; then
-        dpid=$(cat "$pid_file" 2>/dev/null || true)
-        [ -n "$dpid" ] && kill "$dpid" 2>/dev/null || true
-        rm -f "$pid_file"
-        sleep 0.3
-      fi
+      [ "$1" = "restart" ] && stop_dashboard
       if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null; then
         echo "${ok}●${off} dashboard http://localhost:$port"
         exit 0
       fi
+      if (: </dev/tcp/127.0.0.1/"$port") 2>/dev/null; then   # not our dashboard (that was checked above)
+        echo "${bad}✗${off} port $port is already in use by another program; set AGX_PORT to use another" >&2
+        exit 1
+      fi
       nohup "$py_bin" "$here/dashboard.py" >"$state_dir/dashboard.log" 2>&1 &
-      echo $! > "$pid_file"
+      dpid=$!
+      echo "$dpid" > "$pid_file"
       for _ in {1..50}; do
+        kill -0 "$dpid" 2>/dev/null || break
         (: </dev/tcp/127.0.0.1/"$port") 2>/dev/null && break
         sleep 0.1
       done
+      if ! kill -0 "$dpid" 2>/dev/null; then   # it exited: the port is taken, or it crashed
+        rm -f "$pid_file"
+        echo "${bad}✗${off} dashboard did not start on port $port" >&2
+        tail -n 5 "$state_dir/dashboard.log" >&2
+        exit 1
+      fi
       echo "${ok}●${off} dashboard http://localhost:$port (pid $(cat "$pid_file"))"
       exit 0
       ;;

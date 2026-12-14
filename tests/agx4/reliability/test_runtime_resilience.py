@@ -122,6 +122,124 @@ class TestRuntimeResilience(unittest.TestCase):
             providers.remove_custom_provider("localvllm")
             providers.CONFIG = old_cfg
 
+    def test_dashboard_api_health_http_all_states(self):
+        import http.server
+        import json
+        import threading
+        import urllib.request
+        import dashboard
+        from agx_env.core.lifecycle import LIFECYCLE
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.H)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            def _fetch():
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=3) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            # 1. Local Ollama ready -> healthy
+            with mock.patch.object(providers, "ready", side_effect=lambda p: p == "ollama"), \
+                 mock.patch.object(providers, "models", side_effect=lambda p: ["qwen2.5-coder:7b"] if p == "ollama" else []):
+                h_loc = _fetch()
+                self.assertEqual(h_loc["status"], "healthy")
+                self.assertTrue(h_loc["ok"])
+                self.assertIn("ollama", h_loc["local_ready"])
+                self.assertEqual(h_loc["providers_ready"], 1)
+                self.assertIn("providers", h_loc["subsystems"])
+                self.assertIn("memory_db", h_loc["subsystems"])
+
+            # 2. Cloud provider ready -> healthy
+            with mock.patch.object(providers, "ready", side_effect=lambda p: p == "groq"), \
+                 mock.patch.object(providers, "models", side_effect=lambda p: ["llama-3.3-70b-versatile"] if p == "groq" else []):
+                h_cloud = _fetch()
+                self.assertEqual(h_cloud["status"], "healthy")
+                self.assertIn("groq", h_cloud["cloud_ready"])
+
+            # 3. Open circuit via real CircuitBreaker -> degraded
+            cb = providers.provider_breaker("groq")
+            cb.record_failure()
+            cb.record_failure()
+            cb.record_failure()
+            with mock.patch.object(providers, "ready", side_effect=lambda p: p in ("ollama", "groq")), \
+                 mock.patch.object(providers, "models", return_value=["m1"]):
+                h_deg = _fetch()
+                self.assertEqual(h_deg["status"], "degraded")
+                self.assertTrue(h_deg["degraded"])
+                self.assertFalse(h_deg["ok"])
+                self.assertIn("groq", h_deg["open_circuits"])
+
+            providers.reset_circuit_breakers()
+
+            # 4. Zero providers ready -> unavailable
+            with mock.patch.object(providers, "ready", return_value=False), \
+                 mock.patch.object(providers, "models", return_value=[]):
+                h_unavail = _fetch()
+                self.assertEqual(h_unavail["status"], "unavailable")
+                self.assertTrue(h_unavail["unavailable"])
+                self.assertFalse(h_unavail["ok"])
+                self.assertEqual(h_unavail["providers_ready"], 0)
+
+            # 5. LIFECYCLE subsystem probe failure surfaces degraded cleanly
+            with LIFECYCLE._lock:
+                LIFECYCLE._health_probes["test_voice_probe"] = lambda: {"status": "degraded", "detail": "no mic"}
+            try:
+                with mock.patch.object(providers, "ready", side_effect=lambda p: p == "ollama"), \
+                     mock.patch.object(providers, "models", side_effect=lambda p: ["m1"] if p == "ollama" else []):
+                    h_lc = _fetch()
+                    self.assertEqual(h_lc["status"], "degraded")
+                    self.assertEqual(h_lc["subsystems"]["test_voice_probe"]["status"], "degraded")
+            finally:
+                with LIFECYCLE._lock:
+                    LIFECYCLE._health_probes.pop("test_voice_probe", None)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_memory_fts5_corruption_repair_and_hard_corruption_honest_failure(self):
+        import sqlite3
+        import memory_os
+
+        db = os.path.join(self.tmp.name, "mem_recover.db")
+        memory_os.add_memory("AGX recovery canary token alpha-99", scope="global", subject="recovery", db_path=db)
+        bak = memory_os.backup_memory(db_path=db)
+        self.assertTrue(bak["ok"])
+
+        # 1. Corrupt FTS5 table so integrity-check fails while base `memories` table remains readable
+        c = sqlite3.connect(db)
+        try:
+            c.execute("DROP TABLE memories_fts;")
+            c.commit()
+        finally:
+            c.close()
+
+        bad_chk = memory_os.check_integrity(repair=False, db_path=db)
+        self.assertFalse(bad_chk["ok"])
+        self.assertFalse(bad_chk["fts_ok"])
+
+        fixed = memory_os.check_integrity(repair=True, db_path=db)
+        self.assertTrue(fixed["ok"])
+        self.assertTrue(fixed["fts_ok"])
+        self.assertTrue(fixed["repaired"])
+        hits = memory_os.search_memory("recovery canary alpha-99", db_path=db)
+        self.assertTrue(hits)
+
+        # 2. Hard SQLite corruption returns honest ok=False with backup availability, and restore_memory recovers
+        with open(db, "r+b") as fh:
+            fh.seek(0)
+            fh.write(b"NOT A SQLITE DATABASE AT ALL 1234567890" * 4)
+
+        hard_chk = memory_os.check_integrity(repair=True, db_path=db)
+        self.assertFalse(hard_chk["ok"])
+        self.assertFalse(hard_chk["repaired"])
+        self.assertTrue(hard_chk["recoverable_from_backup"])
+
+        rest = memory_os.restore_memory(bak["backup_path"], db_path=db)
+        self.assertTrue(rest["ok"])
+        self.assertTrue(memory_os.check_integrity(db_path=db)["ok"])
+        self.assertTrue(memory_os.search_memory("recovery canary alpha-99", db_path=db))
+
 
 if __name__ == "__main__":
     unittest.main()

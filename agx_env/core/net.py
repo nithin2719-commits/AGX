@@ -187,6 +187,134 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise ValueError(f"blocked automatic HTTP redirect ({code}) to {newurl}")
 
 
+_OFFLINE_TRUE = ("1", "true", "yes", "on")
+
+
+def is_offline_env() -> bool:
+    """True when strict offline mode is active via AGX_OFFLINE env or settings.json."""
+    import os
+
+    if os.environ.get("AGX_OFFLINE", "").strip().lower() in _OFFLINE_TRUE:
+        return True
+    try:
+        from agx_env.core.config import read_json
+        from agx_env.core.paths import base_dir
+
+        st = read_json(os.path.join(base_dir(), "settings.json"), default={})
+        if isinstance(st, dict) and st.get("offline_mode"):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def offline_lan_allowed() -> bool:
+    """Opt-in (AGX_OFFLINE_ALLOW_LAN=1): offline mode may also reach private-LAN IP literals (e.g. Ollama on a NAS)."""
+    import os
+
+    return os.environ.get("AGX_OFFLINE_ALLOW_LAN", "").strip().lower() in _OFFLINE_TRUE
+
+
+def is_loopback_host(host: str) -> bool:
+    """True strictly for local loopback hosts (127.0.0.1, ::1, localhost)."""
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    clean = (host or "").strip().strip("[]").lower().rstrip(".")
+    if clean in {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}:
+        return True
+    try:
+        return ipaddress.ip_address(clean.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _offline_host_allowed(host) -> bool:
+    """Documented local-only exceptions to offline mode: loopback always; private-LAN IP literals on opt-in."""
+    if host is None or host == "":
+        return True                      # passive/unspecified (bind-style) lookups never leave the machine
+    if is_loopback_host(host):
+        return True
+    if offline_lan_allowed():
+        if isinstance(host, bytes):
+            host = host.decode("ascii", "replace")
+        try:
+            ip = ipaddress.ip_address(str(host).strip().strip("[]").split("%", 1)[0])
+            return (ip.is_private or ip.is_link_local) and not is_public_ip(ip)
+        except ValueError:
+            return False
+    return False
+
+
+class OfflineNetworkBlocked(ConnectionRefusedError):
+    """Raised when offline mode refuses an outbound network operation.
+
+    A ConnectionRefusedError (OSError) subclass, so existing `except OSError` / URLError handling
+    treats it as an ordinary unreachable host instead of crashing."""
+
+
+def offline_block_reason(url: str) -> str:
+    """'' when `url` may be fetched now; otherwise why offline mode refuses it."""
+    if not is_offline_env():
+        return ""
+    try:
+        host = urllib.parse.urlsplit(str(url or "")).hostname or ""
+    except ValueError:
+        host = ""
+    if host and _offline_host_allowed(host):
+        return ""
+    return f"blocked: offline mode (AGX_OFFLINE=1) denies network access to {host or 'this URL'}"
+
+
+def guard_offline_url(url: str) -> None:
+    """Raise OfflineNetworkBlocked when offline mode forbids fetching `url`."""
+    why = offline_block_reason(url)
+    if why:
+        raise OfflineNetworkBlocked(why)
+
+
+_GUARDED_SOCKET_EVENTS = frozenset({"socket.connect", "socket.getaddrinfo", "socket.sendto", "socket.sendmsg"})
+_OFFLINE_HOOK_INSTALLED = False
+
+
+def _socket_target_host(event: str, args: tuple):
+    """Host part of an audited socket operation, or None when it never leaves the machine."""
+    if event == "socket.getaddrinfo":
+        return args[0] if args else None
+    addr = args[1] if len(args) > 1 else None
+    if isinstance(addr, tuple) and addr:
+        return addr[0]
+    return None                           # AF_UNIX paths, abstract sockets, and unaddressed sends stay local
+
+
+def _offline_audit_hook(event: str, args: tuple) -> None:
+    if event not in _GUARDED_SOCKET_EVENTS:
+        return
+    host = _socket_target_host(event, args)
+    if host is None or _offline_host_allowed(host):
+        return
+    if not is_offline_env():
+        return
+    raise OfflineNetworkBlocked(f"blocked: offline mode (AGX_OFFLINE=1) denies network access to {host}")
+
+
+def install_offline_network_guard() -> bool:
+    """Install the process-wide offline backstop (idempotent).
+
+    A sys.addaudithook on socket.connect / socket.getaddrinfo / socket.sendto / socket.sendmsg: every
+    in-process network path (urllib, http.client, providers, bots, MCP HTTP clients, third-party
+    libraries) is refused while offline mode is active, unless the destination is loopback (or a
+    private-LAN IP literal with AGX_OFFLINE_ALLOW_LAN=1). Child processes are outside its reach;
+    the browser, MCP and command layers carry their own offline checks."""
+    global _OFFLINE_HOOK_INSTALLED
+    if _OFFLINE_HOOK_INSTALLED:
+        return False
+    import sys
+
+    sys.addaudithook(_offline_audit_hook)
+    _OFFLINE_HOOK_INSTALLED = True
+    return True
+
+
 def http_fetch_public(
     url: str,
     *,
@@ -196,7 +324,9 @@ def http_fetch_public(
     headers: dict[str, str] | None = None,
     allowed_statuses: Iterable[int] = (200, 201, 202, 204),
 ) -> tuple[int, dict[str, str], bytes, str]:
-    """Fetch an HTTP/HTTPS URL over public hosts only, re-validating each redirect hop."""
+    """Fetch an HTTP/HTTPS URL over public hosts only, blocking in offline mode and re-validating redirects."""
+    if is_offline_env():
+        raise ValueError("blocked: offline mode (AGX_OFFLINE=1) disables outbound HTTP fetches")
     current = (url or "").strip()
     allowed = set(allowed_statuses)
     opener = urllib.request.build_opener(NoRedirectHandler())

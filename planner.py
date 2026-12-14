@@ -31,7 +31,13 @@ os.environ["CREWAI_TRACING_ENABLED"] = "false"
 os.environ["CREWAI_TELEMETRY_OPT_OUT"] = "true"
 os.environ["OTEL_SDK_DISABLED"] = "true"
 
-from crewai import Agent, Task, Crew, LLM  # noqa: E402
+try:  # optional: planning meetings need the 'crew' extra (pip install "agx[crew]")
+    from crewai import Agent, Task, Crew, LLM  # noqa: E402
+    CREWAI_MISSING = ""
+except ImportError as _crew_err:  # importing AGX (packaging, import checks) must not need crewai
+    Agent = Task = Crew = LLM = None
+    CREWAI_MISSING = (f"crewai is not installed ({_crew_err}); planning meetings need it: "
+                      "pip install \"agx[crew]\" (or: pip install crewai)")
 
 
 def read(path, limit=6000):
@@ -60,6 +66,8 @@ def graph_context(proj):
 
 
 def plan(proj, n=5):
+    if CREWAI_MISSING:
+        raise RuntimeError(CREWAI_MISSING)
     proj = os.path.abspath(proj)
     mem = os.path.join(proj, ".agent-team")
     backlog = os.path.join(mem, "backlog.md")

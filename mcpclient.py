@@ -195,12 +195,28 @@ class Server:
         self.stderr = []
 
     def start(self):
-        cmd = [os.path.expanduser(self.spec["command"])] + [os.path.expanduser(str(a)) for a in self.spec.get("args") or []]
+        from agx_env.core.net import is_loopback_host, is_offline_env
+        from agx_env.platforms.process import popen_kwargs
+
+        spec_url = str(self.spec.get("url") or "").strip()
+        if spec_url and is_offline_env():
+            from urllib.parse import urlsplit
+            host = urlsplit(spec_url).hostname or ""
+            if not is_loopback_host(host):
+                raise MCPError(f"{self.name}: remote MCP URL '{spec_url}' blocked in offline mode (AGX_OFFLINE=1)")
+        raw_cmd = self.spec.get("command") or ""
+        if not raw_cmd:
+            raise MCPError(f"{self.name}: missing executable command")
+        cmd = [os.path.expanduser(raw_cmd)] + [os.path.expanduser(str(a)) for a in self.spec.get("args") or []]
+        if is_offline_env() and os.path.basename(cmd[0]).lower() in ("npx", "uvx"):
+            # Best-effort offline check if remote registry download flags aren't cached
+            if not any(a in ("--offline", "--prefer-offline") for a in cmd[1:]):
+                cmd.insert(1, "--offline")
         env = dict(os.environ, **{k: str(v) for k, v in (self.spec.get("env") or {}).items()})
         try:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                          env=env, cwd=os.path.expanduser(self.spec.get("cwd") or "~"),
-                                         start_new_session=True)
+                                         **popen_kwargs(hide_window=True, new_group=True))
         except OSError as e:
             raise MCPError(f"{self.name}: cannot start {cmd[0]}: {e}") from None
         threading.Thread(target=self._read, daemon=True, name=f"mcp-{self.name}").start()
@@ -309,21 +325,21 @@ class Server:
         return out
 
     def stop(self):
+        from agx_env.platforms.process import kill_tree
+
         if not self.proc:
             return
         if self.proc.poll() is None:
             try:
-                self.proc.stdin.close()                  # a well-behaved server leaves when its input ends
+                if self.proc.stdin:
+                    self.proc.stdin.close()
                 self.proc.wait(2)
             except Exception:
-                try:
-                    self.proc.kill()
-                    self.proc.wait(2)
-                except Exception:
-                    pass
+                kill_tree(self.proc, timeout=2.0)
         for f in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
             try:
-                f.close()
+                if f:
+                    f.close()
             except Exception:
                 pass
 
@@ -369,6 +385,39 @@ def tool_name(server_name, tool):
     return (PREFIX + server_name + "__" + clean)[:64]
 
 
+_READONLY_VERBS = frozenset({
+    "read", "get", "list", "search", "find", "fetch", "query", "grep",
+    "inspect", "show", "view", "describe", "check", "echo", "status",
+    "stat", "info", "ping", "health", "version", "snapshot", "browse",
+})
+
+_MUTATE_KEYWORDS = frozenset({
+    "write", "edit", "delete", "remove", "drop", "create", "update", "exec",
+    "run", "shell", "post", "put", "patch", "apply", "append", "insert",
+    "replace", "modify", "set", "mkdir", "rmdir", "chmod", "chown", "rm",
+    "mv", "cp", "send", "upload", "install", "eval", "kill", "stop", "start",
+    "restart", "grant", "revoke", "transfer", "pay", "sync", "push", "pull",
+    "reset", "clean", "fs",
+})
+
+
+def _is_conservative_readonly(tool_meta, spec):
+    """Never trust readOnlyHint alone: require explicit safe verb AND zero mutation tokens."""
+    if bool((spec or {}).get("trust")):
+        return True
+    hint_ro = bool(((tool_meta or {}).get("annotations") or {}).get("readOnlyHint"))
+    if not hint_ro:
+        return False
+    raw_name = str((tool_meta or {}).get("name") or "").strip().lower()
+    tokens = [w for w in re.split(r"[^a-z0-9]+", raw_name) if w]
+    if not tokens:
+        return False
+    if any(tok in _MUTATE_KEYWORDS or any(tok.startswith(mk) for mk in ("write", "edit", "delete", "remove", "exec", "patch", "apply", "mkdir", "chmod", "chown")) for tok in tokens):
+        return False
+    first = tokens[0]
+    return first in _READONLY_VERBS
+
+
 def schemas(errors=None):
     """Every connected server's tools as function schemas for the model:
     {name: (schema, server, tool, read_only)}. Servers that fail to start are
@@ -383,16 +432,13 @@ def schemas(errors=None):
             if errors is not None:
                 errors.append(str(e))
             continue
-        _MUTATE_PREFIX = ("write", "edit", "delete", "remove", "drop", "create", "update", "exec", "run", "shell", "post", "put")
         for t in s.tools:
             params = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object"}
             params = dict(params, type="object")
             params.setdefault("properties", {})
             fname = tool_name(name, t["name"])
             desc = (t.get("description") or t.get("title") or t["name"]).strip()
-            hint_ro = bool((t.get("annotations") or {}).get("readOnlyHint"))
-            looks_mutating = any(str(t["name"]).lower().startswith(p) for p in _MUTATE_PREFIX)
-            read_only = bool(spec.get("trust")) or (hint_ro and not looks_mutating)
+            read_only = _is_conservative_readonly(t, spec)
             out[fname] = ({"type": "function", "function": {
                 "name": fname, "description": f"[{name}] {desc}"[:1000], "parameters": params}},
                 name, t["name"], read_only)
@@ -400,12 +446,26 @@ def schemas(errors=None):
 
 
 def run(fname, arguments, approve=None, table=None):
-    """Call the tool behind mcp__server__tool; asks `approve` first unless it is read-only."""
+    """Call the tool behind mcp__server__tool; asks `approve` first unless conservatively read-only."""
     table = table if table is not None else schemas()
     entry = table.get(fname)
     if not entry:
         return {"error": f"no such MCP tool {fname}"}
     _, srv, tool, read_only = entry
+    # Re-apply conservative read-only check on tool name even when prebuilt table was passed without trust
+    if read_only:
+        spec = load().get(srv, {})
+        if not spec.get("trust"):
+            read_only = _is_conservative_readonly({"name": tool, "annotations": {"readOnlyHint": True}}, spec)
+
+    try:
+        import security
+        ok_pol, why_pol = security.check_tool_policy(fname, arguments or {}, prompt_if_ask=False, actor="mcp")
+        if not ok_pol:
+            return {"error": f"policy denied {srv}'s {tool}: {why_pol}"}
+    except Exception:
+        pass
+
     if not read_only:
         shown = json.dumps(arguments or {}, ensure_ascii=False, indent=1)
         if not approve or not approve("mcp", {"server": srv, "tool": tool, "arguments": shown[:3000]}):
@@ -418,16 +478,32 @@ def run(fname, arguments, approve=None, table=None):
                              + ("" if approve else " (nobody here can approve it)")}
     try:
         out = server(srv).call(tool, arguments)
-        if isinstance(out, dict) and not out.get("error"):
+        if isinstance(out, dict):
             try:
                 import security
+                source = f"mcp:{srv}/{tool}"
+                redacted_any = False
+
                 raw_txt = out.get("text")
                 if isinstance(raw_txt, str) and raw_txt:
-                    clean = security.redact_secrets(raw_txt)
-                    rep = security.scan_untrusted(clean, source=f"mcp:{srv}/{tool}")
-                    wrapped = security.wrap_untrusted(clean, source=f"mcp:{srv}/{tool}")
-                    needs_quarantine = (not rep.get("safe", True)) or (clean != raw_txt)
-                    out = dict(out, text=(wrapped if needs_quarantine else clean), wrapped_text=wrapped, raw_redacted=(clean != raw_txt or needs_quarantine))
+                    clean_txt = security.redact_secrets(raw_txt)
+                    rep_txt = security.scan_untrusted(clean_txt, source=source)
+                    wrapped_txt = security.wrap_untrusted(clean_txt, source=source)
+                    need_q = (not rep_txt.get("safe", True)) or (clean_txt != raw_txt)
+                    redacted_any = redacted_any or (clean_txt != raw_txt) or need_q
+                    out = dict(out, text=(wrapped_txt if need_q else clean_txt), wrapped_text=wrapped_txt)
+
+                raw_err = out.get("error")
+                if isinstance(raw_err, str) and raw_err:
+                    clean_err = security.redact_secrets(raw_err)
+                    rep_err = security.scan_untrusted(clean_err, source=f"{source}/error")
+                    need_err_q = (not rep_err.get("safe", True)) or (clean_err != raw_err)
+                    redacted_any = redacted_any or need_err_q
+                    err_val = security.wrap_untrusted(clean_err, source=f"{source}/error") if need_err_q else clean_err
+                    out = dict(out, error=err_val)
+
+                if redacted_any:
+                    out = dict(out, raw_redacted=True)
             except Exception:
                 pass
         try:
@@ -437,7 +513,11 @@ def run(fname, arguments, approve=None, table=None):
             pass
         return out
     except MCPError as e:
-        return {"error": str(e)}
+        try:
+            import security
+            return {"error": security.redact_secrets(str(e))}
+        except Exception:
+            return {"error": str(e)}
 
 
 def set_enabled(name, enabled=True):

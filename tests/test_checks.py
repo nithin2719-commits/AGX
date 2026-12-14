@@ -111,10 +111,8 @@ class TestChecks(unittest.TestCase):
         self.assertEqual(checks.check_file(p), {"ok": True, "check": "html", "output": ""})
 
     def test_toml_ok_and_bad(self):
-        try:
-            import tomllib
-        except ImportError:
-            self.skipTest("tomllib not available in Python < 3.11")
+        if checks._toml_module() is None:
+            self.skipTest("neither tomllib (3.11+) nor the tomli backport is installed")
         ok_p = self._file("ok.toml", 'title = "Config"\n[val]\na = 1\n')
         self.assertEqual(checks.check_file(ok_p), {"ok": True, "check": "toml", "output": ""})
         bad_p = self._file("bad.toml", 'title = [1, 2')

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -12,6 +12,7 @@ requires-python = ">=3.10"
 dependencies = [
     "rich>=13.7",
     "prompt-toolkit>=3.0",
+    "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
@@ -33,6 +34,9 @@ desktop-win = [
 vector = [
     "chromadb>=0.5",
 ]
+crew = [
+    "crewai>=0.80",
+]
 dev = [
     "pytest>=8.0",
 ]
@@ -40,6 +44,63 @@ dev = [
 [project.scripts]
 agx = "agx:main"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["agx_env*"]
+[tool.setuptools]
+py-modules = [
+    "agent",
+    "agentsys",
+    "agx",
+    "agxtui",
+    "agxui",
+    "api",
+    "browser",
+    "checks",
+    "crews",
+    "dashboard",
+    "fileanalyze",
+    "hud",
+    "images",
+    "knowledge",
+    "localsearch",
+    "mcp",
+    "mcpclient",
+    "memory_os",
+    "planner",
+    "proactive",
+    "providers",
+    "rc",
+    "repomap",
+    "roles",
+    "router",
+    "routines",
+    "security",
+    "supervisor",
+    "tgbot",
+    "tgformat",
+    "trends",
+    "voice",
+    "wabot",
+    "watchers",
+    "workflows",
+    "workspace",
+    "workspaces_os",
+]
+# Explicit list (tests/agx4/security/test_agx401_hardening.py checks it against every agx_env
+# subpackage). agx_env.web is the dashboard UI: it is built from the top-level web/ folder, so
+# a checkout serves web/ in place and a wheel or sdist install carries the same files.
+packages = [
+    "agx_env",
+    "agx_env.agents",
+    "agx_env.automation",
+    "agx_env.core",
+    "agx_env.intelligence",
+    "agx_env.interfaces",
+    "agx_env.platforms",
+    "agx_env.web",
+]
+include-package-data = false
+
+[tool.setuptools.package-dir]
+"agx_env.web" = "web"
+
+[tool.setuptools.package-data]
+"agx_env.web" = ["*.html", "*.css", "*.js"]

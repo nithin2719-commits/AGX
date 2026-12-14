@@ -660,18 +660,52 @@ def list_task_contexts(project=None, limit=20, db_path=None):
 
 
 def check_integrity(repair=False, db_path=None):
-    """Verify SQLite B-tree + FTS5 integrity and optionally rebuild the FTS5 index cleanly."""
+    """Verify SQLite B-tree + FTS5 integrity and optionally rebuild/recreate the FTS5 index cleanly."""
     target = db_path or _db_path()
+    latest_backup = ""
+    bdir = os.path.join(os.path.dirname(os.path.abspath(target)), "backups")
+    if os.path.isdir(bdir):
+        baks = sorted(
+            (os.path.join(bdir, fn) for fn in os.listdir(bdir) if fn.endswith(".db")),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+        if baks:
+            latest_backup = baks[0]
+
     try:
         conn = _open(target)
     except sqlite3.DatabaseError as e:
-        return {"ok": False, "path": target, "error": str(e)}
+        return {
+            "ok": False,
+            "path": target,
+            "error": str(e),
+            "sqlite_integrity": [],
+            "fts_ok": False,
+            "repaired": False,
+            "recoverable_from_backup": bool(latest_backup),
+            "latest_backup": latest_backup,
+        }
     try:
-        rows = conn.execute("PRAGMA integrity_check;").fetchall()
-        msgs = [r[0] for r in rows]
-        ok = len(msgs) == 1 and str(msgs[0]).lower() == "ok"
+        try:
+            rows = conn.execute("PRAGMA integrity_check;").fetchall()
+            msgs = [r[0] for r in rows]
+            ok = len(msgs) == 1 and str(msgs[0]).lower() == "ok"
+        except sqlite3.DatabaseError as ie:
+            return {
+                "ok": False,
+                "path": target,
+                "error": str(ie),
+                "sqlite_integrity": [str(ie)],
+                "fts_ok": False,
+                "repaired": False,
+                "recoverable_from_backup": bool(latest_backup),
+                "latest_backup": latest_backup,
+            }
+
         fts_ok = True
         fts_err = ""
+        repaired = False
         try:
             conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('integrity-check');")
         except sqlite3.DatabaseError as fe:
@@ -681,20 +715,42 @@ def check_integrity(repair=False, db_path=None):
                 def _rebuild():
                     rconn = _open(target)
                     try:
-                        rconn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
+                        try:
+                            rconn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
+                        except sqlite3.DatabaseError:
+                            # If FTS5 shadow tables are corrupted while base `memories` table reads cleanly,
+                            # recreate the virtual index + triggers from canonical schema and rebuild.
+                            rconn.execute("SELECT COUNT(*) FROM memories;").fetchone()
+                            rconn.execute("DROP TRIGGER IF EXISTS mem_ai;")
+                            rconn.execute("DROP TRIGGER IF EXISTS mem_ad;")
+                            rconn.execute("DROP TRIGGER IF EXISTS mem_au;")
+                            rconn.execute("DROP TABLE IF EXISTS memories_fts;")
+                            rconn.executescript(_SCHEMA_SQL)
+                            rconn.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
                         rconn.commit()
                     finally:
                         rconn.close()
 
-                _run_write(target, _rebuild)
-                fts_ok = True
-                fts_err = "rebuilt"
+                try:
+                    _run_write(target, _rebuild)
+                    conn.execute("INSERT INTO memories_fts(memories_fts) VALUES('integrity-check');")
+                    fts_ok = True
+                    repaired = True
+                    fts_err = "rebuilt"
+                except sqlite3.DatabaseError as rfe:
+                    fts_ok = False
+                    repaired = False
+                    fts_err = f"repair failed: {rfe}"
+
         return {
             "ok": ok and fts_ok,
             "path": target,
             "sqlite_integrity": msgs,
             "fts_ok": fts_ok,
             "fts_note": fts_err,
+            "repaired": repaired,
+            "recoverable_from_backup": bool(latest_backup),
+            "latest_backup": latest_backup,
         }
     finally:
         conn.close()
@@ -731,12 +787,15 @@ def restore_memory(src_path, db_path=None):
     os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
 
     def _restore():
+        tmp = target + ".restore.tmp"
+        if os.path.exists(tmp):
+            os.remove(tmp)
         src = sqlite3.connect(src_path, timeout=30)
         try:
             chk = src.execute("PRAGMA integrity_check;").fetchone()
             if not chk or str(chk[0]).lower() != "ok":
                 return {"ok": False, "error": f"backup integrity check failed: {chk}"}
-            dst = sqlite3.connect(target, timeout=30)
+            dst = sqlite3.connect(tmp, timeout=30)
             try:
                 dst.execute("PRAGMA busy_timeout=15000;")
                 src.backup(dst)
@@ -744,6 +803,13 @@ def restore_memory(src_path, db_path=None):
                 dst.close()
         finally:
             src.close()
+        for sidecar in (target + "-wal", target + "-shm", target + "-journal"):
+            if os.path.exists(sidecar):
+                try:
+                    os.remove(sidecar)
+                except OSError:
+                    pass
+        os.replace(tmp, target)
         _invalidate_init(target)
         return None
 

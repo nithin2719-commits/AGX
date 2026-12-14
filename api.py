@@ -332,6 +332,8 @@ def edits(body, base):
 
 
 def health():
+    from agx_env import VERSION
+
     rows = {p: providers.ready(p) for p in PROVIDERS}
     tiers = {}
     for t in TIERS:
@@ -343,7 +345,7 @@ def health():
     return {
         "ok": status_val == "healthy",
         "status": status_val,
-        "version": "4.0.0",
+        "version": VERSION,
         "providers": rows,
         "tiers": tiers,
         "images": {e["id"]: e["ready"] and not e["resting"] for e in images.engines()},

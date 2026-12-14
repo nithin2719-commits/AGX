@@ -170,14 +170,70 @@ def inspect_active_uia_controls(max_controls: int = 30) -> dict[str, Any]:
         return {"ok": False, "controls": [], "error": f"UIA scan failed: {exc}"}
 
 
+def _start_menu_roots() -> list[Path]:
+    """Start Menu program folders. An unset/empty APPDATA is skipped: Path("") would be the working directory."""
+    roots: list[Path] = []
+    for var, default in (("PROGRAMDATA", r"C:\ProgramData"), ("APPDATA", "")):
+        base = (os.environ.get(var) or default).strip()
+        if base:
+            roots.append(Path(base) / "Microsoft" / "Windows" / "Start Menu" / "Programs")
+    return roots
+
+
+def _utf16_code_units(text: str) -> list[int]:
+    """UTF-16 code units for SendInput KEYEVENTF_UNICODE: astral characters (> U+FFFF) become surrogate pairs
+    instead of being truncated into a 16-bit wScan."""
+    raw = str(text or "").encode("utf-16-le", "surrogatepass")
+    return [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
+
+
+def _sendinput_types():
+    """ctypes mirrors of the Win32 INPUT structures. The union carries MOUSEINPUT, KEYBDINPUT and HARDWAREINPUT,
+    so sizeof(INPUT) matches Windows (40 bytes on x64, 28 on x86); a smaller cbSize makes SendInput reject
+    every event."""
+    import ctypes
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", ctypes.c_int32),
+            ("dy", ctypes.c_int32),
+            ("mouseData", ctypes.c_uint32),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", ctypes.c_uint16),
+            ("wScan", ctypes.c_uint16),
+            ("dwFlags", ctypes.c_uint32),
+            ("time", ctypes.c_uint32),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", ctypes.c_uint32),
+            ("wParamL", ctypes.c_uint16),
+            ("wParamH", ctypes.c_uint16),
+        ]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = [("type", ctypes.c_uint32), ("u", _INPUTUNION)]
+
+    return KEYBDINPUT, INPUT
+
+
 def find_start_menu_apps(limit: int = 100) -> list[dict[str, str]]:
     """Discover installed Windows Start Menu shortcuts (.lnk) cleanly for app launch lookup."""
     if sys.platform != "win32":
         return []
-    roots = [
-        Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-        Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-    ]
+    roots = _start_menu_roots()
     apps: list[dict[str, str]] = []
     seen: set[str] = set()
     for root in roots:
@@ -213,30 +269,20 @@ def type_unicode_text(text: str, *, active_control: dict[str, Any] | None = None
         KEYEVENTF_UNICODE = 0x0004
         KEYEVENTF_KEYUP = 0x0002
         INPUT_KEYBOARD = 1
-
-        class KEYBDINPUT(ctypes.Structure):
-            _fields_ = [
-                ("wVk", ctypes.c_uint16),
-                ("wScan", ctypes.c_uint16),
-                ("dwFlags", ctypes.c_uint32),
-                ("time", ctypes.c_uint32),
-                ("dwExtraInfo", ctypes.c_size_t),
-            ]
-
-        class _INPUTUNION(ctypes.Union):
-            _fields_ = [("ki", KEYBDINPUT)]
-
-        class INPUT(ctypes.Structure):
-            _anonymous_ = ("u",)
-            _fields_ = [("type", ctypes.c_uint32), ("u", _INPUTUNION)]
+        KEYBDINPUT, INPUT = _sendinput_types()
+        cb = ctypes.sizeof(INPUT)
 
         sent = 0
         for ch in str(text or ""):
-            code = ord(ch)
-            down = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE))
-            up = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
-            arr = (INPUT * 2)(down, up)
-            ctypes.windll.user32.SendInput(2, ctypes.byref(arr), ctypes.sizeof(INPUT))
+            for code in _utf16_code_units(ch):
+                down = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE))
+                up = INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(wVk=0, wScan=code, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+                arr = (INPUT * 2)(down, up)
+                injected = ctypes.windll.user32.SendInput(2, arr, cb)
+                if injected != 2:
+                    err = ctypes.windll.kernel32.GetLastError()
+                    return {"ok": False, "chars_sent": sent,
+                            "error": f"SendInput injected {injected}/2 events (WinError {err}); typing stopped"}
             sent += 1
         return {"ok": True, "chars_sent": sent}
     except Exception as exc:

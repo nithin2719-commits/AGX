@@ -26,9 +26,26 @@ def state_dir(base: str | None = None) -> str:
     if env:
         p = Path(env).expanduser()
     else:
-        p = Path(base or repo_root()) / "state"
+        anchor = Path(base or repo_root())
+        if is_installed_location(anchor):
+            p = Path(data_dir()) / "state"
+        else:
+            p = anchor / "state"
     p.mkdir(parents=True, exist_ok=True)
     return str(p)
+
+
+def is_installed_location(path: str | Path) -> bool:
+    """True for code installed as a package (site-packages / dist-packages) or in a read-only
+    location; False for a writable source checkout."""
+    s = str(path)
+    return "site-packages" in s or "dist-packages" in s or not os.access(s, os.W_OK)
+
+
+def app_files_dir(base: str | Path) -> str:
+    """Where user-edited app files (settings, logs, project list) live: next to the code in a
+    source checkout, in the user data directory when AGX runs from an installed package."""
+    return data_dir() if is_installed_location(base) else str(base)
 
 
 def config_dir() -> str:

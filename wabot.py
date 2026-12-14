@@ -25,7 +25,7 @@ first - the same gate as the Telegram side. /shot sends a picture of your
 desktop, /img draws one, /routines and /run work with your routines, /new starts
 a fresh chat, /stop stops the reply in progress.
 """
-import fcntl, glob, json, os, queue, re, secrets, shutil, subprocess, tempfile, threading, time
+import glob, json, os, queue, re, secrets, shutil, subprocess, sys, tempfile, threading, time
 
 import providers
 import tgbot  # single source of truth for the dangerous-command list and shell markers
@@ -974,10 +974,9 @@ class Chat:
             return send_text(self.jid, "🔒 Commands are off. Turn on with */commands on*.")
         if not cmd:
             return send_text(self.jid, "Give a command, e.g. *!uptime*")
-        if not self.approve("run_command", {"command": cmd}):
-            return send_text(self.jid, "Okay, didn't run it.")
-        import agent                                   # no typing indicator: the command is instant
-        r = agent.run_command(cmd, os.path.expanduser("~"))
+        r = _gated_command(cmd, self.approve)          # central policy + the same yes/no, audited
+        if r.get("refused"):
+            return send_text(self.jid, r["refused"])
         out = (r.get("stdout") or "").strip() or "(no output)"
         tail = "" if r.get("exit") == 0 else f"\n_exit {r.get('exit')}_"
         send_text(self.jid, f"```\n{out[:3500]}\n```{tail}")
@@ -996,10 +995,9 @@ class Chat:
         as !command, then a short confirmation instead of a model's answer."""
         if not commands_on():
             return send_text(self.jid, f"🔒 Commands are off, so I can't do that. Turn on with */commands on*.")
-        if not self.approve("run_command", {"command": cmd}):
-            return send_text(self.jid, "Okay, didn't do it.")
-        import agent
-        r = agent.run_command(cmd, os.path.expanduser("~"), timeout=20)
+        r = _gated_command(cmd, self.approve, timeout=20)
+        if r.get("refused"):
+            return send_text(self.jid, "Okay, didn't do it." if r.get("declined") else r["refused"])
         out = (r.get("stdout") or "").strip()
         if r.get("exit") not in (0, None) or r.get("error"):
             return send_text(self.jid, f"⚠️ That didn't work (exit {r.get('exit')}).\n```\n{out[:1500] or r.get('error', '')}\n```")
@@ -1160,7 +1158,10 @@ def _display_env():
     did not inherit the graphical session: point it at the user's Wayland (and
     X11) display by finding the socket under the runtime dir."""
     env = dict(os.environ)
-    xdg = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if sys.platform != "linux":
+        return env
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    xdg = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
     env["XDG_RUNTIME_DIR"] = xdg
     if not env.get("WAYLAND_DISPLAY"):
         try:
@@ -1193,10 +1194,32 @@ def _screens_off(env):
         return []
 
 
+def _gated_command(cmd, approve, timeout=120):
+    """Run a phone-sent shell command through agent.run_tool, i.e. the one central authorization layer
+    (security.check_tool_policy + ToolInspectorPipeline, structured dangerous-command policy, the user's
+    yes/no and the audit log) instead of calling agent.run_command directly.
+
+    Returns run_command's result, or {"refused": message, "declined": bool} when nothing ran."""
+    import agent
+    r = agent.run_tool("run_command", {"command": cmd, "timeout": timeout}, approve=approve,
+                       cwd=os.path.expanduser("~"), ctx={"actor": "wabot"})
+    if r.get("error") and "exit" not in r:
+        declined = "did not approve" in r["error"]
+        return {"refused": "Okay, didn't run it." if declined else f"⛔ Not run: {r['error'][:300]}",
+                "declined": declined}
+    return r
+
+
 def desktop_screenshot():
     """A picture of the whole desktop. Returns (path, None) or (None, reason).
-    Uses whatever is installed; grim for Wayland/Hyprland, then X11 fallbacks."""
+    Uses native desktop screenshot capture on Windows and grim/X11 tools on Linux."""
     out = os.path.join(tempfile.gettempdir(), f"agx-shot-{int(time.time())}.png")
+    if not sys.platform.startswith("linux"):
+        from agx_env.platforms.desktop import capture_screenshot
+        ok_cap, backend = capture_screenshot(out)
+        if ok_cap and os.path.exists(out) and os.path.getsize(out) > 0:
+            return out, None
+        return None, backend
     env = _display_env()
     asleep = _screens_off(env)
     if asleep:                                    # wake the screen for the picture, put it back after
@@ -1380,12 +1403,10 @@ def serve(stop=None):
     restarted with a growing pause (3 s doubling to 5 min)."""
     if not deps_ready():
         return "the WhatsApp helper is not installed yet: agx whatsapp setup"
+    from agx_env.core.locks import FileLock
     os.makedirs(STATE, exist_ok=True)
-    held = open(_path(".gateway.lock"), "w")
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        held.close()
+    held = FileLock(_path(".gateway.lock"), timeout=0.0)
+    if not held.acquire():
         return "another gateway is already running"
     fails = 0
     try:
@@ -1430,7 +1451,7 @@ def serve(stop=None):
     finally:
         GATEWAY.clear()
         _set_state("off", qr=None)
-        held.close()
+        held.release()
     return "stopped"
 
 

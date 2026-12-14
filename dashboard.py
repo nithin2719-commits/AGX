@@ -4,19 +4,25 @@
 Shows every project: what each agent is doing, the plan you gave them, the tasks,
 and the full text of their planning meetings and work logs.
 """
-import http.server, socketserver, json, os, sys, subprocess, re, html, hmac, secrets, hashlib, threading, time
+import http.server, socketserver, json, os, shutil, sys, subprocess, re, html, hmac, secrets, hashlib, threading, time
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlparse
 
+from agx_env.core.config import restrict_private_permissions
+from agx_env.core.paths import app_files_dir as _app_files_dir, state_dir as _agx_state_dir
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-LOGDIR = os.path.join(BASE, "logs")
+# Settings, logs and the project list sit next to the code in a source checkout; when AGX
+# runs from an installed package they go to the user data directory, never site-packages.
+APP_FILES = _app_files_dir(BASE)
+LOGDIR = os.path.join(APP_FILES, "logs")
 PORT = int(os.environ.get("AGX_PORT", "8765"))
 AGENTS = ("claude", "agy")
 # GitHub accounts that belong to the user, so the project scanner can tell
 # their own repos apart from cloned third-party tools.
 MINE = {"nithin2719-commits", "nithin2729-commits", "xcaptain09", "mano-dev-01"}
-SETTINGS = os.path.join(BASE, "settings.json")
-TOKEN_FILE = os.path.join(BASE, "state", "token")
+SETTINGS = os.path.join(APP_FILES, "settings.json")
+TOKEN_FILE = os.path.join(_agx_state_dir(BASE), "token")
 LOCAL_HOSTS = {"localhost", "127.0.0.1"}
 MAX_BODY = 12_000_000          # an attached image for the Workspace tab
 _SHUTDOWN = threading.Event()
@@ -31,7 +37,7 @@ def load_token():
             f.write(secrets.token_urlsafe(32) + "\n")
     except FileExistsError:
         pass
-    os.chmod(TOKEN_FILE, 0o600)
+    restrict_private_permissions(TOKEN_FILE)
     with open(TOKEN_FILE, encoding="utf-8") as f:
         tok = f.read().strip()
     if len(tok) < 32:
@@ -46,7 +52,7 @@ TOKEN = load_token()
 # forwarding headers, and writes that name to state/tailnet-host. A request
 # that carries forwarding headers is remote: it must name the tailnet host and
 # carry the session cookie from /login. Plain localhost needs no sign-in.
-TAILNET_FILE = os.path.join(BASE, "state", "tailnet-host")
+TAILNET_FILE = os.path.join(_agx_state_dir(BASE), "tailnet-host")
 FORWARDED = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded",
              "Tailscale-User-Login")
 # The cookie is derived from the token, so a new token signs everyone out.
@@ -103,6 +109,9 @@ def _find_models():
 
     agy = []
     try:
+        from agx_env.core.net import is_offline_env
+        if is_offline_env():        # agy is a cloud CLI in its own process: the offline guard cannot see it
+            raise RuntimeError("offline")
         out = subprocess.run(["agy", "models"], capture_output=True, text=True,
                              timeout=30).stdout
         for line in out.splitlines():
@@ -192,7 +201,7 @@ def save_settings(d):
 def all_projects():
     """Every registered project as (path, active). Paused ones are '#'-prefixed
     in projects.conf - they must still be visible, just clearly marked."""
-    f = os.path.join(BASE, "projects.conf")
+    f = os.path.join(APP_FILES, "projects.conf")
     if not os.path.exists(f):
         return []
     out = []
@@ -436,10 +445,42 @@ def allowed(path):
         return False
     roots = [os.path.realpath(LOGDIR)] + [
         os.path.realpath(os.path.join(p, ".agent-team")) for p, _ in all_projects()]
-    return any(os.path.commonpath([real, r]) == r for r in roots)
+    for r in roots:
+        try:
+            if os.path.commonpath([real, r]) == r:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
-WEB = os.path.join(BASE, "web")
+WEB_FILES = ("index.html", "login.html", "app.css", "app.js")
+
+
+def web_dir_candidates():
+    """Where the UI files may be: AGX_WEB_DIR, a source checkout's web/, the copy in the wheel."""
+    out = []
+    env = (os.environ.get("AGX_WEB_DIR") or "").strip()
+    if env:
+        out.append(os.path.abspath(os.path.expanduser(env)))
+    out.append(os.path.join(BASE, "web"))
+    try:
+        import agx_env
+        out.append(os.path.join(os.path.dirname(os.path.abspath(agx_env.__file__)), "web"))
+    except Exception:
+        pass
+    return out
+
+
+def find_web_dir():
+    """The first candidate holding every UI file, or "" when none does."""
+    for d in web_dir_candidates():
+        if all(os.path.isfile(os.path.join(d, n)) for n in WEB_FILES):
+            return d
+    return ""
+
+
+WEB = find_web_dir()
 MEDIA = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 API_POST = ("/v1/chat/completions", "/v1/images/generations", "/v1/images/edits")
 STATIC = {"/app.css": "text/css; charset=utf-8",
@@ -447,10 +488,41 @@ STATIC = {"/app.css": "text/css; charset=utf-8",
 WEB_MAX = 5_000_000                        # the page's own files are never cut short (read's default is 200k)
 
 
+def missing_ui_message(text=False):
+    """What to do when the UI files cannot be found: plain text for the log, HTML for the page."""
+    looked = web_dir_candidates()
+    files = ", ".join(WEB_FILES)
+    fix = ("Reinstall AGX (pip install --force-reinstall agx, or re-run installers/<your OS>/install), "
+           "run the dashboard from a source checkout, or set AGX_WEB_DIR to a folder holding " + files + ".")
+    if text:
+        return ("AGX dashboard: the web UI files were not found (" + files + "). Looked in: "
+                + "; ".join(looked) + ". " + fix + " The API keeps working.")
+    return ("<!doctype html><meta charset=utf-8><title>AGX: web UI files missing</title>"
+            "<h2>AGX dashboard: web UI files missing</h2>"
+            "<p>The dashboard is running (the API works), but it cannot find its web UI files: <code>"
+            + html.escape(files) + "</code>.</p><p>Looked in:</p><ul>"
+            + "".join(f"<li><code>{html.escape(d)}</code></li>" for d in looked)
+            + "</ul><p>" + html.escape(fix) + "</p>")
+
+
+def web_asset(name):
+    """(text, ok) for a UI file: never an empty 200 when the files are missing."""
+    if WEB:
+        text = read(os.path.join(WEB, name), WEB_MAX)
+        if text:
+            return text, True
+    return missing_ui_message(), False
+
+
+def web_page(name):
+    """A page from the UI files, or the missing-files explanation."""
+    return web_asset(name)[0]
+
+
 def index_page():
     """web/index.html with the token filled in for the page's own requests.
     Read on every request so a UI edit shows up on reload."""
-    return read(os.path.join(WEB, "index.html"), WEB_MAX).replace("__AGX_TOKEN__", TOKEN)
+    return web_page("index.html").replace("__AGX_TOKEN__", TOKEN)
 
 
 def proj_by_name(name):
@@ -463,17 +535,171 @@ def proj_by_name(name):
 
 
 def alive(pid):
+    from agx_env.core.locks import is_pid_alive
+
     try:
-        os.kill(int(pid), 0)
-        return True
-    except Exception:
+        return is_pid_alive(int(pid))
+    except (TypeError, ValueError):
         return False
+
+
+def _probe_memory_db():
+    import sqlite3
+    from agx_env.core.paths import state_dir
+
+    db_path = os.path.join(state_dir(BASE), "memory_os.db")
+    if not os.path.isfile(db_path):
+        return {"status": "healthy", "detail": "uninitialized (will initialize cleanly on first write)"}
+    try:
+        conn = sqlite3.connect(db_path, timeout=2.0)
+        try:
+            conn.execute("SELECT 1").fetchone()
+        finally:
+            conn.close()
+        return {"status": "healthy", "detail": "sqlite reachable"}
+    except sqlite3.DatabaseError as exc:
+        return {"status": "degraded", "detail": f"sqlite error: {exc}"}
+
+
+def _summarize_provider_health(st_prov):
+    st = st_prov if isinstance(st_prov, dict) else {}
+    prov_list = st.get("providers") if isinstance(st.get("providers"), list) else []
+    health_map = st.get("health") if isinstance(st.get("health"), dict) else {}
+
+    ready_providers = [
+        str(p.get("id")) for p in prov_list
+        if isinstance(p, dict) and p.get("ready") and p.get("id")
+    ]
+    local_ready = [
+        str(p.get("id")) for p in prov_list
+        if isinstance(p, dict) and p.get("ready") and p.get("local") and p.get("id")
+    ]
+    cloud_ready = [
+        str(p.get("id")) for p in prov_list
+        if isinstance(p, dict) and p.get("ready") and not p.get("local") and p.get("id")
+    ]
+    open_circuits = sorted({
+        *(str(p.get("id")) for p in prov_list if isinstance(p, dict) and p.get("circuit") == "open" and p.get("id")),
+        *(str(k) for k, v in health_map.items() if isinstance(v, dict) and (v.get("circuit") == "open" or v.get("circuit_open"))),
+    })
+    usable_ready = [pid for pid in ready_providers if pid not in open_circuits]
+
+    if not ready_providers:
+        prov_status = "unavailable"
+        prov_detail = "no local or cloud providers ready"
+    elif open_circuits:
+        prov_status = "degraded"
+        prov_detail = f"open circuit(s): {', '.join(open_circuits)}"
+    else:
+        prov_status = "healthy"
+        prov_detail = f"{len(ready_providers)} provider(s) ready"
+
+    return {
+        "status": prov_status,
+        "detail": prov_detail,
+        "ready_providers": ready_providers,
+        "local_ready": local_ready,
+        "cloud_ready": cloud_ready,
+        "open_circuits": open_circuits,
+        "usable_ready": usable_ready,
+        "offline_mode": bool(st.get("offline_mode")),
+    }
+
+
+_LAST_PROV_SNAPSHOT = threading.local()
+
+
+def _probe_providers():
+    cached = getattr(_LAST_PROV_SNAPSHOT, "summary", None)
+    if cached is not None:
+        return {"status": cached["status"], "detail": cached["detail"], "ready": len(cached["ready_providers"])}
+    import providers as _prov
+
+    st_prov = _prov.status() if hasattr(_prov, "status") else {}
+    summary = _summarize_provider_health(st_prov)
+    return {"status": summary["status"], "detail": summary["detail"], "ready": len(summary["ready_providers"])}
+
+
+def _ensure_health_probes():
+    from agx_env.core.lifecycle import LIFECYCLE
+
+    with LIFECYCLE._lock:
+        if "providers" not in LIFECYCLE._health_probes:
+            LIFECYCLE._health_probes["providers"] = _probe_providers
+        if "memory_db" not in LIFECYCLE._health_probes:
+            LIFECYCLE._health_probes["memory_db"] = _probe_memory_db
+
+
+def _dashboard_health():
+    import providers as _prov
+    from agx_env import VERSION
+    from agx_env.core.lifecycle import LIFECYCLE
+
+    _ensure_health_probes()
+    st_prov = _prov.status() if hasattr(_prov, "status") else {}
+    summary = _summarize_provider_health(st_prov)
+    _LAST_PROV_SNAPSHOT.summary = summary
+    try:
+        lc = LIFECYCLE.health_report()
+    finally:
+        _LAST_PROV_SNAPSHOT.summary = None
+
+    subsystems = lc.get("subsystems") or {}
+    if not summary["ready_providers"]:
+        overall = "unavailable"
+    elif summary["open_circuits"] or lc.get("status") != "healthy":
+        overall = "degraded"
+    else:
+        overall = "healthy"
+
+    return {
+        "ok": overall == "healthy",
+        "status": overall,
+        "version": VERSION,
+        "providers_ready": len(summary["ready_providers"]),
+        "usable_providers": len(summary["usable_ready"]),
+        "ready_providers": summary["ready_providers"],
+        "local_ready": summary["local_ready"],
+        "cloud_ready": summary["cloud_ready"],
+        "open_circuits": summary["open_circuits"],
+        "offline_mode": summary["offline_mode"],
+        "degraded": overall == "degraded",
+        "unavailable": overall == "unavailable",
+        "shutting_down": bool(lc.get("shutting_down")),
+        "subsystems": subsystems,
+    }
 
 
 def spawn(cmd):
     """Fire and forget, in its own process group so it can be killed cleanly."""
-    subprocess.Popen(cmd, cwd=BASE, start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    from agx_env.platforms.process import popen_kwargs
+    return subprocess.Popen(cmd, cwd=BASE,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            **popen_kwargs(hide_window=True, new_group=True))
+
+
+def _bash_available():
+    return sys.platform != "win32" and bool(shutil.which("bash"))
+
+
+def _crew_script(name):
+    """(path, error) for a crew shell script. They ship with a source checkout or the installers,
+    not with the pip package."""
+    path = os.path.join(BASE, name)
+    if os.path.isfile(path):
+        return path, ""
+    return "", (f"{name} is not installed here: crew shell scripts come with a source checkout or "
+                f"installers/<your OS>/install, not with the pip package.")
+
+
+def _spawn_crew_script(script_name, *args):
+    if not _bash_available():
+        return False, f"Legacy shell script '{script_name}' requires Linux/WSL bash."
+    script_path = os.path.join(BASE, script_name)
+    if not os.path.isfile(script_path):
+        return False, f"Script not found: {script_name}"
+    spawn(["bash", script_path, *args])
+    return True, ""
 
 
 def do_action(body):
@@ -493,39 +719,49 @@ def do_action(body):
         if not proj:
             return {"ok": False, "msg": "unknown project"}
         agent = "claude" if act == "run_claude" else "agy"
-        spawn(["bash", os.path.join(BASE, "run.sh"), agent, proj])
-        return {"ok": True, "msg": f"{agent} started on {name}"}
+        ok_s, err_s = _spawn_crew_script("run.sh", agent, proj)
+        return {"ok": True, "msg": f"{agent} started on {name}"} if ok_s else {"ok": False, "msg": err_s}
 
     if act == "meet":
         if not proj:
             return {"ok": False, "msg": "unknown project"}
-        spawn(["bash", os.path.join(BASE, "meet.sh"), proj])
-        return {"ok": True, "msg": f"planning meeting started on {name} (~10-20 min)"}
+        ok_s, err_s = _spawn_crew_script("meet.sh", proj)
+        return {"ok": True, "msg": f"planning meeting started on {name} (~10-20 min)"} if ok_s else {"ok": False, "msg": err_s}
 
     if act == "team":
-        spawn(["bash", os.path.join(BASE, "team.sh")])
-        return {"ok": True, "msg": "team round started on every project"}
+        ok_s, err_s = _spawn_crew_script("team.sh")
+        return {"ok": True, "msg": "team round started on every project"} if ok_s else {"ok": False, "msg": err_s}
 
     if act == "cycle":
-        spawn(["bash", os.path.join(BASE, "cycle.sh")])
+        ok_s, err_s = _spawn_crew_script("cycle.sh")
         return {"ok": True, "msg": "full cycle started: agents will hold a meeting "
-                                   "where work has run out, then both get to work"}
+                                   "where work has run out, then both get to work"} if ok_s else {"ok": False, "msg": err_s}
 
     if act == "graphify":
         if not proj:
             return {"ok": False, "msg": "unknown project"}
-        spawn(["bash", os.path.join(BASE, "build-graph.sh"), proj])
-        return {"ok": True, "msg": f"rebuilding knowledge graph for {name}"}
+        ok_s, err_s = _spawn_crew_script("build-graph.sh", proj)
+        return {"ok": True, "msg": f"rebuilding knowledge graph for {name}"} if ok_s else {"ok": False, "msg": err_s}
 
     if act == "stop":
-        cmd = ["bash", os.path.join(BASE, "stop.sh")]
+        if not _bash_available():
+            return {"ok": False, "msg": "Legacy stop.sh requires Linux/WSL bash; stop processes via Task Manager or agx down."}
+        script, missing = _crew_script("stop.sh")
+        if missing:
+            return {"ok": False, "msg": missing}
+        cmd = ["bash", script]
         if proj:
             cmd.append(proj)
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=60).stdout
         return {"ok": True, "msg": out.strip() or "nothing was running"}
 
     if act == "stop_all":
-        out = subprocess.run(["bash", os.path.join(BASE, "stop.sh"), "--timers"],
+        if not _bash_available():
+            return {"ok": False, "msg": "Legacy stop.sh requires Linux/WSL bash; stop processes via agx down."}
+        script, missing = _crew_script("stop.sh")
+        if missing:
+            return {"ok": False, "msg": missing}
+        out = subprocess.run(["bash", script, "--timers"],
                              capture_output=True, text=True, timeout=60).stdout
         return {"ok": True, "msg": out.strip() or "stopped"}
 
@@ -685,8 +921,13 @@ def do_action(body):
             return {"ok": False, "msg": f"not a folder: {path}"}
         if not os.path.isdir(os.path.join(path, ".git")):
             return {"ok": False, "msg": "not a git repo - run 'git init' there first"}
+        if not _bash_available():
+            return {"ok": False, "msg": "Adding projects via add-project.sh requires Linux/WSL bash."}
+        script, missing = _crew_script("add-project.sh")
+        if missing:
+            return {"ok": False, "msg": missing}
         try:
-            r = subprocess.run(["bash", os.path.join(BASE, "add-project.sh"), path],
+            r = subprocess.run(["bash", script, path],
                                capture_output=True, text=True, timeout=90)
             ok = r.returncode == 0
             first = (r.stdout or r.stderr or "").strip().splitlines()
@@ -694,7 +935,7 @@ def do_action(body):
             if ok:
                 # Set everything up straight away so the project is usable the
                 # moment it appears: build its code graph in the background.
-                spawn(["bash", os.path.join(BASE, "build-graph.sh"), path])
+                _spawn_crew_script("build-graph.sh", path)
                 msg += " — building its code graph now"
             return {"ok": ok, "msg": msg}
         except Exception as e:
@@ -761,8 +1002,10 @@ def do_action(body):
     if act == "run_both":
         if not proj:
             return {"ok": False, "msg": "unknown project"}
+        if not _bash_available():
+            return {"ok": False, "msg": "Legacy run.sh requires Linux/WSL bash."}
         for a in ("claude", "agy"):
-            spawn(["bash", os.path.join(BASE, "run.sh"), a, proj])
+            _spawn_crew_script("run.sh", a, proj)
         return {"ok": True, "msg": f"Claude and agy both started on {name} "
                                    "(they take turns on the project lock)"}
 
@@ -923,8 +1166,8 @@ class H(http.server.BaseHTTPRequestHandler):
             if self.local or self._signed_in():
                 self._redirect("/")
             else:
-                self._send(read(os.path.join(WEB, "login.html")).encode(),
-                           "text/html; charset=utf-8")
+                page, ok = web_asset("login.html")
+                self._send(page.encode(), "text/html; charset=utf-8", 200 if ok else 503)
         elif u.path == "/api":
             import browser
             self._send(json.dumps({"projects": collect(), "models": discover_models(),
@@ -948,18 +1191,7 @@ class H(http.server.BaseHTTPRequestHandler):
             import workspace
             self._send(json.dumps(workspace.os_overview({})).encode(), "application/json")
         elif u.path == "/api/health":
-            import providers as _prov
-            st_prov = _prov.status() if hasattr(_prov, "status") else {}
-            ready_provs = [k for k, v in (st_prov or {}).items() if isinstance(v, dict) and v.get("ready")]
-            has_open = any(bool(v.get("circuit_open")) for v in (st_prov or {}).values() if isinstance(v, dict))
-            status_val = "degraded" if has_open or not ready_provs else "healthy"
-            return self._json({
-                "ok": status_val == "healthy",
-                "status": status_val,
-                "version": "4.0.0",
-                "providers_ready": len(ready_provs),
-                "degraded": status_val != "healthy",
-            })
+            return self._json(_dashboard_health())
         elif u.path == "/api/os/stream":
             import queue
             import security
@@ -1038,7 +1270,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", url)
             self.end_headers()
         elif u.path in STATIC:
-            self._send(read(os.path.join(WEB, u.path[1:]), WEB_MAX).encode(), STATIC[u.path])
+            body, ok = web_asset(u.path[1:])
+            self._send(body.encode(), STATIC[u.path] if ok else "text/html; charset=utf-8", 200 if ok else 503)
         elif u.path.startswith("/media/"):
             import images
             f = images.path_for(u.path[len("/media/"):])
@@ -1095,6 +1328,11 @@ class H(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif u.path == "/ext/token":
+            origin = (self.headers.get("Origin") or "").strip()
+            ext_origin = bool(re.match(r"^(?:chrome-extension|moz-extension)://[A-Za-z0-9_{}-]{8,64}$", origin))
+            if not self.local or not (self._signed_in() or self._token_ok() or ext_origin):
+                self._deny(403, "authentication or extension origin required for /ext/token")
+                return
             self._json({"ok": True, "token": TOKEN})
         elif u.path in ("/ext/next", "/ext/status"):
             if not self._token_ok():
@@ -1115,7 +1353,9 @@ class H(http.server.BaseHTTPRequestHandler):
             else:
                 self._send(b"not allowed", "text/plain; charset=utf-8", 403)
         else:
-            self._send(index_page().encode(), "text/html; charset=utf-8")
+            page, ok = web_asset("index.html")
+            self._send(page.replace("__AGX_TOKEN__", TOKEN).encode(), "text/html; charset=utf-8",
+                       200 if ok else 503)
 
     def do_POST(self):
         if not self._gate("POST"):
@@ -1340,11 +1580,14 @@ if __name__ == "__main__":
 
     def _shutdown_srv():
         _SHUTDOWN.set()
-        try:
-            srv.shutdown()
-        except Exception:
-            pass
+        # srv.shutdown() blocks until serve_forever() returns. SIGTERM/SIGINT run this cleanup on
+        # the very thread inside serve_forever(), so calling it inline waits forever (the dashboard
+        # then ignores `systemctl stop`, `agx down` and Ctrl+C). Ask from a helper thread instead.
+        threading.Thread(target=srv.shutdown, name="dashboard-shutdown", daemon=True).start()
 
+    _ensure_health_probes()
+    if not WEB:
+        print(missing_ui_message(text=True), file=sys.stderr, flush=True)
     LIFECYCLE.register_cleanup("dashboard_server", _shutdown_srv)
     LIFECYCLE.install_signal_handlers()
 

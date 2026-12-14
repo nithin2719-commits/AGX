@@ -24,11 +24,16 @@ Commands
 import base64, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
 
 from agx_env.core.config import atomic_write_json, set_config_env_value
+from agx_env.core.paths import state_dir as _resolve_state_dir
 from agx_env.core.resilience import CircuitBreaker as _CoreCircuitBreaker, LimitLearner
 from agx_env.platforms import gpu as _plat_gpu
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-STATE = os.environ.get("AGX_STATE_DIR") or os.path.join(BASE, "state")
+STATE = os.environ.get("AGX_STATE_DIR") or (
+    _resolve_state_dir(BASE)
+    if ("site-packages" in BASE or "dist-packages" in BASE or not os.access(BASE, os.W_OK))
+    else os.path.join(BASE, "state")
+)
 CONFIG = os.path.join(BASE, "config.env")
 SETTINGS = os.path.join(BASE, "settings.json")
 TIERS = ("small", "big", "vision")
@@ -550,6 +555,12 @@ def key_hint(prov):
 
 # ------------------------------------------------------------------ http
 def _request(url, payload=None, key="", stream=False):
+    # Shared provider networking boundary: offline mode refuses every non-loopback endpoint here,
+    # including "local"/custom providers whose URL actually points at a remote host.
+    from agx_env.core.net import offline_block_reason
+    why = offline_block_reason(url)
+    if why:
+        raise ProviderError(why)
     data = json.dumps(payload).encode() if payload is not None else None
     # Cloudflare-fronted APIs (Groq among them) answer Python's default
     # User-Agent with 403 "error code: 1010" before looking at the key.
@@ -650,8 +661,38 @@ def ollama_up():
 _SHOW_CACHE = {}
 
 
+_PROBE_SNAPSHOT = threading.local()
+
+
+class _probe_snapshot:
+    """Within one status() report, fetch the Ollama inventory once instead of once per
+    model and tier check. Scoped to the calling thread and the `with` block, so every
+    other caller still sees a live answer."""
+
+    def __enter__(self):
+        self._outer = getattr(_PROBE_SNAPSHOT, "memo", None)
+        if self._outer is None:
+            _PROBE_SNAPSHOT.memo = {}
+        return self
+
+    def __exit__(self, *exc):
+        if self._outer is None:
+            _PROBE_SNAPSHOT.memo = None
+        return False
+
+
 def ollama_model_meta(fetch_show=False):
     """Installed Ollama models as {name: {'caps', 'size_mb', 'params', 'quant', 'context_length'}}."""
+    memo = getattr(_PROBE_SNAPSHOT, "memo", None)
+    if memo is None:
+        return _ollama_model_meta_live(fetch_show)
+    key = (_ollama_url(), bool(fetch_show))
+    if key not in memo:
+        memo[key] = _ollama_model_meta_live(fetch_show)
+    return {name: dict(meta) for name, meta in memo[key].items()}
+
+
+def _ollama_model_meta_live(fetch_show=False):
     base_url = _ollama_url()
     try:
         tags = _http(base_url + "/api/tags", timeout=5).get("models", [])
@@ -888,9 +929,18 @@ def resolve(prov, tier, avail=None):
     return c[0] if c else None
 
 
+def _limit_blocked(prov, model):
+    fact = LIMIT_LEARNER.get(f"{prov}/{model}")
+    if not fact:
+        return None
+    if fact.action in ("wait", "wait_long") and (time.time() - fact.updated_at) < fact.cooldown_s:
+        return fact.action
+    return None
+
+
 def pick(tier, exclude=(), fast=False):
     """(provider, model) for a tier: first ready provider that can serve it.
-    Honors offline mode (`is_offline()`), circuit breakers, VRAM safety (`vram_budget_ok`), and latency."""
+    Honors offline mode (`is_offline()`), circuit breakers, LimitLearner cooldowns, VRAM safety (`vram_budget_ok`), and latency."""
     forced_p = os.environ.get("ROUTER_PROVIDER", "").strip().lower()
     forced_m = os.environ.get("ROUTER_MODEL", "").strip()
     if forced_p in PROVIDERS and forced_m and forced_p not in exclude:
@@ -908,6 +958,10 @@ def pick(tier, exclude=(), fast=False):
         if fast and len(cands) > 1:
             cands = sorted(cands, key=lambda m: (1 if slow(prov, m) else 0, latency(prov, m).get("ttft", 99.0)))
         for m in cands:
+            if _limit_blocked(prov, m):
+                if not fallback[0]:
+                    fallback = (prov, m)
+                continue
             if PROVIDERS[prov].get("local") and not vram_budget_ok(m):
                 if not fallback[0]:
                     fallback = (prov, m)
@@ -1016,14 +1070,14 @@ _TASK_ALIASES = {
 
 
 def pick_for_task(task="general", prompt_chars=0, need_vision=False, agent_role=None, exclude=(), fast=None):
-    """Intelligent model selector weighing agent preferences, vision/context needs, VRAM, latency, and circuit health.
+    """Intelligent model selector weighing agent preferences, vision/context needs, VRAM, latency, LimitLearner, and circuit health.
     Returns (provider, model, reason)."""
     if agent_role:
         pref = agent_model(agent_role) or {}
         if pref.get("provider") and pref.get("model"):
             p, m = pref["provider"], pref["model"]
             if p not in exclude and p in PROVIDERS and (not is_offline() or PROVIDERS[p].get("local")):
-                if ready(p) and not cooling(p) and not circuit_open(p) and not resting(p, m):
+                if ready(p) and not cooling(p) and not circuit_open(p) and not resting(p, m) and not _limit_blocked(p, m):
                     if not PROVIDERS[p].get("local") or vram_budget_ok(m):
                         return p, m, f"Configured preference for agent '{agent_role}' ({_where(p)})."
         if pref.get("profile"):
@@ -1038,14 +1092,20 @@ def pick_for_task(task="general", prompt_chars=0, need_vision=False, agent_role=
     if norm in RECOMMEND:
         p, m, reason = recommend(norm, exclude=exclude)
         if p and m:
+            if _limit_blocked(p, m):
+                p2, m2 = pick("small" if norm in ("quick", "chat", "general") else "big", exclude=tuple(set(exclude) | {p}), fast=bool(fast))
+                if p2 and m2 and not _limit_blocked(p2, m2):
+                    return p2, m2, f"Rerouted around LimitLearner cooldown on {p}/{m} ({_where(p2)})."
             if PROVIDERS[p].get("local") and not vram_budget_ok(m):
                 # Prefer a fitting local/small model over spilling 18GB+ into system RAM
                 p2, m2 = pick("small", exclude=exclude, fast=True)
                 if p2 and m2 and (not PROVIDERS[p2].get("local") or vram_budget_ok(m2)):
                     return p2, m2, f"Selected fitting model under 8GB VRAM budget ({_where(p2)})."
             prof = model_profile(p, m)
-            if need_tokens > 0 and prof.get("context_length") and prof["context_length"] < need_tokens:
-                # Try cloud/big tier when local alias context window is exceeded
+            fact = LIMIT_LEARNER.get(f"{p}/{m}")
+            ctx_too_small = (need_tokens > 0 and prof.get("context_length") and prof["context_length"] < need_tokens)
+            if ctx_too_small or (fact and fact.action == "shrink" and need_tokens > 4000):
+                # Try cloud/big tier when local alias context window or learned limit is exceeded
                 p2, m2 = pick("big", exclude=tuple(set(exclude) | {p}), fast=bool(fast))
                 if p2 and m2:
                     return p2, m2, f"Escalated context window for ~{need_tokens} tokens ({_where(p2)})."
@@ -1461,15 +1521,14 @@ def _opencode_stream_iter(model, messages, timeout):
         cmd += ["-f", f]
     cmd += ["--", prompt]
     err = tempfile.TemporaryFile()
+    from agx_env.platforms.process import kill_tree, popen_kwargs
     proc = subprocess.Popen(cmd, cwd=box, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=err, text=True, start_new_session=True,
-                            env=dict(os.environ, OPENCODE_CONFIG=opencode_chat_config()))
+                            stderr=err, text=True,
+                            env=dict(os.environ, OPENCODE_CONFIG=opencode_chat_config()),
+                            **popen_kwargs(hide_window=True, new_group=True))
 
-    def kill():                       # the whole group: opencode starts helpers
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+    def kill():                       # the whole process tree: opencode starts helpers
+        kill_tree(proc, timeout=2.0)
     killer = threading.Timer(timeout, kill)
     killer.start()
     sent = 0
@@ -1814,7 +1873,7 @@ def vram_budget_ok(model_name, min_headroom_mb=768):
 
 def is_offline():
     """True when AGX is explicitly in offline-only mode."""
-    if os.environ.get("AGX_OFFLINE", "").strip() == "1":
+    if os.environ.get("AGX_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on"):
         return True
     return bool(settings().get("offline_mode"))
 
@@ -2044,6 +2103,12 @@ def test_connection(prov):
 
 # ------------------------------------------------------------------ status
 def status():
+    """Provider/model inventory for the dashboard, `/api/health` and `agx diagnose`."""
+    with _probe_snapshot():
+        return _status()
+
+
+def _status():
     rows = []
     health = provider_health()
     local_meta = {}

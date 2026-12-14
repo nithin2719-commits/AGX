@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from typing import Any
 
 
@@ -71,21 +72,31 @@ def kill_tree(proc_or_pid: subprocess.Popen[Any] | int | None, *, timeout: float
                 pass
         return True
 
-    # POSIX process group termination first, then direct PID fallback
+    # POSIX: signal the whole process group only when the target leads its own group and that
+    # group is not ours. A process started without new_group (e.g. by a shell's `nohup … &`)
+    # shares its starter's group; killpg on it would also kill the caller and its siblings.
     for sig_name, wait_s in (("SIGTERM", min(2.0, timeout)), ("SIGKILL", 1.0)):
         sig = getattr(signal, sig_name, signal.SIGTERM)
         try:
             pgid = os.getpgid(pid)
-            os.killpg(pgid, sig)
         except ProcessLookupError:
             return True
         except Exception:
-            try:
+            pgid = None
+        try:
+            if pgid is not None and pgid == pid and pgid != os.getpgrp():
+                os.killpg(pgid, sig)
+            else:
+                for child in _posix_descendants(pid):
+                    try:
+                        os.kill(child, sig)
+                    except OSError:
+                        pass
                 os.kill(pid, sig)
-            except ProcessLookupError:
-                return True
-            except Exception:
-                pass
+        except ProcessLookupError:
+            return True
+        except Exception:
+            pass
         if is_proc:
             try:
                 proc_or_pid.wait(timeout=wait_s)  # type: ignore[union-attr]
@@ -94,7 +105,53 @@ def kill_tree(proc_or_pid: subprocess.Popen[Any] | int | None, *, timeout: float
                 continue
             except Exception:
                 return True
+        elif _wait_pid_exit(pid, wait_s):          # a bare pid gets the same grace period before SIGKILL
+            return True
     return True
+
+
+def _posix_descendants(pid: int) -> list[int]:
+    """Children, grandchildren, ... of `pid`, deepest first (Linux /proc; empty elsewhere)."""
+    found: list[int] = []
+    stack = [pid]
+    while stack:
+        parent = stack.pop()
+        try:
+            tasks = os.listdir(f"/proc/{parent}/task")
+        except OSError:
+            continue
+        for tid in tasks:
+            try:
+                with open(f"/proc/{parent}/task/{tid}/children", encoding="ascii") as fh:
+                    kids = [int(k) for k in fh.read().split()]
+            except (OSError, ValueError):
+                continue
+            for kid in kids:
+                if kid not in found and kid != os.getpid():
+                    found.append(kid)
+                    stack.append(kid)
+    return list(reversed(found))
+
+
+def _wait_pid_exit(pid: int, timeout: float) -> bool:
+    """Wait for a process we may not be the parent of; an unreaped zombie counts as exited."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        try:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as fh:
+                if fh.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return True
+        except (OSError, IndexError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
 
 
 class Win32JobObject:

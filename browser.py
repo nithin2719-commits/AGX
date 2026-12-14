@@ -86,7 +86,12 @@ CGNAT = ipaddress.ip_network("100.64.0.0/10")        # Tailscale addresses
 
 
 from agx_env.core.locks import is_pid_alive as _is_pid_alive
-from agx_env.core.net import is_dangerous_scheme, is_public_host as _core_public_host
+from agx_env.core.net import (
+    is_dangerous_scheme,
+    is_loopback_host as _is_loopback,
+    is_offline_env as _is_offline_env,
+    is_public_host as _core_public_host,
+)
 
 
 def _public(host):
@@ -94,11 +99,31 @@ def _public(host):
     return _core_public_host(host)
 
 
+def _offline_route(route):
+    """Playwright route handler used while offline: loopback continues, anything else is aborted."""
+    try:
+        u = urllib.parse.urlsplit(route.request.url)
+        scheme, host = (u.scheme or "").lower(), u.hostname or ""
+    except Exception:
+        scheme, host = "", ""
+    if scheme in ("http", "https", "ws", "wss") and not _is_loopback(host) and _is_offline_env():
+        try:
+            route.abort("blockedbyclient")
+        except Exception:
+            pass
+        return
+    try:
+        route.continue_()
+    except Exception:
+        pass
+
+
 def off_limits(url):
     """Why AGX's browser stays away from url ('' when it may go there).
 
-    Blocks non-HTTP schemes (file://, javascript:, data:, chrome://) as well as localhost,
-    disguised IPv4 notations, LAN, metadata IPs, and tailnet hosts unless AGX_BROWSER_LOCAL=1."""
+    Blocks non-HTTP schemes (file://, javascript:, data:, chrome://), offline external navigation
+    when AGX_OFFLINE=1, as well as localhost, disguised IPv4 notations, LAN, metadata IPs, and
+    tailnet hosts unless AGX_BROWSER_LOCAL=1."""
     try:
         u = urllib.parse.urlsplit(url or "")
     except ValueError:
@@ -113,14 +138,18 @@ def off_limits(url):
         return "an address AGX cannot read"
     if "@" in (u.netloc or "") or u.username or u.password:
         return "userinfo in browser URL is disallowed"
-    if _public(u.hostname):
-        return ""
     try:
         port = u.port or (443 if u.scheme == "https" else 80)
     except ValueError:
         port = 0
     if port == int(os.environ.get("AGX_PORT", "8765")):
         return "AGX's own dashboard"
+    if _is_offline_env():
+        if os.environ.get("AGX_BROWSER_LOCAL") == "1" and _is_loopback(u.hostname):
+            return ""
+        return "external browsing is disabled in offline mode (AGX_OFFLINE=1)"
+    if _public(u.hostname):
+        return ""
     if os.environ.get("AGX_BROWSER_LOCAL") == "1":
         return ""
     return "an address on this machine or your network (AGX_BROWSER_LOCAL=1 allows them, e.g. to test your own web app)"
@@ -228,6 +257,8 @@ def _display_env():
     env = dict(os.environ)
     if env.get("WAYLAND_DISPLAY") or env.get("DISPLAY"):
         return env
+    if not sys.platform.startswith("linux") or not shutil.which("systemctl"):
+        return env
     try:
         out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True,
                              timeout=5).stdout
@@ -297,6 +328,10 @@ def _start(exe, env, show, port_file):
             args.append("--ozone-platform-hint=auto")
     else:
         args.append("--headless=new")
+    if _is_offline_env():
+        # Offline mode: point every non-loopback request at a closed local port. Chromium always bypasses
+        # the proxy for loopback, so local test apps keep working; nothing else leaves the machine.
+        args.append("--proxy-server=http://127.0.0.1:9")
     args.append("about:blank")
     from agx_env.platforms.process import Win32JobObject, kill_tree, popen_kwargs
 
@@ -532,6 +567,7 @@ class _Worker:
         self.refs = {}
         self.dialogs = []
         self._watched = set()
+        self._offline_routed = set()
         threading.Thread(target=self._loop, daemon=True, name="agx-browser").start()
 
     def call(self, fn, *a, timeout=120):
@@ -581,6 +617,29 @@ class _Worker:
         self.port = None
 
     def connect(self, show=None):
+        self._connect_any(show)
+        self._offline_guard()
+
+    def _offline_guard(self):
+        """Offline mode: abort every non-loopback request AGX's pages make, subresources included.
+
+        Installed only while offline (request routing turns off Chromium's HTTP cache), and re-checked
+        on every action, so turning offline mode on mid-session applies at the next step."""
+        if not self.cdp or not _is_offline_env():
+            return
+        try:
+            ctx = self.cdp.contexts[0] if self.cdp.contexts else None
+        except Exception:
+            ctx = None
+        if ctx is None or id(ctx) in self._offline_routed:
+            return
+        try:
+            ctx.route("**/*", _offline_route)
+            self._offline_routed.add(id(ctx))
+        except Exception:
+            pass
+
+    def _connect_any(self, show=None):
         cdp_url = discover_cdp() if show is not False else ""
         if cdp_url:
             if not self.cdp or not self.cdp.is_connected():
@@ -757,6 +816,12 @@ def _view(w, chars=TEXT_CHARS, note=None, offset=0):
                          "Help the user study it instead (explain the questions; do not hand over answers to submit).")
     if note:
         out["note"] = note
+    try:
+        ax = page.evaluate(axtree_snapshot_script())
+        if isinstance(ax, list) and ax:
+            out["axtree"] = ax[:60]
+    except Exception:
+        pass
     return out
 
 

@@ -25,8 +25,16 @@ if ($pyCmd) {
 
 $cs = Get-CimInstance Win32_ComputerSystem
 $ramGb = if ($cs.TotalPhysicalMemory) { [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) } else { 0 }
-$drive = Get-PSDrive -Name ((Get-Item $root).PSDrive.Name)
-$freeGb = if ($drive) { [math]::Round($drive.Free / 1GB, 1) } else { 0 }
+$freeGb = $null
+try {
+    $psItem = Get-Item -LiteralPath $root -ErrorAction SilentlyContinue
+    if ($psItem -and $psItem.PSDrive -and $psItem.PSDrive.Name) {
+        $drive = Get-PSDrive -Name $psItem.PSDrive.Name -ErrorAction SilentlyContinue
+        if ($drive -and $null -ne $drive.Free) { $freeGb = [math]::Round($drive.Free / 1GB, 1) }
+    }
+} catch {
+    $freeGb = $null
+}
 
 $gpuCmd = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 $gpuName = ""

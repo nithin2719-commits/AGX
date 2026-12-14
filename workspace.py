@@ -11,7 +11,7 @@ browser: the key panel only learns whether a key is set.
 Images are drawn by images.py (NVIDIA FLUX, Pollinations, Hugging Face) and
 saved to state/images, which the gallery and /media/<file> serve.
 """
-import base64, binascii, json, os, queue, re, secrets, threading, time
+import base64, binascii, json, os, queue, re, secrets, sys, threading, time
 
 import images
 import providers
@@ -1001,7 +1001,38 @@ def _battery():
 
 
 def computer_state(body=None):
+    import platform
     import shutil as sh
+    if sys.platform == "win32" or not os.path.exists("/proc/meminfo"):
+        from agx_env.platforms import detect as _plat_det, system as _plat_sys
+        mem = _plat_sys.memory_info()
+        load = _plat_sys.cpu_load()
+        disk = sh.disk_usage(os.path.abspath(os.sep))
+        info = _plat_det.platform_info()
+        lite = bool((body or {}).get("lite"))
+        procs = [] if lite else _plat_sys.top_processes(limit=6)
+        total_b = int(float(mem.get("total_mb") or 0) * 1024 * 1024)
+        used_b = int(float(mem.get("used_mb") or 0) * 1024 * 1024)
+        return {
+            "ok": True,
+            "host": platform.node(),
+            "os": f"{info.get('distro') or platform.system()} {info.get('release') or ''}".strip(),
+            "desktop": "Windows" if sys.platform == "win32" else (os.environ.get("XDG_CURRENT_DESKTOP") or ""),
+            "uptime": _plat_sys.uptime_seconds(),
+            "load": [round(float(load.get("load_1m") or 0.0), 2)],
+            "cpu": load.get("used_pct"),
+            "cores": os.cpu_count(),
+            "mem": {"used": used_b, "total": total_b},
+            "disk": {"used": disk.used, "total": disk.total, "free": disk.free},
+            "battery": None,
+            "temp": None,
+            "volume": {"pct": None, "muted": False},
+            "brightness": None,
+            "media": None,
+            "wifi": None,
+            "procs": procs,
+            "shot": os.path.getmtime(SHOT) if os.path.exists(SHOT) else None,
+        }
     mem = {}
     for line in _read("/proc/meminfo").split("\n"):
         k, _, v = line.partition(":")
@@ -1065,11 +1096,71 @@ COMPUTER_OPS = {
 }
 
 
+_POWER_OPS = ("reboot", "poweroff", "sleep", "lock")
+
+
 def computer_do(body):
-    """One control from the Computer page. Values are clamped numbers; the
-    commands are fixed, so nothing the page sends becomes shell text."""
+    """One control from the Computer page, /pc in the terminal, or the agent's computer tool.
+
+    Every call is recorded in the audit log with its actor and real outcome; power actions also get a
+    request record first, because the machine may go down before the outcome can be written."""
+    body = dict(body or {})
+    actor = str(body.pop("_actor", "") or "user")[:40]
+    op = str(body.get("op") or "")[:40]
+    detail = {"op": op, "value": body.get("value"), "step": body.get("step")}
+    risk = "high" if op in _POWER_OPS else "low"
+    try:
+        import security
+        if op in _POWER_OPS:
+            security.audit_event("computer_control_request", detail, ok=True, actor=actor, risk=risk)
+    except Exception:
+        security = None
+    res = _computer_do(body)
+    if security is not None:
+        try:
+            ok = bool(isinstance(res, dict) and res.get("ok"))
+            security.audit_event("computer_control", {**detail, "msg": str((res or {}).get("msg") or "")[:120]},
+                                 ok=ok, actor=actor, risk=risk)
+        except Exception:
+            pass
+    return res
+
+
+def _computer_do(body):
+    """The fixed controls themselves. Values are clamped numbers; the commands
+    are fixed, so nothing the page sends becomes shell text."""
     import subprocess
     op = str(body.get("op") or "")
+    if op == "shot":
+        import wabot
+        path, err = wabot.desktop_screenshot()
+        if err:
+            return {"ok": False, "msg": err}
+        os.makedirs(os.path.dirname(SHOT), exist_ok=True)
+        import shutil
+        shutil.move(path, SHOT)                    # /tmp is often another filesystem: os.replace can't cross
+        return {"ok": True, "msg": "Screenshot taken", "shot": os.path.getmtime(SHOT)}
+
+    if sys.platform == "win32":
+        from agx_env.platforms.process import popen_kwargs
+        win_cmds = {
+            "lock": ["rundll32.exe", "user32.dll,LockWorkStation"],
+            "sleep": ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"],
+            "reboot": ["shutdown", "/r", "/t", "0"],
+            "poweroff": ["shutdown", "/s", "/t", "0"],
+        }
+        if op not in win_cmds:
+            return {"ok": False, "msg": f"Windows control '{op}' requires Win32 audio/media helper or is unsupported"}
+        try:
+            r = subprocess.run(win_cmds[op], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=10, **popen_kwargs(hide_window=True, new_group=False))
+            if r.returncode:
+                return {"ok": False, "msg": (r.stderr or r.stdout or f"exit {r.returncode}").strip()[:200]}
+            return {"ok": True, "msg": {"lock": "Locked", "sleep": "Going to sleep",
+                                        "reboot": "Restarting", "poweroff": "Shutting down"}.get(op, "")}
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "msg": str(e)[:200]}
+
     if op == "volume" and body.get("step"):        # the home screen's - / + buttons
         step = max(-25, min(25, int(body.get("step") or 0)))
         args = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{abs(step)}%{'+' if step > 0 else '-'}"]
@@ -1082,15 +1173,6 @@ def computer_do(body):
     elif op == "brightness":
         pct = max(1, min(100, int(body.get("value") or 1)))
         args = ["brightnessctl", "-q", "set", f"{pct}%"]
-    elif op == "shot":
-        import wabot
-        path, err = wabot.desktop_screenshot()
-        if err:
-            return {"ok": False, "msg": err}
-        os.makedirs(os.path.dirname(SHOT), exist_ok=True)
-        import shutil
-        shutil.move(path, SHOT)                    # /tmp is often another filesystem: os.replace can't cross
-        return {"ok": True, "msg": "Screenshot taken", "shot": os.path.getmtime(SHOT)}
     elif op in COMPUTER_OPS:
         args = COMPUTER_OPS[op]
     else:

@@ -546,31 +546,46 @@ def detect_conflicts(findings):
 
 def handoff(from_agent, to_agent, run_id, goal, artifacts=None, findings=None, notes="", *, hops=0, history=None):
     """Construct and log a bounded, sanitized handoff bundle between two agents."""
-    from agx_env.intelligence.workforce import MAX_HANDOFF_HOPS, sanitize_handoff_messages
+    from agx_env.intelligence.workforce import AgentContract, DEFAULT_LEDGER, MAX_HANDOFF_HOPS, sanitize_handoff_messages
 
-    if int(hops or 0) > MAX_HANDOFF_HOPS:
+    hop_n = int(hops or 0)
+    if hop_n > MAX_HANDOFF_HOPS:
         raise ValueError(f"handoff blocked: hop count {hops} exceeds MAX_HANDOFF_HOPS={MAX_HANDOFF_HOPS}")
-    safe_history = sanitize_handoff_messages(history) if history else []
-    bundle = {
-        "goal": str(goal or "")[:300],
-        "notes": security.redact_secrets(str(notes or "")[:1200]),
-        "artifacts": list(artifacts or [])[:15],
-        "findings": list(findings or [])[:10],
-        "hops": int(hops or 0),
-        "history": safe_history[-12:],
-    }
-    send_message(from_agent, to_agent, f"handoff:{from_agent}->{to_agent}", bundle, run_id=run_id, kind="handoff")
-    parts = [f"Handoff from {from_agent} to {to_agent}", f"Goal: {bundle['goal']}"]
-    if bundle["notes"]:
-        parts.append(f"Notes: {bundle['notes']}")
-    if bundle["artifacts"]:
-        parts.append("Artifacts: " + ", ".join(str(x) for x in bundle["artifacts"]))
-    if bundle["findings"]:
-        parts.append("Findings:\n" + "\n".join(
-            f"- [{f.get('agent', from_agent)}/{f.get('verdict', 'note')}] {f.get('claim', '')}"
-            for f in bundle["findings"]
-        ))
-    return {"prompt_context": "\n".join(parts), "bundle": bundle}
+    ok_turn, turn_reason = DEFAULT_LEDGER.acquire_turn(str(to_agent or "worker"), hops=hop_n)
+    if not ok_turn:
+        raise ValueError(f"handoff blocked by call ledger: {turn_reason}")
+    try:
+        tpl = get_agent(to_agent) if to_agent else None
+        contract = AgentContract(
+            role=str(to_agent or "worker"),
+            responsibilities=str((tpl or {}).get("description") or (tpl or {}).get("role") or f"Specialist {to_agent}"),
+            allowed_tools=tuple((tpl or {}).get("tools") or ()),
+            max_handoffs=MAX_HANDOFF_HOPS,
+        )
+        safe_history = sanitize_handoff_messages(history) if history else []
+        bundle = {
+            "goal": str(goal or "")[:300],
+            "notes": security.redact_secrets(str(notes or "")[:1200]),
+            "artifacts": list(artifacts or [])[:15],
+            "findings": list(findings or [])[:10],
+            "hops": hop_n,
+            "history": safe_history[-12:],
+            "contract": contract.to_dict(),
+        }
+        send_message(from_agent, to_agent, f"handoff:{from_agent}->{to_agent}", bundle, run_id=run_id, kind="handoff")
+        parts = [f"Handoff from {from_agent} to {to_agent}", f"Goal: {bundle['goal']}"]
+        if bundle["notes"]:
+            parts.append(f"Notes: {bundle['notes']}")
+        if bundle["artifacts"]:
+            parts.append("Artifacts: " + ", ".join(str(x) for x in bundle["artifacts"]))
+        if bundle["findings"]:
+            parts.append("Findings:\n" + "\n".join(
+                f"- [{f.get('agent', from_agent)}/{f.get('verdict', 'note')}] {f.get('claim', '')}"
+                for f in bundle["findings"]
+            ))
+        return {"prompt_context": "\n".join(parts), "bundle": bundle}
+    finally:
+        DEFAULT_LEDGER.release_turn()
 
 
 def collaborate(topic, findings, reviewer_role="code_review", run_id="collab", runner=None, project=None):

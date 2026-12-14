@@ -89,6 +89,16 @@ class TestInterfacesAndVoice(unittest.TestCase):
         self.assertIn("platform", diag)
         self.assertIn("sandbox", diag)
 
+    def test_voice_stream_fast_path_wiring(self):
+        evs_time = list(voice.stream_fast([], "what time is it", use_tools=False))
+        self.assertEqual(evs_time[0], ("model", "local/fast_path"))
+        self.assertEqual(evs_time[1][0], "delta")
+
+        with mock.patch.object(voice, "stop_speaking") as stp:
+            evs_stop = list(voice.stream_fast([], "stop speaking", use_tools=False))
+            self.assertEqual(evs_stop[0], ("model", "local/fast_path"))
+            self.assertGreaterEqual(stp.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

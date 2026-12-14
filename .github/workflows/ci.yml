@@ -16,13 +16,20 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install runtime and browser test dependencies
-        run: pip install rich prompt_toolkit pillow playwright
+        run: pip install rich prompt_toolkit pillow playwright build setuptools wheel
       - name: Byte-compile modules
-        run: python -m py_compile *.py scripts/*.py agx_env/**/*.py agx_env/*.py
+        run: python -m py_compile *.py scripts/*.py agx_env/*.py agx_env/*/*.py
       - name: Full offline unit and security suite
         env:
           AGX_CHROMIUM: google-chrome
-        run: python -m unittest discover -s tests -v
+        run: |
+          python -m unittest discover -s tests -t . -v
+          python -m unittest discover -s tests/agx4 -t . -v
+      - name: Wheel and sdist from a clean export, clean-venv install, CLI and dashboard UI served
+        # builds outside the checkout; installs each artifact (dependencies from PyPI) into a fresh
+        # venv; runs agx --version/--help/diagnose/up/status/down from a neutral folder; checks the
+        # UI files load byte for byte and nothing is written into site-packages
+        run: python tools/diagnostics/verify_wheel_dashboard.py
       - name: Changelog release notes check
         run: python scripts/release_notes.py "$(sed -n 's/^VERSION = "\(.*\)"/\1/p' agx.py)" > /dev/null
       - name: Web UI JS syntax check
@@ -31,7 +38,7 @@ jobs:
         run: for f in *.sh scripts/*.sh installers/*/*.sh agx; do bash -n "$f"; done
 
   windows-cross-platform:
-    # GitHub-hosted windows-latest validates Windows 11/Server Server Win32 paths & PowerShell syntax.
+    # GitHub-hosted windows-latest validates Windows 11/Server Win32 paths & PowerShell syntax.
     # Windows 10 bare-metal desktop UIA/audio hardware requires a local Windows 10 host/VM runner.
     runs-on: windows-latest
     steps:
@@ -72,6 +79,20 @@ jobs:
       - name: Run Debian installer & offline core suite
         run: |
           bash installers/debian/install.sh
+          .venv/bin/python -m unittest discover -s tests/agx4 -t . -v
+
+  ubuntu-lts-container:
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ubuntu 24.04 packages
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 python3-venv sqlite3 bubblewrap ca-certificates
+      - name: Run Ubuntu installer & offline core suite
+        run: |
+          bash installers/ubuntu/install.sh
           .venv/bin/python -m unittest discover -s tests/agx4 -t . -v
 
   arch-linux-container:

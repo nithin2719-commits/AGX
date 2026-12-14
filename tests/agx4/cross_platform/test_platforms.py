@@ -121,6 +121,70 @@ class TestCrossPlatformAdapters(unittest.TestCase):
             self.assertEqual([d["name"] for d in res["inputs"]], ["Built-in Mic"])
             self.assertEqual(audio.pick_preferred_mic_index(), 1)
 
+    def test_windows_runtime_no_posix_crashes_and_ps_scripts(self):
+        import pathlib
+        import agx
+        import dashboard
+        import tgbot
+        import voice
+        import wabot
+        import workspace
+        import workspaces_os
+
+        repo_root = pathlib.Path(__file__).resolve().parents[3]
+        for fname in ("tgbot.py", "wabot.py"):
+            src = (repo_root / fname).read_text(encoding="utf-8")
+            self.assertNotIn("import fcntl", src)
+
+        # Windows PowerShell installer hygiene checks
+        uninst = (repo_root / "installers" / "windows" / "uninstall.ps1").read_text(encoding="utf-8")
+        self.assertIn("Win32_Process", uninst)
+        inst = (repo_root / "installers" / "windows" / "install.ps1").read_text(encoding="utf-8")
+        self.assertIn("LASTEXITCODE", inst)
+        upd = (repo_root / "installers" / "windows" / "update.ps1").read_text(encoding="utf-8")
+        self.assertIn("git", upd)
+        self.assertIn("pull --ff-only", upd)
+
+        # Simulated Win32 platform behavior across wabot, dashboard crew actions, workspace, voice, agx CLI
+        with mock.patch.object(wabot.sys, "platform", "win32"):
+            env = wabot._display_env()
+            self.assertIsInstance(env, dict)
+
+        with mock.patch.object(dashboard.sys, "platform", "win32"):
+            res_team = dashboard.do_action({"action": "team"})
+            self.assertFalse(res_team["ok"])
+            self.assertIn("Linux/WSL bash", res_team["msg"])
+
+        # Patching sys.platform is process-wide, so stdlib shutil.which (3.12+) would take its Win32 branch and
+        # call the Windows-only _winapi module, which is None on Linux. Model a Windows host with no Linux tools.
+        no_which = mock.patch("shutil.which", return_value=None)
+
+        with mock.patch.object(workspace.sys, "platform", "win32"), no_which:
+            st = workspace.computer_state({"lite": True})
+            self.assertTrue(st["ok"])
+            self.assertEqual(st["desktop"], "Windows")
+            do_mute = workspace.computer_do({"op": "mute"})
+            self.assertFalse(do_mute["ok"])
+
+        with mock.patch.object(workspaces_os.sys, "platform", "win32"), no_which, \
+             mock.patch.object(workspaces_os.hud, "snapshot", return_value={}):
+            ov = workspaces_os.system_overview()
+            self.assertTrue(ov["ok"])
+            self.assertEqual(ov["services"], [])
+
+        with mock.patch.object(voice.sys, "platform", "win32"), \
+             mock.patch("agx_env.platforms.audio.play_wav_file", return_value=(True, "winsound")) as pw:
+            self.assertTrue(voice.play_audio(b"RIFFdemo", ext="wav"))
+            pw.assert_called_once()
+
+        # agx.main zero-arg invocation + non-recursive Windows status
+        with mock.patch.object(agx.sys, "argv", ["agx", "--version"]):
+            agx.main()
+        with tempfile.TemporaryDirectory() as st_tmp, \
+             mock.patch.object(agx, "STATE", st_tmp), \
+             mock.patch.object(agx, "DASH", "http://127.0.0.1:9"):
+            agx._python_dashboard_cmd("status")
+
 
 if __name__ == "__main__":
     unittest.main()

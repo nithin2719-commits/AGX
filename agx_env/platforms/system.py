@@ -136,3 +136,121 @@ def idle_seconds() -> float | None:
     except Exception:
         pass
     return None
+
+
+def uptime_seconds() -> int:
+    """Return host uptime in whole seconds across Windows and Linux."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            return int(ctypes.windll.kernel32.GetTickCount64() // 1000)
+        except Exception:
+            return 0
+    try:
+        with open("/proc/uptime", encoding="utf-8") as fh:
+            first = (fh.read().split() or ["0"])[0]
+            return int(float(first))
+    except OSError:
+        return 0
+
+
+def top_processes(limit: int = 10) -> list[dict[str, Any]]:
+    """Return top running processes cross-platform without requiring POSIX `ps` on Windows."""
+    import subprocess
+
+    lim = max(1, min(50, int(limit or 10)))
+    try:
+        import psutil  # type: ignore[import-not-found]
+        rows = []
+        for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_percent"]):
+            info = proc.info
+            rows.append({
+                "pid": int(info.get("pid") or 0),
+                "name": str(info.get("name") or "")[:32],
+                "cpu": float(info.get("cpu_percent") or 0.0),
+                "mem": round(float(info.get("memory_percent") or 0.0), 1),
+            })
+        rows.sort(key=lambda r: (-r["cpu"], -r["mem"]))
+        return rows[:lim]
+    except Exception:
+        pass
+
+    if sys.platform == "win32":
+        try:
+            from agx_env.platforms.process import popen_kwargs
+            ps = shutil.which("pwsh") or shutil.which("powershell")
+            if ps:
+                cmd = [
+                    ps, "-NoProfile", "-Command",
+                    f"Get-Process | Sort-Object CPU -Descending | Select-Object -First {lim} Id,ProcessName,CPU,WorkingSet64 | ConvertTo-Json -Compress",
+                ]
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=4.0, **popen_kwargs(hide_window=True))
+                if r.returncode == 0 and r.stdout.strip():
+                    import json
+                    raw = json.loads(r.stdout)
+                    items = raw if isinstance(raw, list) else [raw]
+                    return [
+                        {
+                            "pid": int(it.get("Id") or 0),
+                            "name": str(it.get("ProcessName") or "")[:32],
+                            "cpu": round(float(it.get("CPU") or 0.0), 1),
+                            "mem": round(float(it.get("WorkingSet64") or 0) / (1024 * 1024), 1),
+                        }
+                        for it in items
+                    ][:lim]
+        except Exception:
+            pass
+        return []
+
+    if shutil.which("ps"):
+        try:
+            out = subprocess.run(["ps", "-eo", "pid,comm,%cpu,%mem", "--sort=-%cpu"], capture_output=True, text=True, timeout=2.0).stdout
+            procs = []
+            for line in out.splitlines()[1:lim + 1]:
+                parts = line.split(None, 3)
+                if len(parts) == 4:
+                    procs.append({"pid": int(parts[0]), "name": parts[1], "cpu": float(parts[2]), "mem": float(parts[3])})
+            return procs
+        except Exception:
+            pass
+    return []
+
+
+def network_interfaces() -> list[dict[str, Any]]:
+    """Return active non-loopback interface addresses cleanly across Linux and Windows."""
+    import subprocess
+
+    try:
+        import psutil  # type: ignore[import-not-found]
+        out = []
+        for iface, addrs in psutil.net_if_addrs().items():
+            if iface.lower() in ("lo", "loopback pseudo-interface 1"):
+                continue
+            ips = [a.address for a in addrs if getattr(a, "family", None) in (socket.AF_INET, socket.AF_INET6)]
+            if ips:
+                out.append({"iface": iface, "state": "UP", "addrs": ips[:4]})
+        if out:
+            return out
+    except Exception:
+        pass
+
+    if sys.platform != "win32" and shutil.which("ip"):
+        try:
+            res = subprocess.run(["ip", "-brief", "addr"], capture_output=True, text=True, timeout=2.0).stdout
+            out = []
+            for line in res.splitlines():
+                parts = line.split()
+                if parts and parts[0] != "lo":
+                    out.append({"iface": parts[0], "state": parts[1] if len(parts) > 1 else "", "addrs": parts[2:]})
+            return out
+        except Exception:
+            pass
+
+    try:
+        host = socket.gethostname()
+        addrs = list(dict.fromkeys(socket.gethostbyname_ex(host)[2]))
+        if addrs:
+            return [{"iface": "host", "state": "UP", "addrs": addrs[:4]}]
+    except Exception:
+        pass
+    return []

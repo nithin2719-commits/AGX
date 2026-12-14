@@ -12,6 +12,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import time
 import urllib.parse
 
@@ -94,6 +95,12 @@ def dev_run_tests(path=None, project=None, sandbox=True, approved=False):
     ov = dev_overview(path=path, project=project)
     root = ov["root"]
     cmd = (ov.get("test_runners") or ["python3 -m pytest -q"])[0]
+    # The caller's explicit approval stands in for the yes/no; the central policy still decides
+    # (dangerous-command rules, unknown-tool deny) and records the decision in the audit log.
+    ok_pol, why_pol = security.check_tool_policy("run_command", {"command": cmd},
+                                                 approve=lambda *_: True, actor="workspace.dev")
+    if not ok_pol:
+        return {"ok": False, "command": cmd, "error": f"policy denied: {why_pol}"}
     res = agent.run_command(cmd, root=root, timeout=90, sandbox=bool(sandbox))
     security.audit_event("dev_tests", {"root": root, "cmd": cmd, "exit": res.get("exit")}, ok=(res.get("exit") == 0), actor="workspace.dev")
     return {"ok": res.get("exit") == 0, "command": cmd, **res}
@@ -407,20 +414,24 @@ def cyber_challenges(action="list", cid="", name="", category="misc", status="op
 
 # ================================================================== D. SYSTEM WORKSPACE
 def system_overview():
-    """Real Arch + Hyprland + RTX 3070 Ti GPU + CPU/RAM/disk/network/processes/services overview."""
+    """Cross-platform GPU, CPU/RAM/disk/network/processes/services overview."""
+    from agx_env.platforms import system as _plat_sys
     sy = hud._sys_metrics()
     gpu = providers.gpu_stats()
     procs = []
-    try:
-        out = subprocess.run(["ps", "-eo", "pid,comm,%cpu,%mem", "--sort=-%cpu"], capture_output=True, text=True, timeout=2).stdout
-        for line in out.splitlines()[1:11]:
-            parts = line.split(None, 3)
-            if len(parts) == 4:
-                procs.append({"pid": int(parts[0]), "name": parts[1], "cpu": float(parts[2]), "mem": float(parts[3])})
-    except Exception:
-        pass
+    if shutil.which("ps") and sys.platform != "win32":
+        try:
+            out = subprocess.run(["ps", "-eo", "pid,comm,%cpu,%mem", "--sort=-%cpu"], capture_output=True, text=True, timeout=2).stdout
+            for line in out.splitlines()[1:11]:
+                parts = line.split(None, 3)
+                if len(parts) == 4:
+                    procs.append({"pid": int(parts[0]), "name": parts[1], "cpu": float(parts[2]), "mem": float(parts[3])})
+        except Exception:
+            pass
+    if not procs:
+        procs = _plat_sys.top_processes(limit=10)
     services = []
-    if shutil.which("systemctl"):
+    if sys.platform.startswith("linux") and shutil.which("systemctl"):
         try:
             out = subprocess.run(
                 ["systemctl", "--user", "--no-pager", "--no-legend", "--plain", "list-units", "--type=service", "--state=running,failed"],
@@ -433,7 +444,7 @@ def system_overview():
         except Exception:
             pass
     net = []
-    if shutil.which("ip"):
+    if sys.platform.startswith("linux") and shutil.which("ip"):
         try:
             out = subprocess.run(["ip", "-brief", "addr"], capture_output=True, text=True, timeout=2).stdout
             for line in out.splitlines():
@@ -442,6 +453,8 @@ def system_overview():
                     net.append({"iface": parts[0], "state": parts[1] if len(parts) > 1 else "", "addrs": parts[2:]})
         except Exception:
             pass
+    if not net:
+        net = _plat_sys.network_interfaces()
     h = hud.snapshot()
     return {
         "ok": True,

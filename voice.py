@@ -1002,7 +1002,7 @@ def record_push_to_talk(out_path, wait_fn=input):
     return out_path
 
 
-def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=20.0):
+def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=20.0, partial_text=""):
     """Record 16 kHz mono raw s16le PCM from mic with adaptive RMS voice-activity detection."""
     if shutil.which("pw-record"):
         cmd = ["pw-record", "--rate", str(rate), "--channels", "1", "--format", "s16", "--container", "raw", "-"]
@@ -1011,6 +1011,8 @@ def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=2
     else:
         raise RuntimeError("Auto-VAD requires pw-record or arecord.")
 
+    from agx_env.interfaces.voice_runtime import evaluate_turn_endpoint
+
     chunk_bytes = int(rate * 0.1) * 2  # 100 ms of 16-bit mono s16le PCM
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     frames = []
@@ -1018,7 +1020,8 @@ def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=2
     silent_chunks = 0
     noise_samples = []
     eff_threshold = float(threshold or 260.0)
-    silence_limit = max(1, int(silence_sec / 0.1))
+    ep_info = evaluate_turn_endpoint(partial_text, silence_sec * 1000.0, base_delay_ms=max(350.0, float(silence_sec) * 1000.0))
+    silence_limit = max(1, int((ep_info.get("wait_ms") or (silence_sec * 1000.0)) / 100.0))
     max_chunks = max(10, int(max_sec / 0.1))
 
     try:
@@ -2149,6 +2152,15 @@ def play_audio(audio_bytes, ext="mp3", epoch=None):
         tmp = tf.name
     wav_tmp = None
     try:
+        if ext == "wav" and (sys.platform == "win32" or not any(shutil.which(p) for p in ("mpv", "ffplay", "paplay", "aplay"))):
+            from agx_env.platforms.audio import play_wav_file
+            ok_play, msg_play = play_wav_file(tmp)
+            if epoch is not None and epoch != current_epoch():
+                return False
+            if ok_play:
+                return True
+            raise RuntimeError(f"No audio player available ({msg_play}).")
+
         if shutil.which("mpv"):
             cmd = ["mpv", "--no-video", "--really-quiet", tmp]
         elif shutil.which("ffplay"):
@@ -2157,14 +2169,24 @@ def play_audio(audio_bytes, ext="mp3", epoch=None):
             cmd = ["paplay", tmp]
         elif ext == "wav" and shutil.which("aplay"):
             cmd = ["aplay", "-q", tmp]
-        elif shutil.which("paplay") and shutil.which("ffmpeg"):
+        elif shutil.which("ffmpeg"):
             wav_tmp = tmp + ".wav"
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", tmp, wav_tmp], check=True)
-            cmd = ["paplay", wav_tmp]
+            if shutil.which("paplay") and sys.platform != "win32":
+                cmd = ["paplay", wav_tmp]
+            else:
+                from agx_env.platforms.audio import play_wav_file
+                ok_play, msg_play = play_wav_file(wav_tmp)
+                if epoch is not None and epoch != current_epoch():
+                    return False
+                if ok_play:
+                    return True
+                raise RuntimeError(f"No audio player available ({msg_play}).")
         else:
             raise RuntimeError("No audio player found (install mpv, ffplay, or pulseaudio-utils).")
 
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        from agx_env.platforms.process import popen_kwargs
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **popen_kwargs(hide_window=True))
         with _PLAY_LOCK:
             _ACTIVE_PROCS.add(proc)
         try:
@@ -2397,6 +2419,20 @@ def _voice_system_prompt(cfg=None):
 
 def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=None, cancel_check=None, project=None, session_id=None):
     """Stream real AGX assistant/tool events with cancellation and security policy parity."""
+    from agx_env.interfaces.voice_runtime import match_fast_path
+
+    fast_hit = match_fast_path(text)
+    if fast_hit and fast_hit.get("bypass_llm"):
+        if fast_hit.get("intent") == "barge_in":
+            try:
+                barge_in(reason="voice-fast-path")
+                stop_speaking()
+            except Exception:
+                pass
+        yield "model", "local/fast_path"
+        yield "delta", fast_hit.get("reply") or ""
+        return
+
     cfg = voice_config()
     offline = _voice_offline(cfg)
     sys_prompt = _voice_system_prompt(cfg)
@@ -2583,7 +2619,10 @@ def run_loop(auto_vad=False, tts_engine="auto", voice="", once=False, quiet=Fals
         print(f"Wake words: {', '.join(st['wake_words'])} (say one before your command)")
     print("Say 'exit', 'quit', or 'stop voice' (or press Ctrl+C) to end.\n")
 
+    from agx_env.interfaces.voice_runtime import is_echo_or_noise
+
     history = []
+    last_spoken = ""
     try:
         while True:
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
@@ -2628,6 +2667,10 @@ def run_loop(auto_vad=False, tts_engine="auto", voice="", once=False, quiet=Fals
                         if once:
                             break
                         continue
+                    if duplex and last_spoken and is_echo_or_noise(user_text, last_spoken):
+                        if once:
+                            break
+                        continue
                     if wake:
                         w, rest = match_wake_word(user_text)
                         if not w:
@@ -2664,6 +2707,7 @@ def run_loop(auto_vad=False, tts_engine="auto", voice="", once=False, quiet=Fals
                         if speaker:
                             speaker.feed(val)
                 reply = "".join(parts).strip()
+                last_spoken = reply
                 dt_llm = time.monotonic() - t1
                 print(f"AGX ({model or '?'} via {prov or '?'}, {dt_llm:.1f}s): {reply}\n", flush=True)
                 if speaker:

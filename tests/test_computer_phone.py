@@ -300,8 +300,9 @@ class ComputerTool(unittest.TestCase):
         with mock.patch.object(workspace, "computer_do", return_value={"ok": True}) as do:
             agent.computer({"action": "volume", "value": 30}, approve=None)
             agent.computer({"action": "play_pause"}, approve=None)
-        self.assertEqual(do.call_args_list[0].args[0], {"op": "volume", "value": 30})
-        self.assertEqual(do.call_args_list[1].args[0], {"op": "play"})
+        # the agent's calls carry _actor so workspace.computer_do can attribute them in the audit log
+        self.assertEqual(do.call_args_list[0].args[0], {"op": "volume", "value": 30, "_actor": "agent"})
+        self.assertEqual(do.call_args_list[1].args[0], {"op": "play", "_actor": "agent"})
 
     def test_routines_never_get_it(self):
         import agent

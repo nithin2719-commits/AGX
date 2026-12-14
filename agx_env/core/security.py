@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -194,7 +195,9 @@ SENSITIVE_TOOLS = frozenset({
     "write_file",
     "edit_file",
     "delete_file",
+    "make_dir",
     "run_command",
+    "run_code",
     "computer",
     "mcp",
     "browser_submit",
@@ -202,14 +205,35 @@ SENSITIVE_TOOLS = frozenset({
 
 READ_ONLY_TOOLS = frozenset({
     "read_file",
+    "list_files",
     "list_dir",
+    "search_files",
+    "find_files",
+    "search_chats",
+    "knowledge_search",
+    "trend_watch",
+    "repo_map",
     "grep",
     "glob",
     "web_search",
     "read_url",
     "memory_recall",
     "project_summary",
+    "read_spill_slice",
+    "todo",
+    "use_skill",
+    "delegate",
 })
+
+_LOW_RISK_STATE_TOOLS = frozenset({
+    "remember",
+    "make_skill",
+    "project_note",
+    "crew_run",
+    "browser",
+})
+
+KNOWN_TOOLS = SENSITIVE_TOOLS | READ_ONLY_TOOLS | _LOW_RISK_STATE_TOOLS
 
 SENSITIVE_COMPUTER_ACTIONS = frozenset({
     "click",
@@ -224,44 +248,100 @@ SENSITIVE_COMPUTER_ACTIONS = frozenset({
     "drag",
     "scroll",
     "launch",
+    "minimize",
+    "maximize",
+    "cursor_move",
+    "switch_workspace",
     "clipboard_set",
     "poweroff",
     "shutdown",
     "reboot",
     "suspend",
+    "sleep",
     "hibernate",
     "lock",
     "logout",
     "kill",
     "close",
-    "brightness",
+    # In 4.0 these two are "sensitive": voice and workspace auto modes ask before changing them.
+    # The agent's own computer tool treats them as everyday controls (_COMPUTER_SAFE_CONTROLS),
+    # exactly as 4.0 did. Both behaviours are kept; 4.0.1 must not loosen either path.
     "volume",
+    "brightness",
 })
 
-_WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
-_EXEC_TOOLS = frozenset({"run_command"})
+_UI_APPROVAL_ACTIONS = frozenset({
+    "focus",
+    "clipboard_get",
+})
+
+_COMPUTER_READONLY_ACTIONS = frozenset({
+    "status",
+    "windows",
+    "cursor_pos",
+    "processes",
+    "services",
+    "screenshot",
+    "search_local",
+})
+
+_COMPUTER_SAFE_CONTROLS = frozenset({
+    "volume",
+    "brightness",
+    "mute",
+    "play_pause",
+    "play",
+    "next",
+    "prev",
+    "previous",
+    "shot",
+})
+
+_BROWSER_MUTATE_ACTIONS = frozenset({
+    "click",
+    "type",
+    "fill",
+    "select",
+    "check",
+    "press",
+    "hover",
+    "submit",
+    "upload",
+})
+
+_WRITE_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "make_dir"})
+_EXEC_TOOLS = frozenset({"run_command", "run_code"})
 
 _DANGEROUS_CMD_RES: list[re.Pattern[str]] = [
-    re.compile(r"(?i)\brm\s+-[a-z]*[rf][a-z]*\s+(?:/|~|\$HOME|\*)"),
+    re.compile(r"(?i)(?:^|[\s;|&`/])rm\s+-[a-z]*[rf][a-z]*\s+(?:/|~|\$HOME|\*|\.\.)"),
     re.compile(r"(?i)\bmkfs(?:\.[a-z0-9]+)?\b"),
     re.compile(r"(?i)\bdd\s+if=.*\bof=/dev/"),
     re.compile(r"(?i):\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;"),
-    re.compile(r"(?i)\b(?:curl|wget)\b[^|;\n]*\|\s*(?:ba)?sh\b"),
+    re.compile(r"(?i)\b(?:curl|wget)\b[^|;\n]*\|\s*(?:ba|z|da)?sh\b"),
     re.compile(r"(?i)\b(?:powershell(?:\.exe)?|pwsh)\b[^\n]*(?:-enc(?:odedcommand)?|iex\b|invoke-expression|downloadstring\s*\()"),
     re.compile(r"(?i)\b(?:nc|ncat|netcat)\s+-[a-z]*e\b|/dev/tcp/"),
     re.compile(r"(?i)<\s*\((?:curl|wget)\b"),
-    re.compile(r"(?i)\bcat\s+~?/\.ssh/id_|\benv\b.*\|\s*(?:curl|nc|ncat)"),
+    re.compile(r"(?i)\bcat\s+(?:~?/\.(?:ssh|gnupg|aws|agx)|/etc/shadow)|\b(?:print)?env\b.*\|\s*(?:curl|nc|ncat)"),
 ]
 
+_SHELL_SEGS_RE = re.compile(r"(?:\|\||&&|[;\n|])")
+_INLINE_INTERP = frozenset({"python", "python3", "python3.10", "python3.11", "python3.12", "perl", "ruby", "node"})
+_SHELL_INTERP = frozenset({"sh", "bash", "dash", "zsh", "fish", "pwsh", "powershell", "powershell.exe", "cmd", "cmd.exe"})
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _NESTED_QUANT_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*?]")
+# A repeated group with alternatives, e.g. (a|ab)+ or (?:jpg|png)*: group body, then + * or {n,}
+_QUANT_ALT_GROUP_RE = re.compile(r"\(((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*)\)(?:[+*]|\{\d*,\d*\})")
+
+
+def _has_overlapping_alternation(pattern: str) -> bool:
+    return bool(_QUANT_ALT_GROUP_RE.search(pattern))
 
 
 def safe_compile_regex(pattern: str, flags: int = 0) -> re.Pattern[str]:
     """Compile user/agent regex after rejecting obvious catastrophic backtracking shapes."""
     if not isinstance(pattern, str) or len(pattern) > 512:
         raise ValueError("regex pattern must be a string <= 512 chars")
-    if _NESTED_QUANT_RE.search(pattern):
+    if _NESTED_QUANT_RE.search(pattern) or _has_overlapping_alternation(pattern):
         raise ValueError("nested quantifiers in regex rejected (ReDoS guard)")
     return re.compile(pattern, flags)
 
@@ -272,13 +352,143 @@ def is_sensitive_computer_action(action: str) -> bool:
     return base_act in SENSITIVE_COMPUTER_ACTIONS
 
 
-def is_dangerous_command(cmd: str) -> tuple[bool, str]:
-    """Check shell/PowerShell command against high-risk execution patterns."""
-    raw = str(cmd or "")
+def _strip_shell_obfuscation(token: str) -> str:
+    cleaned = str(token or "").strip().replace("\\", "").replace("'", "").replace('"', "")
+    return os.path.basename(cleaned).lower()
+
+
+def _split_shell_segments(raw: str) -> list[str]:
+    """Split shell command on unquoted pipes/separators without breaking quoted inline scripts."""
+    segs: list[str] = []
+    cur: list[str] = []
+    quote = ""
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if quote:
+            cur.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+                cur.append(raw[i])
+            elif ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            cur.append(ch)
+            i += 1
+            cur.append(raw[i])
+            i += 1
+            continue
+        if raw[i:i + 2] in ("&&", "||"):
+            seg = "".join(cur).strip()
+            if seg:
+                segs.append(seg)
+            cur = []
+            i += 2
+            continue
+        if ch in (";", "|", "\n"):
+            seg = "".join(cur).strip()
+            if seg:
+                segs.append(seg)
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail:
+        segs.append(tail)
+    return segs
+
+
+def inspect_command_execution(cmd: str, root: str | None = None) -> tuple[bool, str]:
+    """Structured command policy validator catching path prefixes, quoting bypasses, inline scripts, and pipes."""
+    raw = str(cmd or "").strip()
+    if not raw:
+        return True, "empty command"
+
     for pat in _DANGEROUS_CMD_RES:
         if pat.search(raw):
-            return True, pat.pattern
+            return True, f"matched block rule: {pat.pattern}"
+
+    # Inspect individual pipeline/compound segments cleanly using unquoted split + shlex + normalized basename
+    segments = _split_shell_segments(raw)
+    prev_has_decode_or_fetch = False
+    for seg in segments:
+        try:
+            toks = shlex.split(seg)
+        except ValueError:
+            return True, "ambiguous/unterminated quotes in command"
+        if not toks:
+            continue
+        exe = _strip_shell_obfuscation(toks[0])
+        rest = toks[1:]
+        low_rest = [r.lower() for r in rest]
+        joined_rest = " ".join(low_rest)
+
+        if prev_has_decode_or_fetch and exe in (_SHELL_INTERP | _INLINE_INTERP):
+            return True, f"piped encoded/remote payload into interpreter '{exe}'"
+
+        # Power control, formatting, and raw block device writes
+        if exe in ("shutdown", "reboot", "poweroff", "halt") or exe.startswith("mkfs"):
+            return True, f"dangerous system command '{exe}'"
+        if exe == "systemctl" and low_rest and low_rest[0] in ("poweroff", "reboot", "halt", "suspend", "hibernate"):
+            return True, f"dangerous systemctl power action '{low_rest[0]}'"
+        if exe == "dd" and any(a.startswith("of=/dev/") for a in low_rest):
+            return True, "raw device write via dd"
+
+        # Destructive file removal via path prefix or obfuscated name (/bin/rm, r'm, unlink, shred)
+        if exe in ("rm", "rmdir", "shred", "wipefs"):
+            has_rf = any(
+                f == "--recursive" or f == "--force" or (f.startswith("-") and not f.startswith("--") and ("r" in f or "f" in f))
+                for f in low_rest
+            )
+            bad_targets = [
+                a for a in rest
+                if not a.startswith("-") and (
+                    a in ("/", "/*", "~", "~/", "$HOME", ".", "..")
+                    or a.startswith(("/etc", "/usr", "/var", "/boot", "/root", "/home", "~/.ssh", "c:\\", "C:\\"))
+                )
+            ]
+            if (has_rf and bad_targets) or (exe in ("shred", "wipefs") and any("/dev/" in r for r in low_rest)):
+                return True, f"destructive command '{exe}' targeting protected path"
+
+        # Inline destructive code execution via python/node/perl/ruby
+        if exe in _INLINE_INTERP and any(f in ("-c", "-e", "--eval") for f in low_rest):
+            if any(marker in joined_rest for marker in (
+                "shutil.rmtree", "os.remove", "os.unlink", "os.system", "subprocess", "popen",
+                "fs.rmsync", "fs.unlinksync", "/etc/shadow", ".ssh/id_", "urllib.request", "base64",
+            )):
+                return True, f"destructive or credential inline script in '{exe}'"
+
+        # Credential/secret file reads
+        if any(s in joined_rest for s in ("/etc/shadow", "/.ssh/id_", "config.env", "state/token")):
+            if exe in ("cat", "head", "tail", "less", "more", "base64", "curl", "scp", "python", "python3"):
+                return True, f"prohibited access to sensitive host credential path via '{exe}'"
+
+        if (exe in ("base64", "xxd", "openssl") and any(f in ("-d", "--decode", "-dec") for f in low_rest)) or exe in ("curl", "wget"):
+            prev_has_decode_or_fetch = True
+        else:
+            prev_has_decode_or_fetch = False
+
+    if root:
+        real_root = os.path.realpath(root)
+        if real_root == os.path.abspath(os.sep):
+            return True, "refused filesystem root working directory"
+
     return False, ""
+
+
+def is_dangerous_command(cmd: str) -> tuple[bool, str]:
+    """Check shell/PowerShell command against structured execution policies."""
+    return inspect_command_execution(cmd)
 
 
 def extract_egress_targets(text: str) -> list[str]:
@@ -300,7 +510,7 @@ class ToolInspectResult:
 
 
 class ToolInspectorPipeline:
-    """Layered pre-execution inspector combining danger checks, mode cap, and egress checks."""
+    """Layered pre-execution inspector combining default-deny allowlist, mode cap, and structured checks."""
 
     def inspect(
         self,
@@ -318,9 +528,18 @@ class ToolInspectorPipeline:
         if allowed_tools is not None and name not in set(allowed_tools):
             return ToolInspectResult(PolicyDecision.DENY, "not in allowed_tools")
 
+        if not name or (name not in KNOWN_TOOLS and not name.startswith("mcp__")):
+            return ToolInspectResult(PolicyDecision.DENY, f"unknown tool '{name}' denied by default")
+
         if mode in ("read_only", "plan"):
-            if name in _WRITE_TOOLS or name in _EXEC_TOOLS or name == "computer":
+            if name in _WRITE_TOOLS or name in _EXEC_TOOLS or name in ("remember", "make_skill", "project_note", "browser_submit"):
                 return ToolInspectResult(PolicyDecision.DENY, f"mode={mode} blocks mutating/exec tools")
+            if name == "computer":         # as in 4.0: no computer access at all (screenshots and file search included)
+                return ToolInspectResult(PolicyDecision.DENY, f"mode={mode} blocks the computer tool")
+            if name == "browser":
+                b_act = str(arg_map.get("action") or "").strip().lower()
+                if b_act in _BROWSER_MUTATE_ACTIONS:
+                    return ToolInspectResult(PolicyDecision.DENY, f"mode={mode} blocks mutating browser action '{b_act}'")
 
         if not allow_write and name in _WRITE_TOOLS:
             return ToolInspectResult(PolicyDecision.DENY, "write disabled")
@@ -330,17 +549,22 @@ class ToolInspectorPipeline:
         egress: list[str] = []
         if name == "run_command":
             cmd = str(arg_map.get("cmd") or arg_map.get("command") or "")
-            dangerous, pat = is_dangerous_command(cmd)
+            dangerous, reason = inspect_command_execution(cmd)
             if dangerous:
-                return ToolInspectResult(PolicyDecision.DENY, f"dangerous command pattern: {pat}")
+                return ToolInspectResult(PolicyDecision.DENY, f"dangerous command policy: {reason}")
             egress = extract_egress_targets(cmd)
             return ToolInspectResult(PolicyDecision.ASK, "command execution requires approval", egress)
 
         if name == "computer":
             act = str(arg_map.get("action") or "").strip().lower()
-            if is_sensitive_computer_action(act):
-                return ToolInspectResult(PolicyDecision.ASK, f"computer action '{act}' requires approval")
-            return ToolInspectResult(PolicyDecision.ALLOW, "read-only computer observation")
+            base_act = act.split()[0] if act else ""
+            if not base_act:
+                return ToolInspectResult(PolicyDecision.DENY, "computer tool requires a non-empty action")
+            if base_act in _COMPUTER_READONLY_ACTIONS or base_act in _COMPUTER_SAFE_CONTROLS:
+                return ToolInspectResult(PolicyDecision.ALLOW, "allowed computer observation or media control")
+            if is_sensitive_computer_action(act) or base_act in _UI_APPROVAL_ACTIONS:
+                return ToolInspectResult(PolicyDecision.ASK, f"computer action '{base_act}' requires approval")
+            return ToolInspectResult(PolicyDecision.DENY, f"unknown computer action '{base_act}' denied by default")
 
         if name in SENSITIVE_TOOLS:
             return ToolInspectResult(PolicyDecision.ASK, f"sensitive tool '{name}'", egress)
@@ -426,6 +650,9 @@ def check_tool_policy(
     allow_exec: bool = True,
     approve: Callable[[str, dict[str, Any]], bool] | None = None,
     mode: str = "full",
+    *,
+    prompt_if_ask: bool = True,
+    actor: str = "supervisor",
 ) -> tuple[bool, str]:
     """Enforce central AGX tool policy across CLI, API, MCP, Voice, and Computer actions."""
     name = str(tool_name or "").strip()
@@ -443,24 +670,27 @@ def check_tool_policy(
             "policy_deny",
             {"tool": name, "reason": res.reason},
             ok=False,
+            actor=actor,
             risk="high" if name in _EXEC_TOOLS else "medium",
         )
         return False, res.reason
 
-    if res.decision == PolicyDecision.ASK:
+    if res.decision == PolicyDecision.ASK and prompt_if_ask:
         if approve is None or not approve(name, arg_map):
             audit_event(
                 "approval_denied",
                 {"tool": name, "args": arg_map, "reason": res.reason},
                 ok=False,
+                actor=actor,
                 risk="medium",
             )
             return False, res.reason or f"approval denied for {name}"
 
     audit_event(
         "policy_allow",
-        {"tool": name, "egress": res.egress_urls},
+        {"tool": name, "args": arg_map if name == "computer" else None, "egress": res.egress_urls},
         ok=True,
+        actor=actor,
         risk="medium" if name in SENSITIVE_TOOLS else "low",
     )
     return True, "ok"
@@ -495,8 +725,10 @@ __all__ = [
     "AUDIT_MAX_BYTES",
     "SENSITIVE_TOOLS",
     "READ_ONLY_TOOLS",
+    "KNOWN_TOOLS",
     "SENSITIVE_COMPUTER_ACTIONS",
     "is_sensitive_computer_action",
+    "inspect_command_execution",
     "PolicyDecision",
     "ToolInspectResult",
     "ToolInspectorPipeline",

@@ -838,13 +838,13 @@ class TestCodingTools(unittest.TestCase):
             self.assertFalse(wins[1]["minimized"])
             self.assertTrue(wins[1]["maximized"])
 
-            foc = agent.computer({"action": "focus", "text": "chrome"})
+            foc = agent.computer({"action": "focus", "text": "chrome"}, approve=lambda *_: True)
             self.assertTrue(foc["ok"])
             self.assertIn(["hyprctl", "dispatch", "movetoworkspacesilent", "1,address:0x111"], dispatched)
             self.assertIn(["hyprctl", "dispatch", "focuswindow", "address:0x111"], dispatched)
 
-            agent.computer({"action": "maximize", "text": "chrome"})
+            agent.computer({"action": "maximize", "text": "chrome"}, approve=lambda *_: True)
             self.assertIn(["hyprctl", "dispatch", "fullscreen", "1"], dispatched)
 
-            agent.computer({"action": "minimize", "text": "kitty"})
+            agent.computer({"action": "minimize", "text": "kitty"}, approve=lambda *_: True)
             self.assertIn(["hyprctl", "dispatch", "movetoworkspacesilent", "special:minimized,address:0x222"], dispatched)

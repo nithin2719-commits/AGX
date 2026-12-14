@@ -207,6 +207,16 @@ TOOLS = {
                         "sources": {"type": "array", "items": {"type": "string"}, "description": "hn, github, arxiv-ai, or feed URLs"},
                         "feeds": {"type": "array", "items": {"type": "string"}, "description": "extra RSS/Atom/JSON feed URLs"},
                         "limit": {"type": "integer", "description": "max ranked items (default 12)"}}, []),
+    "project_summary": _fn("project_summary", "Profile a project folder without reading every file: languages, "
+                           "manifests, test files, key files and git state (secret files are skipped). Use it to "
+                           "orient yourself in an unfamiliar repository.",
+                           {"path": {"type": "string", "description": "folder inside the working folder (default: it)"}}, []),
+    "read_spill_slice": _fn("read_spill_slice", "Read part of a large tool output that was saved to disk because it "
+                            "was too long for the conversation (the tool result names the spill file).",
+                            {"path": {"type": "string", "description": "spill file path from the tool result"},
+                             "offset": {"type": "integer", "description": "character offset (default 0)"},
+                             "limit": {"type": "integer", "description": "characters to read (default 8000, max 40000)"}},
+                            ["path"]),
     "crew_run": _fn("crew_run", "Run a sequential multi-specialist agent crew (Researcher -> Builder -> Reviewer, or custom roles) "
                     "passing structured handoffs cleanly to solve complex analysis/planning tasks.",
                     {"goal": {"type": "string", "description": "overall objective for the crew"},
@@ -215,10 +225,11 @@ TOOLS = {
 }
 # Plan mode: look, never touch.
 PLAN_TOOLS = ("web_search", "read_url", "browser", "list_files", "read_file", "search_files", "find_files",
-              "repo_map", "knowledge_search", "trend_watch", "todo", "use_skill", "search_chats", "delegate")
+              "repo_map", "knowledge_search", "trend_watch", "todo", "use_skill", "search_chats", "delegate",
+              "project_summary", "read_spill_slice")
 # What a helper agent from delegate may use: read-only, and no helpers of its own.
 HELPER_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
-                "knowledge_search", "trend_watch", "search_chats", "use_skill")
+                "knowledge_search", "trend_watch", "search_chats", "use_skill", "project_summary", "read_spill_slice")
 HELPERS, HELPER_STEPS = 3, 10
 USER_SKILLS = os.path.expanduser("~/.agx/skills")
 PLAN_PROMPT = ("You are in PLAN MODE: do not change anything. Investigate with your read-only tools, then answer "
@@ -229,10 +240,17 @@ KEEP_TOOL_RESULTS = 6                                                # the lates
 
 
 # ------------------------------------------------------------------ web
+def _guard_offline_url(url):
+    """Refuse a search backend request while offline mode is on (loopback SearXNG excepted)."""
+    from agx_env.core.net import guard_offline_url
+    guard_offline_url(url)
+
+
 def _search_tavily(q, key):
     body = json.dumps({"api_key": key, "query": q, "max_results": 6}).encode()
     req = urllib.request.Request("https://api.tavily.com/search", data=body,
                                  headers={"Content-Type": "application/json", "User-Agent": "AGX/1.0"})
+    _guard_offline_url(req.full_url)
     with urllib.request.urlopen(req, timeout=25) as r:
         d = json.load(r)
     return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")[:400]}
@@ -243,6 +261,7 @@ def _search_brave(q, key):
     url = "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode({"q": q, "count": 6})
     req = urllib.request.Request(url, headers={"Accept": "application/json", "X-Subscription-Token": key,
                                                "User-Agent": "AGX/1.0"})
+    _guard_offline_url(url)
     with urllib.request.urlopen(req, timeout=25) as r:
         d = json.load(r)
     return [{"title": r.get("title", ""), "url": r.get("url", ""),
@@ -252,6 +271,7 @@ def _search_brave(q, key):
 
 def _search_searxng(q, base):
     url = base.rstrip("/") + "/search?" + urllib.parse.urlencode({"q": q, "format": "json"})
+    _guard_offline_url(url)
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0"}), timeout=25) as r:
         d = json.load(r)
     return [{"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")[:400]}
@@ -261,6 +281,7 @@ def _search_searxng(q, base):
 def _search_wikipedia(q):
     url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
         {"action": "query", "list": "search", "srsearch": q, "format": "json", "srlimit": 6})
+    _guard_offline_url(url)
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "AGX/1.0 (local assistant)"}),
                                 timeout=25) as r:
         d = json.load(r)
@@ -282,9 +303,21 @@ def web_search(query):
     """Search with the best backend you have set up. Tavily and Brave have
     free tiers with a key; SearXNG is your own instance; Wikipedia's open API
     needs nothing and covers reference questions."""
+    from agx_env.core.net import is_loopback_host
+
     query = (query or "").strip()[:300]
     if not query:
         return {"error": "empty query"}
+    if providers.is_offline():
+        searx = os.environ.get("SEARXNG_URL", "").strip()
+        host = (urllib.parse.urlsplit(searx).hostname or "") if searx else ""
+        if searx and is_loopback_host(host):
+            try:
+                res = _search_searxng(query, searx)
+                return {"engine": "SearXNG (local)", "results": res}
+            except Exception as e:
+                return {"error": f"SearXNG (local): {str(e)[:80]}"}
+        return {"error": "blocked in offline mode (AGX_OFFLINE=1): external web search is disabled"}
     tries = []
     if os.environ.get("TAVILY_API_KEY"):
         tries.append(("Tavily", lambda: _search_tavily(query, os.environ["TAVILY_API_KEY"])))
@@ -595,6 +628,8 @@ def _wrap_read_result(res, url):
 
 
 def read_url(url):
+    if providers.is_offline():
+        return {"error": "blocked in offline mode (AGX_OFFLINE=1): external URL reading is disabled"}
     import api                                   # its fetcher refuses private addresses
     for extractor in (_read_github_url, _read_reddit_url, _read_arxiv_url, _read_youtube_url):
         try:
@@ -945,8 +980,16 @@ _SAFE_READONLY_RE = re.compile(
 
 
 def is_dangerous_command(command):
-    """True for destructive shell commands (rm -rf, disk wipes, piped remote scripts, poweroff)."""
-    return bool(_DANGEROUS_CMD_RE.search((command or "").strip()))
+    """True for destructive, obfuscated, piped, or credential-exfiltrating commands via structured policy."""
+    cmd = (command or "").strip()
+    if not cmd:
+        return False
+    try:
+        import security
+        bad, _ = security.inspect_command_execution(cmd)
+        return bool(bad)
+    except Exception:
+        return bool(_DANGEROUS_CMD_RE.search(cmd))
 
 
 def is_safe_command(command):
@@ -954,49 +997,77 @@ def is_safe_command(command):
     c = (command or "").strip()
     if not c or is_dangerous_command(c):
         return False
-    if any(tok in c for tok in (">", ">>", "`", "$(", ";", "&&", "||", "|")):
+    if any(tok in c for tok in (">", ">>", "`", "$(", ";", "&&", "||", "|", "\n")):
         return False
     return bool(_SAFE_READONLY_RE.match(c))
 
 
 def run_command(command, root=None, timeout=120, sandbox=False):
-    """Run a shell command in `root`; output and exit code. Never interactive."""
-    import signal
-    root = root or os.getcwd()
+    """Run a command inside an isolated workspace with scrubbed/minimal env and structured policy checks."""
+    from agx_env.platforms.process import kill_tree, popen_kwargs, shell_argv
+    from agx_env.platforms.sandbox import build_bwrap_argv, minimal_sandbox_env, scrub_command_env
+
+    root = os.path.realpath(root or os.getcwd())
+    if not os.path.isdir(root):
+        return {"error": f"invalid working directory: {root}"}
     command = (command or "").strip()
     if not command:
         return {"error": "empty command"}
-    if is_dangerous_command(command):
-        return {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
+    try:
+        import security
+        bad, why = security.inspect_command_execution(command, root=root)
+        if bad:
+            return {"error": f"blocked dangerous command ({why})"}
+    except Exception:
+        if is_dangerous_command(command):
+            return {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
+
     timeout = max(1, min(int(timeout or 120), 600))
-    use_sandbox = bool(sandbox or os.environ.get("AGX_SANDBOX_CMDS") == "1") and bool(shutil.which("bwrap"))
-    if use_sandbox:
-        real_root = os.path.realpath(root)
-        argv = [
-            "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
-            "--tmpfs", "/tmp", "--bind", real_root, real_root, "--chdir", real_root,
-            "--unshare-net", "--die-with-parent", "bash", "-c", command,
-        ]
+    want_sandbox = bool(sandbox or os.environ.get("AGX_SANDBOX_CMDS") == "1")
+    use_bwrap = bool(want_sandbox and sys.platform.startswith("linux") and shutil.which("bwrap"))
+    if use_bwrap:
+        argv = build_bwrap_argv(root, command, allow_network=False)
+        proc_cwd = None
+        proc_env = minimal_sandbox_env(root)
     else:
-        argv = ["bash", "-c", command]
+        argv = shell_argv(command)
+        proc_cwd = root
+        proc_env = minimal_sandbox_env(root) if want_sandbox else scrub_command_env(root)
+
     t0 = time.time()
-    proc = subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=True,
-                            env={**os.environ, "CI": "1", "GIT_PAGER": "cat", "PAGER": "cat", "TERM": "dumb"})
+    proc = subprocess.Popen(
+        argv,
+        cwd=proc_cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=proc_env,
+        **popen_kwargs(hide_window=True, new_group=True),
+    )
     try:
         out, _ = proc.communicate(timeout=timeout)
         code = proc.returncode
     except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        out, _ = proc.communicate()
+        kill_tree(proc, timeout=2.0)
+        try:
+            out, _ = proc.communicate(timeout=2.0)
+        except Exception:
+            out = b""
         code = None
-    text = out.decode("utf-8", "replace")
+    text = out.decode("utf-8", "replace") if isinstance(out, bytes) else (out or "")
     cut = len(text) > 20000
     if cut:                                        # the end usually holds the error
         text = text[:4000] + f"\n… {len(text) - 18000} characters left out …\n" + text[-14000:]
-    res = {"command": command, "exit": code if code is not None else -9, "stdout": text, "stderr": "",
-           "seconds": round(time.time() - t0, 2), "stage": "command", "truncated": cut,
-           **({"sandboxed": True} if use_sandbox else {})}
+    res = {
+        "command": command,
+        "exit": code if code is not None else -9,
+        "stdout": text,
+        "stderr": "",
+        "seconds": round(time.time() - t0, 2),
+        "stage": "command",
+        "truncated": cut,
+        "sandboxed": use_bwrap,
+    }
     if code is None:
         res["error"] = f"stopped after {timeout} s"
     return res
@@ -1172,18 +1243,20 @@ def lang_of(name):
 
 
 def _bwrap(work, cmd, stdin, timeout):
-    """No network, nothing of $HOME, a read-only system and one writable
-    folder; killed with the parent and after `timeout` seconds."""
-    ro = []
-    for d in ("/usr", "/etc/alternatives", "/etc/java-openjdk", "/etc/ssl", "/etc/ld.so.cache", "/opt"):
-        if os.path.exists(d):
-            ro += ["--ro-bind", d, d]
-    args = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", *ro,
-            "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", work, "/work", "--chdir", "/work",
-            "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/work",
-            "--setenv", "GOCACHE", "/work/.gocache", "--setenv", "GOPATH", "/work/.go",
-            "--setenv", "GOTOOLCHAIN", "local", "--setenv", "LANG", "C.UTF-8", *cmd]
+    """Run inside minimal bwrap namespace with --clearenv and no $HOME or host secret mounts."""
+    from agx_env.platforms.sandbox import build_bwrap_argv
+
+    args = build_bwrap_argv(
+        work,
+        cmd,
+        allow_network=False,
+        work_mount="/work",
+        extra_env={
+            "GOCACHE": "/work/.gocache",
+            "GOPATH": "/work/.go",
+            "GOTOOLCHAIN": "local",
+        },
+    )
     try:
         r = subprocess.run(args, input=stdin or "", capture_output=True, text=True, timeout=timeout)
         return r.returncode, r.stdout, r.stderr
@@ -1192,15 +1265,59 @@ def _bwrap(work, cmd, stdin, timeout):
         return 124, out, f"stopped after {timeout} s"
 
 
+def _win_job_run(work, cmd, stdin, timeout):
+    """Run opt-in isolated Windows command inside Win32JobObject with scrubbed env."""
+    from agx_env.platforms.process import Win32JobObject, kill_tree, popen_kwargs
+    from agx_env.platforms.sandbox import minimal_sandbox_env
+
+    env = minimal_sandbox_env(work, extra={"GOCACHE": os.path.join(work, ".gocache"), "GOPATH": os.path.join(work, ".go")})
+    job = Win32JobObject()
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=work,
+            stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            **popen_kwargs(hide_window=True, new_group=True),
+        )
+        job.assign_pid(proc.pid)
+        try:
+            so, se = proc.communicate(input=stdin or None, timeout=timeout)
+            return proc.returncode, so or "", se or ""
+        except subprocess.TimeoutExpired:
+            kill_tree(proc, timeout=2.0)
+            return 124, "", f"stopped after {timeout} s"
+    finally:
+        job.close()
+
+
 def run_code(language, code, stdin=""):
     """Compile if needed, then run, inside the sandbox. Returns stdout,
     stderr, exit code and timing; the folder is deleted afterwards."""
     lang = lang_of(language)
     if not lang:
         return {"error": f"unsupported language {language!r} (one of {', '.join(LANGS)})"}
-    if not shutil.which("bwrap"):
-        return {"error": "bubblewrap (bwrap) is not installed, so code is not run"}
+    is_win = (sys.platform == "win32")
+    has_bwrap = bool((not is_win) and shutil.which("bwrap"))
+    allow_win_unsandboxed = bool(is_win and os.environ.get("AGX_ALLOW_UNSANDBOXED_CODE") == "1")
+    if not has_bwrap and not allow_win_unsandboxed:
+        if is_win:
+            return {
+                "error": "bubblewrap (bwrap) sandboxing is Linux-only; Windows isolated code execution requires AGX_ALLOW_UNSANDBOXED_CODE=1",
+                "sandboxed": False,
+            }
+        return {"error": "bubblewrap (bwrap) is not installed, so code is not run", "sandboxed": False}
+
     src, build, run = LANGS[lang]
+    if is_win and lang == "python" and not shutil.which("python3") and shutil.which("python"):
+        run = ["python", "main.py"]
+    if is_win and build and run == ["./main"]:
+        exe = "main.exe"
+        build = [b if b != "main" else exe for b in build]
+        run = [os.path.join(".", exe)]
     if lang == "java":                           # the public class decides the file name
         m = re.search(r"public\s+(?:final\s+)?class\s+(\w+)", code)
         if not m:                                # no public class: run the one that holds main()
@@ -1211,16 +1328,17 @@ def run_code(language, code, stdin=""):
     if not shutil.which((build or run)[0]):
         return {"error": f"{(build or run)[0]} is not installed"}
     work = tempfile.mkdtemp(prefix="agx-run-")
+    runner = _bwrap if has_bwrap else _win_job_run
     try:
         with open(os.path.join(work, src), "w", encoding="utf-8") as f:
             f.write(code)
-        t0, out = time.time(), {"language": lang}
+        t0, out = time.time(), {"language": lang, "sandboxed": has_bwrap}
         if build:
-            rc, so, se = _bwrap(work, build, "", 60)
+            rc, so, se = runner(work, build, "", 60)
             if rc:
                 return dict(out, stage="compile", exit=rc, stdout=so[-8000:], stderr=se[-8000:],
                             seconds=round(time.time() - t0, 2))
-        rc, so, se = _bwrap(work, run, stdin, 20)
+        rc, so, se = runner(work, run, stdin, 20)
         return dict(out, stage="run", exit=rc, stdout=so[-12000:], stderr=se[-6000:],
                     seconds=round(time.time() - t0, 2))
     finally:
@@ -1803,27 +1921,122 @@ COMPUTER_ASK = ("sleep", "reboot", "poweroff")      # these turn it off: the use
 
 
 def computer(args, approve=None):
-    """The computer tool: readings and the fixed controls of the web app's
-    Computer page. Power actions need the user's yes."""
+    """The computer tool: desktop inspection, UI control, and OS controls via central policy."""
+    import security
     import workspace
-    action = str(args.get("action") or "").strip().lower()
+    from agx_env.platforms import process as _plat_proc, windows_uia as _win_uia
+
+    arg_map = args if isinstance(args, dict) else {}
+    action = str(arg_map.get("action") or "").strip().lower()
+    if not action:
+        security.audit_event("policy_deny", {"tool": "computer", "reason": "empty action"}, ok=False, actor="agent", risk="medium")
+        return {"error": "computer tool requires a non-empty action"}
+
     if action == "status":
+        ok_p, why_p = security.check_tool_policy("computer", {"action": action}, prompt_if_ask=False, actor="agent")
+        if not ok_p:
+            return {"error": why_p}
         d = workspace.computer_state()
         d.pop("ok", None)
         d.pop("shot", None)
         return d
-    if action == "cursor_pos":
-        out = subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True, timeout=3).stdout.strip()
-        return {"ok": bool(out), "cursor": out}
+
     if action == "cursor_move":
-        x, y = args.get("x"), args.get("y")
-        if x is None or y is None:
+        if arg_map.get("x") is None or arg_map.get("y") is None:
             return {"error": "cursor_move requires x and y"}
-        r = subprocess.run(["hyprctl", "dispatch", "movecursor", str(int(x)), str(int(y))],
-                           capture_output=True, text=True, timeout=3)
-        return {"ok": r.returncode == 0, "x": int(x), "y": int(y)}
+    if action == "focus" and not str(arg_map.get("text") or "").strip():
+        return {"error": "focus requires text (window class, title, or address)"}
+    if action == "launch" and not str(arg_map.get("text") or "").strip():
+        return {"error": "launch requires text (application command)"}
+    if action == "type_text" and not str(arg_map.get("text") or ""):
+        return {"error": "type_text requires text"}
+    if action == "switch_workspace":
+        ws_chk = re.sub(r"[^a-zA-Z0-9_:\-]", "", str(arg_map.get("text") or arg_map.get("value") or "").strip())
+        if not ws_chk:
+            return {"error": "switch_workspace requires workspace number or name"}
+
+    approval_payload = {"action": action}
+    if action == "launch":
+        app = str(arg_map.get("text") or "").strip()
+        approval_payload = {"action": f"launch {app}"}
+    elif action == "press_key":
+        key = str(arg_map.get("text") or "Return").strip()
+        approval_payload = {"action": f"press_key {key}"}
+
+    ok_pol, why_pol = security.check_tool_policy("computer", approval_payload, approve=approve, actor="agent")
+    if not ok_pol:
+        if action == "launch":
+            return {"error": f"user did not approve launching {str(arg_map.get('text') or '').strip()}"}
+        if action in COMPUTER_ASK:
+            return {"error": f"the user did not approve {action}"}
+        return {"error": why_pol or f"user did not approve {action}"}
+
+    is_win = sys.platform == "win32"
+
+    if action == "cursor_pos":
+        if is_win:
+            try:
+                import ctypes
+                from ctypes import wintypes
+                pt = wintypes.POINT()
+                ok = bool(ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)))
+                return {"ok": ok, "cursor": f"{pt.x}, {pt.y}"}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        try:
+            out = subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True, timeout=3).stdout.strip()
+            return {"ok": bool(out), "cursor": out}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+
+    if action == "cursor_move":
+        x, y = int(arg_map.get("x")), int(arg_map.get("y"))
+        if is_win:
+            try:
+                import ctypes
+                ok = bool(ctypes.windll.user32.SetCursorPos(x, y))
+                return {"ok": ok, "x": x, "y": y}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+        try:
+            r = subprocess.run(["hyprctl", "dispatch", "movecursor", str(x), str(y)],
+                               capture_output=True, text=True, timeout=3)
+            return {"ok": r.returncode == 0, "x": x, "y": y}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+
     if action in ("windows", "focus", "minimize", "maximize"):
-        raw = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=4).stdout or "[]"
+        if is_win:
+            wins_raw = _win_uia.list_windows()
+            if action == "windows":
+                return {"windows": [{"address": str(w.get("hwnd")), "pid": w.get("pid"), "title": w.get("title")} for w in wins_raw[:30]]}
+            target = str(arg_map.get("text") or "").strip()
+            if action == "focus":
+                res = _win_uia.focus_window_by_title(target)
+                if "protected" in str(res.get("error") or "").lower() or "self" in str(res.get("error") or "").lower():
+                    security.audit_event("protected_pid_blocked", {"action": action, "target": target}, ok=False, actor="agent", risk="high")
+                return res
+            needle = target.lower()
+            matches = [w for w in wins_raw if not needle or needle in (w.get("title") or "").lower()]
+            if not matches:
+                return {"ok": False, "error": f"window not found: {target or 'active'}"}
+            win = matches[0]
+            if _win_uia.is_protected_pid(win.get("pid")):
+                security.audit_event("protected_pid_blocked", {"action": action, "pid": win.get("pid")}, ok=False, actor="agent", risk="high")
+                return {"ok": False, "error": "refused: cannot automate AGX self window"}
+            try:
+                import ctypes
+                hwnd = int(win["hwnd"])
+                cmd_show = 6 if action == "minimize" else 3
+                ok = bool(ctypes.windll.user32.ShowWindow(hwnd, cmd_show))
+                return {"ok": ok, ("minimized" if action == "minimize" else "maximized"): win.get("title") or str(hwnd)}
+            except Exception as e:
+                return {"ok": False, "error": str(e)}
+
+        try:
+            raw = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=4).stdout or "[]"
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
         try:
             clients = json.loads(raw)
         except ValueError:
@@ -1845,6 +2058,7 @@ def computer(args, approve=None):
 
         if action == "windows":
             wins = [{"address": w.get("address"), "class": w.get("class"), "title": w.get("title"),
+                     "pid": w.get("pid"),
                      "workspace": (w.get("workspace") or {}).get("name"),
                      "at": w.get("at"), "size": w.get("size"), "focus": w.get("focusHistoryID") == 0,
                      "minimized": bool(((w.get("workspace") or {}).get("name") or "").startswith("special:") or w.get("hidden")),
@@ -1853,12 +2067,13 @@ def computer(args, approve=None):
                     for w in clients]
             return {"windows": wins[:30]}
 
-        target = str(args.get("text") or "").strip()
-        if action == "focus" and not target:
-            return {"error": "focus requires text (window class, title, or address)"}
+        target = str(arg_map.get("text") or "").strip()
         win = _match_client(target)
         if not win:
             return {"error": f"window not found: {target or 'active'}"}
+        if _win_uia.is_protected_pid(win.get("pid")):
+            security.audit_event("protected_pid_blocked", {"action": action, "pid": win.get("pid"), "title": win.get("title")}, ok=False, actor="agent", risk="high")
+            return {"ok": False, "error": "refused: cannot automate AGX self window"}
         addr = win.get("address", "")
         ws_name = ((win.get("workspace") or {}).get("name") or "")
         if action == "minimize":
@@ -1881,52 +2096,110 @@ def computer(args, approve=None):
                                    capture_output=True, text=True, timeout=3)
             return {"ok": r.returncode == 0, "maximized": win.get("class") or addr, "address": addr}
         return {"ok": r.returncode == 0, "target": win.get("title") or win.get("class") or target, "address": addr}
+
     if action == "launch":
-        app = str(args.get("text") or "").strip()
-        if not app:
-            return {"error": "launch requires text (application command)"}
-        if not approve or not approve("computer", {"action": f"launch {app}"}):
-            return {"error": f"user did not approve launching {app}"}
-        r = subprocess.run(["hyprctl", "dispatch", "exec", app], capture_output=True, text=True, timeout=4)
-        return {"ok": r.returncode == 0, "launched": app}
+        app = str(arg_map.get("text") or "").strip()
+        if is_win:
+            argv = shlex.split(app, posix=False)
+            if not argv:
+                return {"ok": False, "error": "launch requires executable command"}
+            exe_hit = shutil.which(argv[0])
+            if not exe_hit:
+                for sc in _win_uia.find_start_menu_apps(limit=200):
+                    if argv[0].lower() in sc.get("name", "").lower():
+                        exe_hit = sc.get("path")
+                        break
+            if not exe_hit:
+                return {"ok": False, "error": f"application not found: {argv[0]}"}
+            try:
+                if str(exe_hit).lower().endswith(".lnk") and hasattr(os, "startfile"):
+                    os.startfile(exe_hit)
+                else:
+                    subprocess.Popen([exe_hit, *argv[1:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     **_plat_proc.popen_kwargs(hide_window=False, new_group=True))
+                return {"ok": True, "launched": app}
+            except OSError as e:
+                return {"ok": False, "error": str(e)}
+        try:
+            r = subprocess.run(["hyprctl", "dispatch", "exec", app], capture_output=True, text=True, timeout=4)
+            return {"ok": r.returncode == 0, "launched": app}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+
     if action == "type_text":
-        txt = str(args.get("text") or "")
-        if not txt:
-            return {"error": "type_text requires text"}
-        if not approve or not approve("computer", {"action": "type_text"}):
-            return {"error": "user did not approve type_text"}
-        r = subprocess.run(["wtype", txt], capture_output=True, text=True, timeout=5)
-        return {"ok": r.returncode == 0, "typed": len(txt)}
+        txt = str(arg_map.get("text") or "")
+        if is_win:
+            snap = _win_uia.inspect_active_uia_controls(max_controls=10)
+            fg_ctrl = (snap.get("controls") or [None])[0] if snap.get("ok") else None
+            res = _win_uia.type_unicode_text(txt, active_control=fg_ctrl)
+            if res.get("ok"):
+                return {"ok": True, "typed": res.get("chars_sent", len(txt))}
+            return res
+        try:
+            r = subprocess.run(["wtype", txt], capture_output=True, text=True, timeout=5)
+            return {"ok": r.returncode == 0, "typed": len(txt)}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+
     if action == "press_key":
-        key = str(args.get("text") or "Return").strip()
-        if not approve or not approve("computer", {"action": f"press_key {key}"}):
-            return {"error": f"user did not approve press_key {key}"}
-        r = subprocess.run(["wtype", "-k", key], capture_output=True, text=True, timeout=5)
-        return {"ok": r.returncode == 0, "key": key}
+        key = str(arg_map.get("text") or "Return").strip()
+        if is_win:
+            return {"ok": False, "error": f"press_key '{key}' requires Windows UIA key mapping or type_text"}
+        try:
+            r = subprocess.run(["wtype", "-k", key], capture_output=True, text=True, timeout=5)
+            return {"ok": r.returncode == 0, "key": key}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+
     if action == "clipboard_get":
-        r = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=3)
-        return {"ok": r.returncode == 0, "text": r.stdout[:10000]}
+        if is_win:
+            try:
+                r = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+                                   capture_output=True, text=True, timeout=4, **_plat_proc.popen_kwargs(hide_window=True))
+                return {"ok": r.returncode == 0, "text": (r.stdout or "")[:10000]}
+            except OSError as e:
+                return {"ok": False, "error": str(e)}
+        try:
+            r = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=3)
+            return {"ok": r.returncode == 0, "text": r.stdout[:10000]}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+
     if action == "clipboard_set":
-        txt = str(args.get("text") or "")
-        if not approve or not approve("computer", {"action": "clipboard_set"}):
-            return {"error": "user did not approve clipboard_set"}
-        r = subprocess.run(["wl-copy"], input=txt, text=True, capture_output=True, timeout=3)
-        return {"ok": r.returncode == 0, "copied": len(txt)}
+        txt = str(arg_map.get("text") or "")
+        if is_win:
+            try:
+                r = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "$input | Set-Clipboard"],
+                                   input=txt, text=True, capture_output=True, timeout=4, **_plat_proc.popen_kwargs(hide_window=True))
+                return {"ok": r.returncode == 0, "copied": len(txt)}
+            except OSError as e:
+                return {"ok": False, "error": str(e)}
+        try:
+            r = subprocess.run(["wl-copy"], input=txt, text=True, capture_output=True, timeout=3)
+            return {"ok": r.returncode == 0, "copied": len(txt)}
+        except OSError as e:
+            return {"ok": False, "error": str(e)}
+
     if action == "switch_workspace":
-        ws = re.sub(r"[^a-zA-Z0-9_:\-]", "", str(args.get("text") or args.get("value") or "").strip())
-        if not ws:
-            return {"error": "switch_workspace requires workspace number or name"}
+        ws = re.sub(r"[^a-zA-Z0-9_:\-]", "", str(arg_map.get("text") or arg_map.get("value") or "").strip())
+        if is_win:
+            return {"ok": False, "error": "workspace switching is not supported via hyprctl on Windows"}
         try:
             import hud
             ok = hud.hypr_dispatch("workspace", ws)
             return {"ok": bool(ok), "workspace": ws}
         except Exception:
-            r = subprocess.run(["hyprctl", "dispatch", "workspace", ws], capture_output=True, text=True, timeout=3)
-            return {"ok": r.returncode == 0, "workspace": ws}
+            try:
+                r = subprocess.run(["hyprctl", "dispatch", "workspace", ws], capture_output=True, text=True, timeout=3)
+                return {"ok": r.returncode == 0, "workspace": ws}
+            except OSError as e:
+                return {"ok": False, "error": str(e)}
+
     if action == "search_local":
-        pat = str(args.get("text") or "*").strip()
+        pat = str(arg_map.get("text") or "*").strip()
         home = os.path.expanduser("~")
         return find_files(pat, root=home, limit=60)
+
     if action in ("processes", "services"):
         try:
             import workspaces_os
@@ -1934,6 +2207,7 @@ def computer(args, approve=None):
             return {"ok": True, action: ov.get(action, []), "gpu": ov.get("gpu")}
         except Exception as e:
             return {"error": str(e)}
+
     if action == "screenshot":
         import wabot
         path, err = wabot.desktop_screenshot()
@@ -1946,32 +2220,52 @@ def computer(args, approve=None):
         shutil.move(path, dest)
         return {"screenshot": dest, "media": f"/media/{name}", "title": "your desktop",
                 "note": "the user can see this picture; describe it only if they ask"}
-    if action in COMPUTER_ASK and (not approve or not approve("computer", {"action": action})):
-        return {"error": f"the user did not approve {action}"}
+
     op = {"play_pause": "play", "previous": "prev"}.get(action, action)
-    body = {"op": op}
+    body = {"op": op, "_actor": "agent"}
     if op in ("volume", "brightness"):
-        if args.get("value") is None:
+        if arg_map.get("value") is None:
             return {"error": f"give a value (percent) for {op}"}
-        body["value"] = args.get("value")
+        body["value"] = arg_map.get("value")
     return workspace.computer_do(body)
 
 
 def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
+    import security
+
+    arg_map = args if isinstance(args, dict) else {}
+    c_ctx = ctx if isinstance(ctx, dict) else {}
+    actor = str(c_ctx.get("actor") or "agent")
+
+    ok_pol, why_pol = security.check_tool_policy(
+        name,
+        arg_map,
+        allowed_tools=c_ctx.get("allowed_tools"),
+        allow_write=bool(c_ctx.get("allow_write", True)),
+        allow_exec=bool(c_ctx.get("allow_exec", True)),
+        mode=str(c_ctx.get("mode") or "full"),
+        prompt_if_ask=False,
+        actor=actor,
+    )
+    if not ok_pol:
+        if name == "run_command" and "dangerous command policy" in why_pol:
+            return {"error": f"blocked dangerous command ({why_pol})"}
+        return {"error": why_pol}
+
     if name == "browser":
-        return browse(args, approve)
+        return browse(arg_map, approve)
     if name == "computer":
-        return computer(args, approve)
+        return computer(arg_map, approve)
     if name.startswith("mcp__") and mcpclient:
-        return mcpclient.run(name, args, approve)
+        return mcpclient.run(name, arg_map, approve)
     if name == "search_chats":
-        return search_chats(args.get("query", ""), skip=(ctx or {}).get("chat_id"))
+        return search_chats(arg_map.get("query", ""), skip=c_ctx.get("chat_id"))
     if name == "delegate":
-        return delegate(args.get("tasks"), cwd)
+        return delegate(arg_map.get("tasks"), cwd)
     if name == "make_skill":
-        return make_skill(args.get("name", ""), args.get("description", ""), args.get("instructions", ""))
+        return make_skill(arg_map.get("name", ""), arg_map.get("description", ""), arg_map.get("instructions", ""))
     if name == "todo":
-        items = todo_items(args.get("items"))
+        items = todo_items(arg_map.get("items"))
         if ctx is not None:
             ctx["todo"] = items
         return {"items": items, "done": sum(i["status"] == "done" for i in items)}
@@ -1980,97 +2274,114 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
             import repomap
         except ImportError:
             return {"error": "repo_map is not available"}
-        return repomap.repo_map(cwd or os.getcwd(), focus=args.get("focus") or None)
+        return repomap.repo_map(cwd or os.getcwd(), focus=arg_map.get("focus") or None)
+    if name == "project_summary":
+        from agx_env.agents.coding import discover_project_intelligence
+        target_root = _inside(arg_map.get("path") or ".", cwd or os.getcwd()) if arg_map.get("path") else (cwd or os.getcwd())
+        if not target_root:
+            return {"error": "project path must remain inside workspace"}
+        return discover_project_intelligence(target_root)
+    if name == "read_spill_slice":
+        from agx_env.agents.coding import read_spill_slice
+        return read_spill_slice(arg_map.get("path", ""), int(arg_map.get("offset") or 0), int(arg_map.get("limit") or 8000))
     if name == "knowledge_search":
         try:
             import knowledge
         except ImportError:
             return {"error": "knowledge search module is not available"}
-        return knowledge.search(args.get("query", ""), project=project, root=cwd,
-                                top_k=int(args.get("top_k") or 6))
+        return knowledge.search(arg_map.get("query", ""), project=project, root=cwd,
+                                top_k=int(arg_map.get("top_k") or 6))
     if name == "trend_watch":
         try:
             import trends
         except ImportError:
             return {"error": "trends module is not available"}
-        return trends.watch(keywords=args.get("keywords") or (), sources=args.get("sources"),
-                            feeds=args.get("feeds") or (), limit=int(args.get("limit") or 12))
+        return trends.watch(keywords=arg_map.get("keywords") or (), sources=arg_map.get("sources"),
+                            feeds=arg_map.get("feeds") or (), limit=int(arg_map.get("limit") or 12))
     if name == "crew_run":
         try:
             import crews
         except ImportError:
             return {"error": "crews module is not available"}
-        return crews.run_crew(args.get("goal", ""), roles=args.get("roles"),
-                              preset=args.get("preset") or "research_build_review",
+        return crews.run_crew(arg_map.get("goal", ""), roles=arg_map.get("roles"),
+                              preset=arg_map.get("preset") or "research_build_review",
                               cwd=cwd, project=project)
     if name == "web_search":
-        return web_search(args.get("query", ""))
+        return web_search(arg_map.get("query", ""))
     if name == "read_url":
-        return read_url(args.get("url", ""))
+        return read_url(arg_map.get("url", ""))
     if name == "list_files":
-        return list_files(args.get("path", "."), cwd)
+        return list_files(arg_map.get("path", "."), cwd)
     if name == "read_file":
-        return read_file(args.get("path", ""), cwd, args.get("offset"), args.get("limit"))
+        return read_file(arg_map.get("path", ""), cwd, arg_map.get("offset"), arg_map.get("limit"))
     if name == "search_files":
-        return search_files(args.get("pattern", ""), args.get("path") or ".", cwd, args.get("glob"),
-                            bool(args.get("ignore_case")))
+        return search_files(arg_map.get("pattern", ""), arg_map.get("path") or ".", cwd, arg_map.get("glob"),
+                            bool(arg_map.get("ignore_case")))
     if name == "find_files":
-        return find_files(args.get("pattern", ""), cwd)
+        return find_files(arg_map.get("pattern", ""), cwd)
+
     def _audit(ev, res_obj, risk="medium"):
         try:
-            import security
-            security.audit_event(ev, {"tool": name, "args": args, "ok": "error" not in (res_obj or {})},
-                                 ok="error" not in (res_obj or {}), actor="agent", risk=risk)
+            security.audit_event(ev, {"tool": name, "args": arg_map, "ok": "error" not in (res_obj or {})},
+                                 ok="error" not in (res_obj or {}), actor=actor, risk=risk)
+        except Exception:
+            pass
+
+    def _capture_checkpoint(rel_path):
+        try:
+            from agx_env.agents.coding import CodingCheckpointManager
+            target = _inside(rel_path, cwd or os.getcwd()) if (rel_path or "").strip() else None
+            if target:
+                CodingCheckpointManager().capture([target], label=f"{name}:{rel_path}")
         except Exception:
             pass
 
     if name == "run_code":
-        if not approve or not approve("run_code", args):
-            out = {"error": "the user did not approve running this code"}
-            _audit("approval_denied", out, "high")
-            return out
-        out = run_code(args.get("language", ""), args.get("code", ""), args.get("stdin", ""))
+        ok_a, _ = security.check_tool_policy(name, arg_map, approve=approve, prompt_if_ask=True, actor=actor)
+        if not ok_a:
+            return {"error": "the user did not approve running this code"}
+        out = run_code(arg_map.get("language", ""), arg_map.get("code", ""), arg_map.get("stdin", ""))
         _audit("tool_exec", out, "high")
         return out
     if name == "edit_file":                       # check it first, so the user approves a real diff
-        plan = edit_plan(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
-                         bool(args.get("replace_all")))
+        plan = edit_plan(arg_map.get("path", ""), arg_map.get("old_text", ""), arg_map.get("new_text", ""), cwd,
+                         bool(arg_map.get("replace_all")))
         if "error" in plan:
             return plan
-        if not approve or not approve(name, {**args, "diff": plan["diff"]}):
-            out = {"error": "the user did not approve this edit"}
-            _audit("approval_denied", out, "medium")
-            return out
-        out = _check(edit_file(args.get("path", ""), args.get("old_text", ""), args.get("new_text", ""), cwd,
-                               bool(args.get("replace_all"))), cwd)
+        ok_a, _ = security.check_tool_policy(name, {**arg_map, "diff": plan["diff"]}, approve=approve, prompt_if_ask=True, actor=actor)
+        if not ok_a:
+            return {"error": "the user did not approve this edit"}
+        _capture_checkpoint(arg_map.get("path", ""))
+        out = _check(edit_file(arg_map.get("path", ""), arg_map.get("old_text", ""), arg_map.get("new_text", ""), cwd,
+                               bool(arg_map.get("replace_all"))), cwd)
         _audit("tool_write", out, "medium")
         return out
     if name in ("write_file", "make_dir", "run_command"):
-        if name == "run_command" and is_dangerous_command(args.get("command", "")):
+        if name == "run_command" and is_dangerous_command(arg_map.get("command", "")):
             out = {"error": "blocked dangerous command (destructive delete, disk wipe, piped script, or poweroff)"}
             _audit("blocked_dangerous_command", out, "high")
             return out
-        if not approve or not approve(name, args):
-            out = {"error": "the user did not approve this"}
-            _audit("approval_denied", out, "high" if name == "run_command" else "medium")
-            return out
+        ok_a, _ = security.check_tool_policy(name, arg_map, approve=approve, prompt_if_ask=True, actor=actor)
+        if not ok_a:
+            return {"error": "the user did not approve this"}
         if name == "write_file":
-            out = _check(write_file(args.get("path", ""), args.get("content", ""), cwd), cwd)
+            _capture_checkpoint(arg_map.get("path", ""))
+            out = _check(write_file(arg_map.get("path", ""), arg_map.get("content", ""), cwd), cwd)
             _audit("tool_write", out, "medium")
             return out
         if name == "run_command":
-            out = run_command(args.get("command", ""), cwd, args.get("timeout") or 120)
+            out = run_command(arg_map.get("command", ""), cwd, arg_map.get("timeout") or 120)
             _audit("tool_exec", out, "high")
             return out
-        out = make_dir(args.get("path", ""), cwd)
+        out = make_dir(arg_map.get("path", ""), cwd)
         _audit("tool_write", out, "low")
         return out
     if name == "remember":
-        return remember(args.get("fact", ""))
+        return remember(arg_map.get("fact", ""))
     if name == "use_skill":
-        return use_skill(args.get("name", ""))
+        return use_skill(arg_map.get("name", ""))
     if name == "project_note":
-        return add_project_note(project, args.get("note", "")) if project else {"error": "no project is open"}
+        return add_project_note(project, arg_map.get("note", "")) if project else {"error": "no project is open"}
     return {"error": f"unknown tool {name}"}
 
 
@@ -2430,8 +2741,15 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         for (i, c, args), result in zip(parsed, results):
             yield "tool_done", {"name": c["name"], "args": args, "summary": summary(c["name"], args, result),
                                 "result": result, "error": result.get("error", "")}
+            serialized = json.dumps(result)
+            try:
+                from agx_env.agents.coding import spill_large_output
+                spilled = spill_large_output(serialized, threshold=25000, preview_chars=12000, label=c["name"])
+                content_txt = spilled["text"] if spilled.get("spilled") else serialized[:30000]
+            except Exception:
+                content_txt = serialized[:30000]
             convo.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}",
-                          "content": json.dumps(result)[:30000]})
+                          "content": content_txt})
         if recent_sigs and recent_sigs[-1] == step_sig:
             convo.append({"role": "user", "content": "(Self-check: you ran the exact same tool call(s) twice in a row. "
                           "Use the results already returned or choose a different approach/tool.)"})

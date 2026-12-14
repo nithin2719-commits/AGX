@@ -171,6 +171,67 @@ class TestWorkforceAndCoding(unittest.TestCase):
         self.assertFalse(wf_res["ok"])
         self.assertIn("cyclic", wf_res["error"].lower())
 
+    def test_runtime_wiring_limit_learner_checkpoint_workforce_job_runner(self):
+        import json as _json
+        import providers
+        import routines
+
+        # 1. LIMIT_LEARNER cooldown skips penalized primary model in pick()
+        providers.LIMIT_LEARNER.clear()
+        try:
+            with mock.patch.object(providers, "is_offline", return_value=False), \
+                 mock.patch.object(providers, "ready", side_effect=lambda p: p == "groq"), \
+                 mock.patch.object(providers, "cooling", return_value=False), \
+                 mock.patch.object(providers, "circuit_open", return_value=False), \
+                 mock.patch.object(providers, "candidates", return_value=["m-primary", "m-secondary"]), \
+                 mock.patch.object(providers, "slow", return_value=False):
+                self.assertEqual(providers.pick("small"), ("groq", "m-primary"))
+                providers.LIMIT_LEARNER.record("groq/m-primary", "wait", cooldown_s=60.0)
+                self.assertEqual(providers.pick("small"), ("groq", "m-secondary"))
+        finally:
+            providers.LIMIT_LEARNER.clear()
+
+        # 2. agent.run_tool wires project_summary + CodingCheckpointManager before edit_file
+        proj = os.path.join(self.tmp.name, "myproj")
+        os.makedirs(proj, exist_ok=True)
+        main_py = os.path.join(proj, "main.py")
+        with open(main_py, "w", encoding="utf-8") as fh:
+            fh.write("x = 1\n")
+        intel = agent.run_tool("project_summary", {}, cwd=proj)
+        self.assertTrue(intel["ok"])
+        self.assertEqual(intel["languages"].get("Python"), 1)
+
+        ed = agent.run_tool(
+            "edit_file",
+            {"path": "main.py", "old_text": "x = 1", "new_text": "x = 2"},
+            approve=lambda *_: True,
+            cwd=proj,
+        )
+        self.assertNotIn("error", ed)
+        cp_root = os.path.join(os.environ["AGX_STATE_DIR"], "checkpoints")
+        self.assertTrue(os.path.isdir(cp_root) and len(os.listdir(cp_root)) >= 1)
+
+        # 3. agentsys.handoff populates contract & ledger; supervisor.verify_output rejects unbacked promises
+        ho = agentsys.handoff("planner", "coding", "run-wire", "Build tests")
+        self.assertEqual(ho["bundle"]["contract"]["role"], "coding")
+        ok_p, why_p = supervisor.verify_output({"title": "Monitor"}, "I'll check back in 5 minutes and notify you.", {})
+        self.assertFalse(ok_p)
+        self.assertIn("tracked job ID", why_p)
+
+        # 4. routines.run_now integrates IdempotentJobRunner idempotency keys cleanly
+        calls = {"n": 0}
+        def fake_stream(name):
+            calls["n"] += 1
+            return iter([])
+
+        with mock.patch.object(routines, "stream", side_effect=fake_stream), \
+             mock.patch.object(routines, "get", return_value={"last_report": "/tmp/r.md"}):
+            r1 = routines.run_now("daily", idempotency_key="slot-1")
+            r2 = routines.run_now("daily", idempotency_key="slot-1")
+        self.assertEqual(r1, "/tmp/r.md")
+        self.assertEqual(r2, "/tmp/r.md")
+        self.assertEqual(calls["n"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

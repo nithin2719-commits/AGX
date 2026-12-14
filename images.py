@@ -148,7 +148,15 @@ def _dims(raw):
     return 0, 0
 
 
+def _guard_offline(url):
+    from agx_env.core.net import offline_block_reason
+    why = offline_block_reason(url)
+    if why:
+        raise ProviderError(why)
+
+
 def _open(req, timeout):
+    _guard_offline(req.full_url if hasattr(req, "full_url") else str(req))
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read(), r.headers.get("Content-Type", "")
@@ -224,6 +232,7 @@ def _hf_space(space, prompt, w, h, seed, args=None, fn="infer", data=None):
     except (ValueError, KeyError):
         raise ProviderError("the Space did not queue the job")
     url, event = "", ""
+    _guard_offline(f"{space}/gradio_api/call/{fn}/{event_id}")
     try:
         with urllib.request.urlopen(urllib.request.Request(
                 f"{space}/gradio_api/call/{fn}/{event_id}", headers=headers), timeout=240) as r:

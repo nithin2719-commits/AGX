@@ -12,8 +12,78 @@ from typing import Any
 from agx_env.platforms.process import kill_tree, popen_kwargs, shell_argv
 
 
-def build_bwrap_argv(work_dir: str, cmd: str, *, allow_network: bool = False) -> list[str]:
-    """Construct bubblewrap argv cleanly across usrmerge (Arch/Ubuntu/Debian>=12) and split /lib systems."""
+_SECRET_ENV_SUBSTRINGS = (
+    "KEY",
+    "SECRET",
+    "TOKEN",
+    "PASSWORD",
+    "PASSWD",
+    "AUTH",
+    "COOKIE",
+    "SESSION",
+    "PRIVATE",
+    "CREDENTIAL",
+    "AWS_",
+    "AZURE_",
+    "GCP_",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "SSH_",
+    "PGPASSWORD",
+    "DATABASE_URL",
+)
+
+
+def minimal_sandbox_env(work_dir: str | None = None, *, extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Construct an explicit minimal environment omitting all host secrets and tokens."""
+    env: dict[str, str] = {}
+    safe_pass = ("PATH", "LANG", "LC_ALL", "TZ")
+    if sys.platform == "win32":
+        safe_pass = ("PATH", "LANG", "LC_ALL", "SYSTEMROOT", "COMSPEC", "WINDIR", "TEMP", "TMP", "PATHEXT")
+    for k in safe_pass:
+        val = os.environ.get(k)
+        if val:
+            env[k] = val
+    if not env.get("PATH"):
+        env["PATH"] = os.defpath
+    if work_dir:
+        w = os.path.abspath(work_dir)
+        env["HOME"] = w
+        env["TMPDIR"] = w if sys.platform == "win32" else "/tmp"
+    else:
+        env.setdefault("HOME", "/work" if sys.platform != "win32" else os.getcwd())
+        env.setdefault("TMPDIR", "/tmp")
+    env.setdefault("LANG", "C.UTF-8")
+    env["CI"] = "1"
+    env["GIT_PAGER"] = "cat"
+    env["PAGER"] = "cat"
+    env["TERM"] = "dumb"
+    if extra:
+        for ek, ev in extra.items():
+            if not any(tok in ek.upper() for tok in _SECRET_ENV_SUBSTRINGS):
+                env[str(ek)] = str(ev)
+    return env
+
+
+def scrub_command_env(work_dir: str | None = None) -> dict[str, str]:
+    """Build host execution env for non-sandboxed approved commands while stripping known secret env vars."""
+    out = dict(minimal_sandbox_env(work_dir))
+    for k in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"):
+        val = os.environ.get(k)
+        if val:
+            out[k] = val
+    return out
+
+
+def build_bwrap_argv(
+    work_dir: str,
+    cmd: str | list[str],
+    *,
+    allow_network: bool = False,
+    work_mount: str = "/work",
+    extra_env: dict[str, str] | None = None,
+) -> list[str]:
+    """Construct bubblewrap argv cleanly with --clearenv, minimal binds, and real usrmerge symlinks."""
+    mount_target = work_mount or "/work"
     args: list[str] = [
         "bwrap",
         "--unshare-user",
@@ -25,27 +95,45 @@ def build_bwrap_argv(work_dir: str, cmd: str, *, allow_network: bool = False) ->
         args.append("--unshare-net")
     args += ["--die-with-parent", "--new-session", "--ro-bind", "/usr", "/usr"]
 
-    # On Debian/Arch/Ubuntu usrmerge systems /bin, /lib, /lib64 are symlinks into /usr.
+    # Resolve real symlink targets (e.g. Arch /lib64 -> usr/lib, /sbin -> usr/bin) rather than hardcoding usr/{d}.
     for d in ("lib", "lib64", "bin", "sbin"):
         host_p = f"/{d}"
         if os.path.islink(host_p):
-            args += ["--symlink", f"usr/{d}", host_p]
+            target = os.readlink(host_p).lstrip("/")
+            if target:
+                args += ["--symlink", target, host_p]
         elif os.path.isdir(host_p):
             args += ["--ro-bind", host_p, host_p]
 
-    if os.path.isdir("/etc/ssl"):
-        args += ["--ro-bind", "/etc/ssl", "/etc/ssl"]
+    for extra_ro in ("/opt", "/etc/alternatives", "/etc/java-openjdk", "/etc/ssl", "/etc/ca-certificates", "/etc/ld.so.cache"):
+        if os.path.exists(extra_ro):
+            args += ["--ro-bind", extra_ro, extra_ro]
+
     args += [
         "--dev", "/dev",
         "--proc", "/proc",
         "--tmpfs", "/tmp",
-        "--bind", os.path.abspath(work_dir), "/work",
-        "--chdir", "/work",
-        "--setenv", "HOME", "/work",
+        "--bind", os.path.abspath(work_dir), mount_target,
+        "--chdir", mount_target,
+        "--clearenv",
+        "--setenv", "PATH", "/usr/bin:/bin",
+        "--setenv", "HOME", mount_target,
         "--setenv", "TMPDIR", "/tmp",
-        "--",
-        "bash", "-c", cmd,
+        "--setenv", "LANG", "C.UTF-8",
+        "--setenv", "CI", "1",
+        "--setenv", "GIT_PAGER", "cat",
+        "--setenv", "PAGER", "cat",
+        "--setenv", "TERM", "dumb",
     ]
+    if extra_env:
+        for ek, ev in extra_env.items():
+            if not any(tok in str(ek).upper() for tok in _SECRET_ENV_SUBSTRINGS):
+                args += ["--setenv", str(ek), str(ev)]
+
+    if isinstance(cmd, (list, tuple)):
+        args += ["--", *(str(x) for x in cmd)]
+    else:
+        args += ["--", "bash", "-c", str(cmd)]
     return args
 
 
@@ -96,6 +184,7 @@ def run_sandboxed_command(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=minimal_sandbox_env(cwd),
             **popen_kwargs(hide_window=True, new_group=True),
         )
         try:

@@ -109,13 +109,26 @@ def _check_bash(path, timeout):
     return _res(r.returncode == 0, "bash", "" if r.returncode == 0 else out)
 
 
-def _check_toml(text):
+def _toml_module():
+    """tomllib (3.11+), else the tomli backport (a dependency on 3.10), else None."""
     try:
         import tomllib
-        tomllib.loads(text)
-        return _res(True, "toml")
+        return tomllib
     except ImportError:
-        return None
+        try:
+            import tomli
+            return tomli
+        except ImportError:
+            return None
+
+
+def _check_toml(text):
+    mod = _toml_module()
+    if mod is None:
+        return None          # no parser at all: report "no check", never a silent pass
+    try:
+        mod.loads(text)
+        return _res(True, "toml")
     except Exception as e:
         return _res(False, "toml", str(e))
 

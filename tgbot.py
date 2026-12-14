@@ -27,7 +27,7 @@ terminal session - its steps in one live message, its answers, and its
 questions with Yes / Always / No buttons. What you send goes to agx as your
 next message; /detach talks to the phone assistant again and /rc switches.
 """
-import fcntl, json, os, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request, uuid
+import json, os, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 
 import providers
 
@@ -837,12 +837,10 @@ def serve(stop=None):
     """Answer messages until `stop` is set: long-poll getUpdates, so no public
     address or webhook is needed. Only one gateway runs per AGX (a lock file),
     and Telegram itself allows only one reader per bot."""
+    from agx_env.core.locks import FileLock
     os.makedirs(STATE, exist_ok=True)
-    held = open(_path(".gateway.lock"), "w", encoding="utf-8")
-    try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        held.close()
+    held = FileLock(_path(".gateway.lock"), timeout=0.0)
+    if not held.acquire():
         return "another gateway is already running"
     set_profile()
     offset, wait = None, 1
@@ -851,7 +849,7 @@ def serve(stop=None):
         return _read(stop, offset, wait)
     finally:
         GATEWAY.clear()
-        held.close()
+        held.release()
 
 
 def _read(stop, offset, wait):

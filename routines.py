@@ -376,12 +376,21 @@ def stream(name):
                 pass
 
 
-def run_now(name):
-    """Run a routine to the end and return its report's path."""
-    for _ in stream(name):
-        pass
-    rec = get(name)
-    return rec.get("last_report") if rec else None
+def run_now(name, *, idempotency_key=None):
+    """Run a routine to the end under IdempotentJobRunner lock/receipt control and return its report path."""
+    from agx_env.automation.job_runner import IdempotentJobRunner
+
+    def _exec():
+        for _ in stream(name):
+            pass
+        rec = get(name)
+        return rec.get("last_report") if rec else None
+
+    res = IdempotentJobRunner().run_once(f"routine:{name}", str(idempotency_key or ""), _exec)
+    if res.get("replayed"):
+        rec = get(name)
+        return rec.get("last_report") if rec else None
+    return res.get("result")
 
 
 def due(now=None):
@@ -403,7 +412,13 @@ def scheduler(every=30):
         while True:
             try:
                 for r in due():
-                    threading.Thread(target=run_now, args=(r["slug"],), daemon=True).start()
+                    idem_key = f"routine:{r['slug']}:{int(r.get('next_run') or 0)}"
+                    threading.Thread(
+                        target=run_now,
+                        args=(r["slug"],),
+                        kwargs={"idempotency_key": idem_key},
+                        daemon=True,
+                    ).start()
             except Exception:
                 pass                                    # one bad routine never stops the others
             time.sleep(every)

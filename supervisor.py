@@ -190,7 +190,8 @@ def build_plan(goal, project=None, context="", offline=None, max_tasks=6):
 
 
 def verify_output(step, text, raw_res=None):
-    """Detect failed, empty, refused, or unverifiable subtask results before downstream consumption."""
+    """Detect failed, empty, refused, unbacked-promise, or unverifiable subtask results."""
+    from agx_env.automation.job_runner import detect_unbacked_promise
     from agx_env.intelligence.dag import verify_evidence
 
     res = dict(raw_res or {})
@@ -199,6 +200,9 @@ def verify_output(step, text, raw_res=None):
     cleaned = (text or "").strip()
     if len(cleaned) < 8 and not res.get("error"):
         return False, "empty or trivially short agent output"
+    promise = detect_unbacked_promise(cleaned, active_job_ids=res.get("active_job_ids"))
+    if promise.get("unbacked_promise"):
+        return False, promise.get("note") or "unbacked background promise without tracked job ID"
     ok, reason, _meta = verify_evidence(step or {}, res, require_tool_evidence=False)
     return ok, reason
 
@@ -421,78 +425,96 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
         role = step["agent"]
         if security.is_cancelled(rid):
             return False, "", "cancelled", {"cancelled": True}
-        with state_lock:
-            findings_for_handoff = [
-                {"agent": step_map[d]["agent"], "claim": str(outputs.get(d, ""))[:300]}
-                for d in (step.get("depends_on") or []) if d in outputs and d in step_map
-            ]
-            dep_ctx = "\n\n".join(
-                f"[From {step_map[d]['agent']}/{d}]:\n{str(outputs.get(d, ''))[:1800]}"
-                for d in (step.get("depends_on") or []) if d in outputs and d in step_map
-            )
-        if step.get("depends_on") and findings_for_handoff:
-            agentsys.handoff(step_map[step["depends_on"][0]]["agent"], role, rid, plan.get("goal", ""), findings=findings_for_handoff)
-        base_prompt = (
-            f"Overall Goal: {plan.get('goal', '')}\n"
-            + (f"Shared Memory Context:\n{mem_ctx}\n\n" if mem_ctx else "")
-            + (f"Upstream Handoffs:\n{dep_ctx}\n\n" if dep_ctx else "")
-            + f"Your Subtask ({sid}): {step.get('prompt_hint') or step['title']}"
-        )
-        max_try = max(1, int(step.get("retry_max", 1)) + 1)
-        last_err = ""
-        for attempt in range(max_try):
-            if security.is_cancelled(rid):
-                return False, "", security.cancel_reason(rid) or "cancelled", {"cancelled": True}
-            t0 = time.time()
-            agentsys.set_agent_state(role, "running" if attempt == 0 else "retrying", step["title"], run_id=rid)
-            prompt = base_prompt if attempt == 0 else (
-                base_prompt + f"\n\nPrevious attempt #{attempt} failed verification ({last_err}). Fix the specific gap and return complete verified output."
-            )
-            call_kw = {"approve": approve, "cwd": cwd, "project": proj or None}
-            if run_fn is _default_step_runner:
-                call_kw["run_id"] = rid
-            try:
-                res = security.run_with_timeout(
-                    run_fn, float(step.get("timeout_s") or step_timeout),
-                    step, prompt, **call_kw,
-                )
-            except TimeoutError as te:
-                res = {"answer": "", "error": str(te), "steps": [], "model": ""}
-            except Exception as exc:
-                res = {"answer": "", "error": str(exc), "steps": [], "model": ""}
-            t1 = time.time()
-            dt_ms = (t1 - t0) * 1000.0
-            if isinstance(res, dict) and res.get("cancelled"):
-                return False, "", "cancelled", {"cancelled": True}
-            ans = (res.get("answer") or "").strip() if isinstance(res, dict) else ""
-            ok, reason = verify_output(step, ans, res if isinstance(res, dict) else {})
-            model_used = (res.get("model") or "") if isinstance(res, dict) else ""
-            tools_used = list(res.get("steps") or []) if isinstance(res, dict) else []
-            agentsys.record_agent_perf(role, ok=ok, duration_ms=dt_ms, error="" if ok else reason,
-                                       task=step["title"], run_id=rid, model=model_used)
+
+        from agx_env.intelligence.workforce import DEFAULT_LEDGER, WORKSPACE_LOCKS
+
+        step_paths = [str(p) for p in (step.get("paths") or step.get("files") or []) if str(p).strip()]
+        if step_paths:
+            ok_lock, conflicts = WORKSPACE_LOCKS.claim(sid, step_paths, task_id=sid)
+            if not ok_lock:
+                return False, "", f"workspace file conflict: {', '.join(conflicts)}", {}
+        ok_turn, turn_reason = DEFAULT_LEDGER.acquire_turn(role, hops=0)
+        if not ok_turn:
+            if step_paths:
+                WORKSPACE_LOCKS.release(sid)
+            return False, "", f"agent budget limit: {turn_reason}", {}
+        try:
             with state_lock:
-                timeline.append({
-                    "step_id": sid,
-                    "title": step["title"],
-                    "agent": role,
-                    "attempt": attempt + 1,
-                    "started_at": round(t0, 3),
-                    "ended_at": round(t1, 3),
-                    "duration_ms": round(dt_ms, 1),
-                    "model": model_used,
-                    "tools": tools_used,
-                    "ok": ok,
-                    "error": "" if ok else reason,
-                })
-            if ok:
-                agentsys.send_message(role, "supervisor", f"completed:{sid}", ans[:800], run_id=rid)
-                agentsys.record_finding(rid, role, ans[:700], evidence=tools_used[:5], topic=sid, verdict="ok")
-                security.emit_os_event("supervisor.step_done", {"step_id": sid, "agent": role, "model": model_used, "duration_ms": round(dt_ms, 1)}, run_id=rid, agent=role)
-                return True, ans, "", res
-            last_err = reason
-            security.emit_os_event("supervisor.step_retry", {"step_id": sid, "attempt": attempt + 1, "error": reason}, run_id=rid, agent=role, level="warn")
-        security.emit_os_event("supervisor.step_failed", {"step_id": sid, "agent": role, "error": last_err}, run_id=rid, agent=role, level="error")
-        return False, "", last_err, {}
+                findings_for_handoff = [
+                    {"agent": step_map[d]["agent"], "claim": str(outputs.get(d, ""))[:300]}
+                    for d in (step.get("depends_on") or []) if d in outputs and d in step_map
+                ]
+                dep_ctx = "\n\n".join(
+                    f"[From {step_map[d]['agent']}/{d}]:\n{str(outputs.get(d, ''))[:1800]}"
+                    for d in (step.get("depends_on") or []) if d in outputs and d in step_map
+                )
+            if step.get("depends_on") and findings_for_handoff:
+                agentsys.handoff(step_map[step["depends_on"][0]]["agent"], role, rid, plan.get("goal", ""), findings=findings_for_handoff)
+            base_prompt = (
+                f"Overall Goal: {plan.get('goal', '')}\n"
+                + (f"Shared Memory Context:\n{mem_ctx}\n\n" if mem_ctx else "")
+                + (f"Upstream Handoffs:\n{dep_ctx}\n\n" if dep_ctx else "")
+                + f"Your Subtask ({sid}): {step.get('prompt_hint') or step['title']}"
+            )
+            max_try = max(1, int(step.get("retry_max", 1)) + 1)
+            last_err = ""
+            for attempt in range(max_try):
+                if security.is_cancelled(rid):
+                    return False, "", security.cancel_reason(rid) or "cancelled", {"cancelled": True}
+                t0 = time.time()
+                agentsys.set_agent_state(role, "running" if attempt == 0 else "retrying", step["title"], run_id=rid)
+                prompt = base_prompt if attempt == 0 else (
+                    base_prompt + f"\n\nPrevious attempt #{attempt} failed verification ({last_err}). Fix the specific gap and return complete verified output."
+                )
+                call_kw = {"approve": approve, "cwd": cwd, "project": proj or None}
+                if run_fn is _default_step_runner:
+                    call_kw["run_id"] = rid
+                try:
+                    res = security.run_with_timeout(
+                        run_fn, float(step.get("timeout_s") or step_timeout),
+                        step, prompt, **call_kw,
+                    )
+                except TimeoutError as te:
+                    res = {"answer": "", "error": str(te), "steps": [], "model": ""}
+                except Exception as exc:
+                    res = {"answer": "", "error": str(exc), "steps": [], "model": ""}
+                t1 = time.time()
+                dt_ms = (t1 - t0) * 1000.0
+                if isinstance(res, dict) and res.get("cancelled"):
+                    return False, "", "cancelled", {"cancelled": True}
+                ans = (res.get("answer") or "").strip() if isinstance(res, dict) else ""
+                ok, reason = verify_output(step, ans, res if isinstance(res, dict) else {})
+                model_used = (res.get("model") or "") if isinstance(res, dict) else ""
+                tools_used = list(res.get("steps") or []) if isinstance(res, dict) else []
+                agentsys.record_agent_perf(role, ok=ok, duration_ms=dt_ms, error="" if ok else reason,
+                                           task=step["title"], run_id=rid, model=model_used)
+                with state_lock:
+                    timeline.append({
+                        "step_id": sid,
+                        "title": step["title"],
+                        "agent": role,
+                        "attempt": attempt + 1,
+                        "started_at": round(t0, 3),
+                        "ended_at": round(t1, 3),
+                        "duration_ms": round(dt_ms, 1),
+                        "model": model_used,
+                        "tools": tools_used,
+                        "ok": ok,
+                        "error": "" if ok else reason,
+                    })
+                if ok:
+                    agentsys.send_message(role, "supervisor", f"completed:{sid}", ans[:800], run_id=rid)
+                    agentsys.record_finding(rid, role, ans[:700], evidence=tools_used[:5], topic=sid, verdict="ok")
+                    security.emit_os_event("supervisor.step_done", {"step_id": sid, "agent": role, "model": model_used, "duration_ms": round(dt_ms, 1)}, run_id=rid, agent=role)
+                    return True, ans, "", res
+                last_err = reason
+                security.emit_os_event("supervisor.step_retry", {"step_id": sid, "attempt": attempt + 1, "error": reason}, run_id=rid, agent=role, level="warn")
+            security.emit_os_event("supervisor.step_failed", {"step_id": sid, "agent": role, "error": last_err}, run_id=rid, agent=role, level="error")
+            return False, "", last_err, {}
+        finally:
+            DEFAULT_LEDGER.release_turn()
+            if step_paths:
+                WORKSPACE_LOCKS.release(sid)
 
     while len(done_ids) < len(steps) and not failed and not paused and not awaiting_approval and not cancelled:
         if security.is_cancelled(rid):

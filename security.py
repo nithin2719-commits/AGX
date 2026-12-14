@@ -25,6 +25,7 @@ from agx_env.core.events import (
 from agx_env.core.paths import safe_path, state_dir
 from agx_env.core.security import (
     AUDIT_MAX_BYTES,
+    KNOWN_TOOLS,
     READ_ONLY_TOOLS,
     SENSITIVE_COMPUTER_ACTIONS,
     SENSITIVE_TOOLS,
@@ -33,6 +34,7 @@ from agx_env.core.security import (
     audit_event,
     audit_log,
     check_tool_policy,
+    inspect_command_execution,
     is_dangerous_command,
     is_sensitive_computer_action,
     redact_obj,

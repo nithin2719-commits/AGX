@@ -87,8 +87,15 @@ import urllib.error, urllib.request
 
 VERSION = "4.0.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
-sys.path.insert(0, HOME)
-STATE = os.environ.get("AGX_STATE_DIR") or os.path.join(HOME, "state")
+if HOME not in sys.path:
+    sys.path.insert(0, HOME)
+_default_state = os.path.join(HOME, "state")
+if not os.environ.get("AGX_STATE_DIR") and (
+    "site-packages" in HOME or "dist-packages" in HOME or not os.access(HOME, os.W_OK)
+):
+    from agx_env.core.paths import data_dir as _agx_data_dir
+    _default_state = os.path.join(_agx_data_dir(), "state")
+STATE = os.environ.get("AGX_STATE_DIR") or _default_state
 CHATS = os.path.join(STATE, "cli-chats")
 DASH = os.environ.get("AGX_DASH", "http://127.0.0.1:" + os.environ.get("AGX_PORT", "8765"))
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif")
@@ -1330,6 +1337,14 @@ def draw(be, prompt, opt, show=True):
 
 
 def copy_text(text):
+    if os.name == "nt":
+        for cmd in (["powershell.exe", "-NoProfile", "-Command", "$input | Set-Clipboard"], ["clip"]):
+            if shutil.which(cmd[0]):
+                r = subprocess.run(cmd, input=text.encode(), check=False,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if r.returncode == 0:
+                    return True
+        return False
     for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["pbcopy"]):
         if shutil.which(cmd[0]):
             subprocess.run(cmd, input=text.encode(), check=False)
@@ -3016,7 +3031,121 @@ def one_shot(be, model, question, attach=None):
         sys.exit(1)
 
 
-def main(argv):
+def _dashboard_pid_file():
+    return os.path.join(STATE, "dashboard.pid")
+
+
+def _dashboard_healthy():
+    try:
+        with urllib.request.urlopen(DASH + "/api/health", timeout=1.5) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _local_port_in_use():
+    """The dashboard port if something already listens on it (127.0.0.1), else 0."""
+    import socket
+    try:
+        port = int(os.environ.get("AGX_PORT", "8765"))
+    except ValueError:
+        return 0                                # let the dashboard report the bad value itself
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return port
+    except OSError:
+        return 0
+
+
+def _dashboard_ui_missing():
+    """True when the dashboard answers its page with 503: it could not find its web UI files."""
+    try:
+        with urllib.request.urlopen(DASH + "/", timeout=3) as r:
+            return False
+    except urllib.error.HTTPError as e:
+        return e.code == 503
+    except Exception:
+        return False
+
+
+def _read_dashboard_pid():
+    pf = _dashboard_pid_file()
+    if not os.path.isfile(pf):
+        return None
+    try:
+        raw = open(pf, encoding="utf-8").read().strip()
+        return int(raw) if raw.isdigit() else None
+    except OSError:
+        return None
+
+
+def _python_dashboard_cmd(cmd):
+    from agx_env.core.locks import is_pid_alive
+    from agx_env.platforms.process import kill_tree, popen_kwargs
+
+    pf = _dashboard_pid_file()
+    if cmd == "status":
+        pid = _read_dashboard_pid()
+        alive = bool(pid and is_pid_alive(pid))
+        healthy = _dashboard_healthy()
+        print(json.dumps({"running": alive or healthy, "pid": pid if alive else None, "url": DASH, "healthy": healthy}))
+        return
+    if cmd in ("down", "stop", "restart"):
+        pid = _read_dashboard_pid()
+        if pid and is_pid_alive(pid):
+            kill_tree(pid, timeout=3.0)
+        try:
+            if os.path.isfile(pf):
+                os.remove(pf)
+        except OSError:
+            pass
+        if cmd in ("down", "stop"):
+            print("AGX 4.0 dashboard stopped.")
+            return
+    if cmd in ("up", "start", "restart"):
+        existing = _read_dashboard_pid()
+        if existing and is_pid_alive(existing) and _dashboard_healthy():
+            print(f"AGX 4.0 dashboard already running (pid {existing}) -> {DASH}")
+            return
+        port_busy = _local_port_in_use()
+        if port_busy:
+            die(f"port {port_busy} is already in use by another program; set AGX_PORT to use another")
+        os.makedirs(STATE, exist_ok=True)
+        dash_script = os.path.join(HOME, "dashboard.py")
+        launch_cmd = [sys.executable, dash_script] if os.path.isfile(dash_script) else [sys.executable, "-m", "dashboard"]
+        proc = subprocess.Popen(
+            launch_cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            **popen_kwargs(hide_window=True, new_group=True),
+        )
+        with open(pf, "w", encoding="utf-8") as fh:
+            fh.write(str(proc.pid))
+        deadline = time.time() + 5.0
+        ready = False
+        while time.time() < deadline:
+            if _dashboard_healthy():
+                ready = True
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.15)
+        if not ready and proc.poll() is not None:
+            try:
+                os.remove(pf)                   # never leave a pid file pointing at a dead process
+            except OSError:
+                pass
+            die(f"AGX dashboard exited immediately with code {proc.returncode}")
+        print(f"AGX 4.0 dashboard started (pid {proc.pid}) -> {DASH}")
+        if ready and _dashboard_ui_missing():
+            die("the dashboard is running (its API works), but its web UI files are missing. "
+                f"Open {DASH} to see where it looked, then reinstall AGX "
+                "(pip install --force-reinstall agx) or set AGX_WEB_DIR. `agx down` stops it.")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
     g = argparse.ArgumentParser(add_help=False)
     g.add_argument("-m", "--model", default=os.environ.get("AGX_MODEL", "auto"))
     g.add_argument("-c", "--continue", dest="cont", action="store_true")
@@ -3035,16 +3164,12 @@ def main(argv):
     cmd = rest[0] if rest else ""
     sub = rest[1:]
 
-    if cmd in ("up", "start", "down", "stop", "restart"):     # the agx launcher answers these on POSIX; Windows uses Python/PowerShell runner
-        if os.name == "nt":
-            if cmd in ("up", "start"):
-                subprocess.Popen([sys.executable, os.path.join(HOME, "dashboard.py")],
-                                 creationflags=0x08000000 | 0x00000200,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                print(f"AGX 4.0 dashboard started -> {DASH}")
-                return
-            die(f"On Windows run installers/windows/agx.ps1 {cmd} or close the background dashboard process.")
-        os.execv("/bin/bash", ["bash", os.path.join(HOME, "agx"), cmd])
+    if cmd in ("up", "start", "down", "stop", "restart", "status"):
+        posix_launcher = os.path.join(HOME, "agx")
+        if os.name == "nt" or cmd == "status" or not os.path.isfile(posix_launcher):
+            _python_dashboard_cmd(cmd)
+            return
+        os.execv("/bin/bash", ["bash", posix_launcher, cmd])
     if cmd in ("upgrade", "update", "self-update"):
         cmd_upgrade(sub)
         return
@@ -3053,20 +3178,26 @@ def main(argv):
         open_url(DASH)
         return
     if cmd == "diagnose":
+        from concurrent.futures import ThreadPoolExecutor
         from agx_env.platforms import detect, gpu, sandbox, system
         import providers
-        diag = {
-            "version": VERSION,
-            "platform": detect.platform_info(),
-            "memory": system.memory_info(),
-            "cpu": system.cpu_load(),
-            "disk": system.disk_usage(HOME),
-            "gpu": gpu.gpu_stats(),
-            "cuda_runtime": gpu.has_cuda_runtime(),
-            "sandbox": sandbox.sandbox_capabilities(),
-            "offline": providers.is_offline(),
-            "providers": {k: v for k, v in providers.status().items()},
-        }
+        # The two slow probes are independent: the CUDA check may import torch (~1.5 s),
+        # the provider inventory waits on HTTP and the opencode CLI. Run them side by side.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cuda_job = pool.submit(gpu.has_cuda_runtime)
+            status_job = pool.submit(providers.status)
+            diag = {
+                "version": VERSION,
+                "platform": detect.platform_info(),
+                "memory": system.memory_info(),
+                "cpu": system.cpu_load(),
+                "disk": system.disk_usage(HOME),
+                "gpu": gpu.gpu_stats(),
+                "cuda_runtime": cuda_job.result(),
+                "sandbox": sandbox.sandbox_capabilities(),
+                "offline": providers.is_offline(),
+                "providers": {k: v for k, v in status_job.result().items()},
+            }
         print(json.dumps(diag, indent=2, default=str))
         return
     if cmd == "api":
