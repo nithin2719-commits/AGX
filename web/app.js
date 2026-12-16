@@ -64,10 +64,19 @@ async function post(body) {
   }
   return r.json();
 }
-function toast(m, bad) {
+// A toast may carry one action ({label, run}), such as Undo; Ctrl+Z does the same while it shows.
+function toast(m, bad, act) {
   const t = $('#toast');
   t.textContent = m; t.className = bad ? 'err' : ''; t.style.display = 'block';
-  clearTimeout(toast._t); toast._t = setTimeout(() => { t.style.display = 'none'; }, 6500);
+  clearTimeout(toast._t);
+  toast._undo = null;
+  if (act) {
+    toast._undo = () => { clearTimeout(toast._t); t.style.display = 'none'; toast._undo = null; act.run(); };
+    const b = document.createElement('button');
+    b.className = 'toast-act'; b.textContent = act.label; b.addEventListener('click', toast._undo);
+    t.append(b);
+  }
+  toast._t = setTimeout(() => { t.style.display = 'none'; toast._undo = null; }, act ? 8000 : 6500);
 }
 
 // One server action at a time. Only action buttons lock; navigation, panels
@@ -148,6 +157,12 @@ function setSide(open) {
   if (WIDE.matches) {
     document.body.classList.toggle('side-closed', !open);
     STORE.set('agx.sideClosed', !open);
+    const f = $('#foldbtn');                   // say what the button will do now, not what it did
+    if (f) {
+      f.setAttribute('aria-label', open ? 'Fold the panel (Ctrl+B)' : 'Unfold the panel (Ctrl+B)');
+      f.setAttribute('aria-expanded', open ? 'true' : 'false');
+      f.dataset.tip = open ? 'Fold · Ctrl B' : 'Unfold · Ctrl B';
+    }
   } else {
     document.body.classList.toggle('side-open', open);
     $('#sidescrim').hidden = !open;
@@ -291,6 +306,7 @@ function renderCrew() {
     setHTML($('#nowsub'), sub + bits.join(' · '));
   }
   renderCycle();
+  crewControls();
   setHTML($('#crewagents'), AGENTS.map(a => {
     const n = agentNow(a), on = n.on.length > 0, s = n.last && n.last.s;
     const bad = s && (s.state === 'error' || s.state === 'nocommit');
@@ -309,6 +325,23 @@ function renderCrew() {
     [sum(p => (p.graph || {}).facts), 'graph facts'], [fail, 'no-commit runs', fail ? 'bad' : '']];
   setHTML($('#stats'), tiles.map(([n, l, c]) => `<div class="stat ${c || ''}"><b>${n}</b><span>${l}</span></div>`).join(''));
   renderQueue(); renderFeed();
+}
+// The team buttons say what they can do now: with no repos there is nothing to cycle or run
+// (Add repo leads instead) and no numbers worth a row of zeros; Stop all is red only while an
+// agent is working, but stays usable, since a stuck process may not show as working.
+function crewControls() {
+  const empty = !DATA.length, busy = DATA.some(p => working(p).length);
+  const put = (el, k, v) => { if (el[k] !== v) el[k] = v; };               // write only what changed
+  put($('#stats'), 'hidden', empty);
+  put($('.crew-cols'), 'hidden', empty);
+  $$('.crew-actions [data-act="cycle"], .crew-actions [data-act="team"]').forEach(b => {
+    put(b, 'disabled', empty);
+    put(b, 'title', empty ? 'Add a repo first' : '');
+  });
+  const flip = (sel, cls, on) => { const e = $(sel); if (e.classList.contains(cls) !== on) e.classList.toggle(cls, on); };
+  flip('.crew-actions [data-act="cycle"]', 'primary', !empty);
+  flip('.crew-actions [data-do="openAdd"]', 'primary', empty);
+  flip('.crew-actions [data-act="stop_all"]', 'danger', busy);
 }
 // All waiting / in-progress tasks, across projects.
 function renderQueue() {
@@ -708,6 +741,8 @@ setInterval(() => {
 }, 250);
 const TIER_NOTE = {small: 'fast and cheap', big: 'strongest reasoning', vision: 'understands images'};
 let CHATS = STORE.get('agx.chats', []);       // [{id, title, at, log}]
+// What one send may carry. ws_state reports the server's numbers; these are the same until it answers.
+const LIM = {turns: 16, msg: 20000, total: 60000};
 // "nvidia/nvidia/nemotron-…" reads badly; show the model, then where it runs.
 const via = (prov, model) => `${model} via ${prov}`;
 const viaRef = ref => { const i = (ref || '').indexOf('/'); return i < 0 ? ref : via(ref.slice(0, i), ref.slice(i + 1)); };
@@ -717,7 +752,8 @@ async function wsRefresh() {
     const j = await post({action: 'ws_state'});
     if (!j.ok) { toast(j.msg || 'The models did not load.', true); return; }
     WS.state = j;
-    renderWsState();
+    if (j.limits) Object.assign(LIM, {turns: j.limits.turns, msg: j.limits.message_chars, total: j.limits.total_chars});
+    renderWsState(); renderTok();
   } catch (e) { toast('Models: ' + e, true); }
 }
 function renderWsState() {
@@ -842,7 +878,8 @@ function updateProvRow(row, r) {
     : r.anon ? (t ? (t.ok ? ['ok', 'Free, works'] : ['bad', 'Test failed']) : ['ok', 'Free, no key'])
     : !r.has_key ? ['', 'No key']
     : t && t.ok ? ['ok', 'Works'] : t ? ['bad', 'Test failed'] : ['', 'Key saved'];
-  row.q.pill.className = 'pill ' + pill[0];
+  const pc = 'pill ' + pill[0];
+  if (row.q.pill.className !== pc) row.q.pill.className = pc;
   setText(row.q.pill, pill[1]);
   let html = '';
   if (t) {
@@ -851,7 +888,8 @@ function updateProvRow(row, r) {
       html += '<div class="tt">' + ['small', 'big', 'vision'].map(x => `${x}: ${esc(t.tiers[x] || 'none')}`).join(', ') + '</div>';
     }
   }
-  row.q.res.className = 'tres' + (t && !t.ok ? ' bad' : '');
+  const rc = 'tres' + (t && !t.ok ? ' bad' : '');
+  if (row.q.res.className !== rc) row.q.res.className = rc;
   setHTML(row.q.res, html);
 }
 const engineById = id => ((WS.state && WS.state.images) || []).find(e => e.id === id);
@@ -910,6 +948,7 @@ function setPerm(mode) {
     hp.dataset.tip = m.tip;
     hp.hidden = WS.mode === 'image';
     setText($('span', hp), m.pill);
+    hp.setAttribute('aria-label', `${m.pill}. Press to change the mode`);       // the words are hidden on a phone
   }
 }
 function setMode(mode) {
@@ -1046,6 +1085,78 @@ async function renderMermaid() {
     } catch (e) { /* not valid Mermaid: leave the code */ }
   }
 }
+// ---------------------------------------------------------------- colour for code
+// A small lexer, no library: comments, strings, numbers, keywords, a few literals. A language it
+// does not know stays plain, and everything it prints goes through esc(), so code can never become markup.
+const HL_KW = {
+  py: 'and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case',
+  js: 'async await break case catch class const continue debugger default delete do else enum export extends finally for from function if implements import in instanceof interface let new of private protected public readonly return static super switch this throw try type typeof var void while with yield',
+  sh: 'if then else elif fi for while until do done case esac in function select return exit export local readonly unset source alias',
+  c: 'auto break case catch char class const continue default delete do double else enum explicit extern float for friend goto if inline int long namespace new operator private protected public register return short signed sizeof static struct switch template this throw try typedef typename union unsigned using virtual void volatile while',
+  java: 'abstract as break case catch class const continue default do else enum extends final finally for fun if implements import in instanceof interface is namespace new object override package private protected public return static super switch this throw throws try using val var void when while',
+  go: 'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var',
+  rust: 'as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait type unsafe use where while',
+  sql: 'ADD ALL ALTER AND AS ASC BETWEEN BY CASE COLUMN CREATE DEFAULT DELETE DESC DISTINCT DROP ELSE END EXISTS FROM FULL GROUP HAVING IN INDEX INNER INSERT INTO IS JOIN KEY LEFT LIKE LIMIT NOT ON OR ORDER OUTER PRIMARY REFERENCES RIGHT SELECT SET TABLE THEN UNION UNIQUE UPDATE VALUES VIEW WHEN WHERE WITH',
+};
+const HL_LIT = /^(?:true|false|null|None|True|False|undefined|nil|NaN|TRUE|FALSE|NULL)$/;
+const HL_LANG = {py: 'py', python: 'py', python3: 'py', js: 'js', javascript: 'js', jsx: 'js', mjs: 'js', ts: 'js', typescript: 'js', tsx: 'js',
+  json: 'json', jsonc: 'json', sh: 'sh', bash: 'sh', zsh: 'sh', shell: 'sh', console: 'sh', c: 'c', h: 'c', cpp: 'c', cc: 'c', 'c++': 'c',
+  java: 'java', cs: 'java', csharp: 'java', kotlin: 'java', scala: 'java', go: 'go', golang: 'go', rust: 'rust', rs: 'rust', sql: 'sql',
+  css: 'css', scss: 'css', html: 'html', htm: 'html', xml: 'html', svg: 'html', diff: 'diff', patch: 'diff'};
+const HL_RE = (() => {
+  const dq = String.raw`"(?:[^"\\\n]|\\.)*"?`, sq = String.raw`'(?:[^'\\\n]|\\.)*'?`, ch = String.raw`'(?:\\.|[^'\\\n])'`;
+  const num = String.raw`\b(?:0[xX][\da-fA-F_]+|0[bB][01_]+|\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)\b`;
+  const blk = String.raw`/\*[\s\S]*?(?:\*/|$)`, line = String.raw`//[^\n]*`, hash = String.raw`#[^\n]*`, word = String.raw`[A-Za-z_$][\w$]*`;
+  const tpl = String.raw`\x60(?:[^\x60\\]|\\.)*\x60?`, raw = String.raw`\x60[^\x60]*\x60?`;
+  const make = (c, s, extra) => new RegExp(`(?<c>${c})|${extra || ''}(?<s>${s})|(?<n>${num})|(?<w>${word})`, 'g');
+  return {
+    py: make(hash, String.raw`(?:[rbfuRBFU]{0,2})(?:"""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$))|${dq}|${sq}`),
+    js: make(`${line}|${blk}`, `${dq}|${sq}|${tpl}`),
+    sh: make(hash, `${dq}|${sq}`),
+    c: make(`${line}|${blk}`, `${dq}|${ch}`),
+    java: make(`${line}|${blk}`, `${dq}|${ch}`),
+    go: make(`${line}|${blk}`, `${dq}|${ch}|${raw}`),
+    rust: make(`${line}|${blk}`, `${dq}|${ch}`),
+    sql: make(`--[^\n]*|${blk}`, `${sq}|${dq}`),
+    json: make('(?!)', dq, String.raw`(?<k>"(?:[^"\\\n]|\\.)*"(?=\s*:))|`),
+    css: new RegExp(String.raw`(?<c>${blk})|(?<s>${dq}|${sq})|(?<k>@[\w-]+)|(?<n>#[\da-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b)`, 'g'),
+    html: new RegExp(String.raw`(?<c><!--[\s\S]*?(?:-->|$))|(?<t><\/?[A-Za-z][^<>]*>?)`, 'g'),
+  };
+})();
+const HL_SET = Object.fromEntries(Object.entries(HL_KW).map(([k, v]) => [k, new Set(v.split(' '))]));
+function hl(code, lang) {
+  code = String(code);
+  const key = HL_LANG[String(lang || '').toLowerCase()];
+  if (!key || code.length > 60000) return esc(code);
+  const span = (c, t) => `<span class="tok-${c}">${esc(t)}</span>`;
+  if (key === 'diff') {
+    return code.split('\n').map(l => {
+      const c = /^\+(?!\+\+)/.test(l) ? 'add' : /^-(?!--)/.test(l) ? 'del' : /^@@/.test(l) ? 'c' : '';
+      return c ? span(c, l) : esc(l);
+    }).join('\n');
+  }
+  const re = HL_RE[key], kw = HL_SET[key];
+  let out = '', at = 0, m;
+  re.lastIndex = 0;
+  while ((m = re.exec(code))) {
+    if (!m[0]) { re.lastIndex++; continue; }
+    if (m.index > at) out += esc(code.slice(at, m.index));
+    at = m.index + m[0].length;
+    const g = m.groups;
+    if (g.t != null) {                       // an html tag: its name and its quoted values
+      out += esc(m[0]).replace(/^(&lt;\/?)([\w:-]+)/, '$1<span class="tok-k">$2</span>')
+        .replace(/(=\s*)(&quot;.*?&quot;|&#39;.*?&#39;)/g, '$1<span class="tok-s">$2</span>');
+    } else if (g.c != null) out += span('c', m[0]);
+    else if (g.s != null) out += span('s', m[0]);
+    else if (g.k != null) out += span(key === 'json' ? 'f' : 'k', m[0]);
+    else if (g.n != null) out += span('n', m[0]);
+    else if (g.w != null) {
+      const w = m[0];
+      out += HL_LIT.test(w) ? span('l', w) : kw && kw.has(key === 'sql' ? w.toUpperCase() : w) ? span('k', w) : esc(w);
+    }
+  }
+  return out + esc(code.slice(at));
+}
 function mdLite(src) {
   const blocks = String(src).split(/```/);
   let out = '';
@@ -1059,13 +1170,13 @@ function mdLite(src) {
       const label = lang ? lang.toUpperCase() : (runnable ? 'HTML' : 'CODE');
       let b64 = ''; try { b64 = btoa(unescape(encodeURIComponent(code))); } catch (e) { b64 = ''; }
       const exec = RUNNABLE[lang];
-      out += `<div class="artifact" data-code="${b64}" data-run="${runnable ? 1 : 0}" data-lang="${esc(exec || lang)}">
+      out += `<div class="artifact" data-code="${b64}" data-run="${runnable ? 1 : 0}" data-lang="${esc(exec || lang)}" data-hl="${esc(lang)}">
         <div class="art-bar"><span class="art-lang">${esc(label)}</span>
           ${runnable && b64 ? '<button class="art-btn" data-do="artRun">Preview</button>' : ''}
           ${exec && b64 ? `<button class="art-btn run" data-do="artExec" title="Run in the sandbox: no network, 20 s">${ic('play')}Run</button>` : ''}
           ${lang === 'mermaid' ? '<button class="art-btn" data-do="artToggle">Code</button>' : ''}
           <button class="art-btn" data-do="artCopy">${ic('copy')}Copy</button></div>
-        <div class="art-view"><pre><code>${esc(code)}</code></pre></div></div>`;
+        <div class="art-view"><pre><code>${hl(code, lang)}</code></pre></div></div>`;
       return;
     }
     out += mdBlocks(chunk);
@@ -1153,8 +1264,9 @@ const lastOf = role => { for (let k = WS.log.length - 1; k >= 0; k--) if (WS.log
 function msgHTML(m, i) {
   if (m.role === 'assistant' && m.kind === 'gen') return genHTML(m, i);
   if (m.role === 'user') {
-    const edit = m.kind === 'text' && i === lastOf('user') && !WS.busy
-      ? `<div class="wacts you-acts"><button data-do="editMsg" data-i="${i}">${ic('pen')}Edit</button></div>` : '';
+    const edit = m.kind === 'text' && m.content && !WS.busy
+      ? `<div class="wacts you-acts">${i === lastOf('user') ? `<button data-do="editMsg" data-i="${i}">${ic('pen')}Edit</button>` : ''}
+        <button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button></div>` : '';
     return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : m.skill ? `<span class="ytag">${ic('file')}${esc(m.skill)} skill</span>` : ''}${m.files ? `<div class="ufiles">${m.files.map(f =>
       `<span class="fchip">${ic('doc')}<b>${esc(f.name)}</b><small>${esc(fsize(f.size || 0))}</small></span>`).join('')}</div>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
       ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>${edit ? edit + '</div>' : ''}`;
@@ -1172,7 +1284,7 @@ function msgHTML(m, i) {
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
     ${!m.streaming && !m.pending ? `<div class="wacts">
       ${m.content && !m.err ? `<button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button>` : ''}
-      ${last && !WS.busy ? `<button data-do="retryMsg" data-i="${i}">${ic('cycle')}Retry</button>` : ''}
+      ${last && !WS.busy ? `<button data-do="retryMsg" data-i="${i}">${ic('cycle')}Regenerate</button>` : ''}
       ${m.kind === 'gen' && m.image ? `<a class="btn art-btn" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}</div>` : ''}
   </div></div>`;
 }
@@ -1180,6 +1292,7 @@ function renderWsLog() {
   const el = $('#wslog'), seen = WS.rendered || 0;
   const home = WS.log.length === 0;
   $('#chat').classList.toggle('is-empty', home);
+  $('#chatmore').hidden = home;
   if ($('#view-chat').classList.contains('home') !== home) {
     $('#view-chat').classList.toggle('home', home);
     if (home && typeof hudFetch === 'function') { deckClock(); hudFetch(); }
@@ -1208,11 +1321,36 @@ function syncToBottom() {
   const s = $('#chatscroll'), far = s.scrollHeight - s.scrollTop - s.clientHeight > 160;
   $('#tobottom').hidden = !(far && WS.log.length);
 }
-// A rough token estimate (~4 chars/token) of what the next send would carry.
+// The earlier turns a send could carry, as the model reads them.
+const chatTurns = () => WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && (m.content || m.files))
+  .map(m => ({role: m.role, content: withFiles(m.content, m.files)}));
+// The newest turns that fit what one send may carry, next to the message going out. The server keeps
+// the last LIM.turns of them, each cut at LIM.msg, all together under LIM.total.
+function fitHistory(turns, sent) {
+  let room = LIM.total - Math.min(sent.length, LIM.msg);
+  const out = [];
+  for (let k = turns.length - 1; k >= 0 && out.length < LIM.turns - 1; k--) {
+    const n = Math.min(turns[k].content.length, LIM.msg);
+    if (n > room) break;
+    room -= n; out.unshift(turns[k]);
+  }
+  while (out.length && out[0].role === 'assistant') out.shift();    // the model starts from a question
+  return out;
+}
+// What the next send would carry, to the same rules: an estimate at about 4 characters a token.
 function renderTok() {
-  const chars = WS.log.filter(m => m.content && !m.err).slice(-15)
-    .reduce((n, m) => n + m.content.length, 0) + $('#wsq').value.length;
-  setText($('#tokline'), chars ? `~${Math.ceil(chars / 4)} tokens` : '');
+  const el = $('#tokline'), turns = chatTurns(), draft = withFiles($('#wsq').value.trim(), WS.files);
+  const kept = fitHistory(turns, draft), left = turns.length - kept.length;
+  const chars = kept.reduce((n, m) => n + Math.min(m.content.length, LIM.msg), 0) + Math.min(draft.length, LIM.msg);
+  const over = draft.length > LIM.msg;
+  if (!chars) { el.textContent = ''; el.className = 'c-tok'; el.removeAttribute('title'); return; }
+  const k = n => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(n));
+  el.textContent = `~${k(Math.ceil(chars / 4))} / ${k(Math.round(LIM.total / 4))}${over ? ' · too long' : left ? ' · trimmed' : ''}`;
+  el.className = 'c-tok' + (over ? ' bad' : left ? ' warn' : '');
+  el.title = `About ${Math.ceil(chars / 4).toLocaleString()} tokens go with your next message (an estimate at 4 characters each). `
+    + `One send carries up to ${LIM.total.toLocaleString()} characters.`
+    + (left ? ` ${plural(left, 'earlier message')} ${left === 1 ? 'is' : 'are'} left out to fit.` : '')
+    + (over ? ` This message alone is ${draft.length.toLocaleString()} characters, over the ${LIM.msg.toLocaleString()} one message may hold.` : '');
 }
 // Chats are saved on the AGX machine (state/chats), shared with the agx
 // terminal client; this browser keeps a copy for speed.
@@ -1221,7 +1359,7 @@ async function loadChats() {
   try {
     const j = await post({action: 'chat_list'});
     if (!j.ok) return;
-    const server = j.chats || [], ids = new Set(server.map(c => c.id));
+    const server = (j.chats || []).filter(c => !DELQ.has(c.id)), ids = new Set(server.map(c => c.id));
     for (const c of CHATS) {                   // chats only this browser had: keep them
       if (!ids.has(c.id) && c.log && c.log.length) {
         post({action: 'chat_save', chat: {id: c.id, title: c.title, at: c.at, log: c.log, source: 'web'}});
@@ -1234,10 +1372,10 @@ async function loadChats() {
     if (location.hash.startsWith('#/c/') && !WS.id) route();
   } catch (e) { /* offline: the browser's copy still works */ }
 }
-function saveChat() {
+function saveChat(keepAt) {
   const kept = u => typeof u === 'string' && u.startsWith('/media/');
   const log = WS.log.filter(m => !m.streaming && !m.pending).map(m => ({role: m.role, content: m.content, model: m.model,
-    tier: m.tier, kind: m.kind, err: m.err, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill, files: m.files,
+    tier: m.tier, kind: m.kind, err: m.err, stopped: m.stopped || undefined, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill, files: m.files,
     tools: m.tools && m.tools.map(t => ({name: t.name, label: t.label, err: t.err, sources: t.sources})),
     image: kept(m.image) ? m.image : undefined, imgGone: !!((m.image && !kept(m.image)) || m.imgGone)}));
   if (!log.length) return;
@@ -1251,7 +1389,7 @@ function saveChat() {
     c = {id: WS.id, title: short((first && (first.content || (first.files || []).map(f => f.name).join(', '))) || 'Image chat', 60)};
     CHATS.unshift(c);
   }
-  c.log = log; c.at = Date.now();
+  c.log = log; if (!keepAt || !c.at) c.at = Date.now();
   if (WS.project) c.project = WS.project;
   CHATS.sort((a, b) => b.at - a.at);
   STORE.set('agx.chats', CHATS.slice(0, 40));
@@ -1302,19 +1440,99 @@ function chatRow(c) {
       <button class="ibtn pin" data-do="pinChat" data-id="${esc(c.id)}" aria-pressed="${pinned}" aria-label="${pinned ? 'Unpin' : 'Pin'} chat ${esc(c.title)}">${ic('pin')}</button>
       <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
 }
+// Search covers what was said, not only titles: the title filter answers at once, then the
+// server's full-text search (agent.search_chats) adds chats that only mention it inside.
+const CHATQ = {q: '', ids: new Map(), t: 0, seq: 0};
+function chatSearch() {
+  const q = ($('#chatq') ? $('#chatq').value : '').trim();
+  clearTimeout(CHATQ.t);
+  if (q.length < 2) { CHATQ.q = ''; CHATQ.ids = new Map(); renderSideChats(); return; }
+  renderSideChats();
+  const seq = ++CHATQ.seq;
+  CHATQ.t = setTimeout(async () => {
+    const j = await post({action: 'chat_search', q, limit: 60});
+    if (seq !== CHATQ.seq) return;               // a newer search is on its way
+    CHATQ.q = q.toLowerCase();
+    CHATQ.res = j.results || [];
+    CHATQ.ids = new Map(CHATQ.res.map(r => [r.id, r.snippet || '']));
+    renderSideChats();
+  }, 220);
+}
 function renderSideChats() {
   const q = ($('#chatq') ? $('#chatq').value : '').trim().toLowerCase();
-  const hit = c => !q || (c.title || '').toLowerCase().includes(q);
+  const inside = CHATQ.q === q ? CHATQ.ids : new Map();
+  const hit = c => !q || (c.title || '').toLowerCase().includes(q) || inside.has(c.id);
   const pins = CHATS.filter(c => PINS.has(c.id) && hit(c));
   $('#pinsec').hidden = !pins.length;
   setHTML($('#sidepins'), pins.map(chatRow).join(''));
-  const rest = CHATS.filter(c => !PINS.has(c.id) && hit(c)).slice(0, q ? 60 : 30);
+  const known = new Set(CHATS.map(c => c.id));    // older chats past the loaded list still turn up
+  const older = q ? (CHATQ.res || []).filter(r => inside.has(r.id) && !known.has(r.id))
+    .map(r => ({id: r.id, title: r.title || 'Untitled', project: r.project, at: Date.parse(r.when) || 0})) : [];
+  const rest = CHATS.filter(c => !PINS.has(c.id) && hit(c)).concat(older).slice(0, q ? 60 : 30);
   let group = '';
   setHTML($('#sidechats'), rest.length ? rest.map(c => {
     const g = dayLabel(c.at || Date.now()), head = g !== group ? `<p class="side-day">${g}</p>` : '';
     group = g;
     return head + chatRow(c);
-  }).join('') : `<p class="side-empty">${q ? `No chat titles match “${esc(q)}”.` : 'Your chats show up here.'}</p>`);
+  }).join('') : `<p class="side-empty">${q ? `No chats mention “${esc(q)}”.` : 'Your chats show up here.'}</p>`);
+}
+// A deleted chat leaves the list at once but stays on the server for a few seconds, so Undo is a real undo.
+const DELQ = new Map();
+function purgeChat(id) {
+  const d = DELQ.get(id);
+  if (!d) return;
+  clearTimeout(d.t); DELQ.delete(id);
+  fetch('/action', {method: 'POST', headers: HDR, body: JSON.stringify({action: 'chat_delete', id}), keepalive: true}).catch(() => {});
+}
+function deleteChat(id) {
+  const open = WS.id === id;
+  if (DELQ.has(id)) return;
+  if (open && WS.busy) { toast('Wait for the reply first.', true); return; }
+  DELQ.set(id, {chat: CHATS.find(c => c.id === id), t: setTimeout(() => purgeChat(id), 8000)});
+  CHATS = CHATS.filter(c => c.id !== id);
+  STORE.set('agx.chats', CHATS);
+  if (open) newChat();
+  renderSideChats();
+  toast('Chat deleted', false, {label: 'Undo', run: () => undeleteChat(id, open)});
+}
+function undeleteChat(id, open) {
+  const d = DELQ.get(id);
+  if (!d) return;
+  clearTimeout(d.t); DELQ.delete(id);
+  if (d.chat) { CHATS.push(d.chat); CHATS.sort((a, b) => (b.at || 0) - (a.at || 0)); STORE.set('agx.chats', CHATS); renderSideChats(); }
+  else loadChats();
+  if (open) go('#/c/' + encodeURIComponent(id));
+}
+addEventListener('pagehide', () => [...DELQ.keys()].forEach(purgeChat));
+// The open chat as a file: Markdown to read, or JSON to keep every field.
+function exportChat(kind) {
+  const c = CHATS.find(x => x.id === WS.id) || {title: 'Chat'};
+  const log = WS.log.filter(m => !m.err && !m.pending && !m.streaming && (m.content || m.image || m.files));
+  const day = new Date().toLocaleDateString('en-CA'), title = c.title || 'Chat';
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'chat';
+  let text, type;
+  if (kind === 'json') {
+    text = JSON.stringify({app: 'AGX', id: c.id || null, title, exported: new Date().toISOString(), messages: log.map(m => ({
+      role: m.role, content: m.content || '', model: m.model || undefined, secs: m.secs || undefined,
+      files: m.files ? m.files.map(f => ({name: f.name, size: f.size})) : undefined,
+      tools: m.tools && m.tools.length ? m.tools.map(t => t.label) : undefined, stopped: m.stopped || undefined}))}, null, 2) + '\n';
+    type = 'application/json';
+  } else {
+    const md = [`# ${title}`, '', `*Exported from AGX on ${day} · ${plural(log.length, 'message')}*`, ''];
+    log.forEach(m => {
+      md.push(m.role === 'user' ? '## You' : `## AGX${m.model ? ' · ' + viaRef(m.model) : ''}`, '',
+        m.content || (m.image ? '*(a picture)*' : ''));
+      if (m.files) md.push('', 'Attached: ' + m.files.map(f => f.name).join(', '));
+      if (m.stopped) md.push('', '*(stopped)*');
+      md.push('');
+    });
+    text = md.join('\n'); type = 'text/markdown';
+  }
+  const a = document.createElement('a'), url = URL.createObjectURL(new Blob([text], {type: type + ';charset=utf-8'}));
+  a.href = url; a.download = `agx-${slug}-${day}.${kind === 'json' ? 'json' : 'md'}`;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  toast(kind === 'json' ? 'Saved as JSON' : 'Saved as Markdown');
 }
 function newChat() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
@@ -1346,9 +1564,14 @@ async function wsSend() {
   let ask = text, skill = '';
   const sm = text.match(/^\/([\w-]+)\s+([\s\S]+)$/);
   if (sm && (ASSIST.skills || []).some(x => x.name === sm[1])) { skill = sm[1]; ask = sm[2].trim(); }
+  const sent = withFiles(ask, files);
+  if (sent.length > LIM.msg) {           // the server would cut it silently, so say so first and keep the draft
+    toast(`That message is ${sent.length.toLocaleString()} characters; one message may hold ${LIM.msg.toLocaleString()}. `
+      + (files.length ? 'Attach less, or ask about a part of it.' : 'Shorten it, or send it in parts.'), true);
+    return;
+  }
   closeMenu(); closeSlash();
-  const history = WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && (m.content || m.files))
-    .slice(-14).map(m => ({role: m.role, content: withFiles(m.content, m.files)}));
+  const history = fitHistory(chatTurns(), sent);
   const pending = {role: 'assistant', content: '', kind: 'text', streaming: true, t0: Date.now()};
   WS.log.push({role: 'user', content: ask, image, kind: 'text', skill: skill || undefined, files: files.length ? files : undefined}, pending);
   const at = WS.log.length - 1;
@@ -1361,12 +1584,12 @@ async function wsSend() {
   WS.busy = true; WS.stopped = false;
   WS.ctrl = new AbortController();
   syncSend();
-  const msgs = history.concat([{role: 'user', content: withFiles(ask, files)}]);
+  const msgs = history.concat([{role: 'user', content: sent}]);
   _voiceStreamReset();
   // Stream one attempt; return true if any text arrived. A model that answers
   // nothing or a dropped connection is not a dead end — we fall back to Auto.
   const once = async body => {
-    pending.content = ''; pending.model = null; pending.err = false;
+    pending.content = ''; pending.model = null; pending.err = false; once.err = null;
     let got = false;
     try {
       const r = await fetch('/stream', {method: 'POST', headers: HDR, body: JSON.stringify(body), signal: WS.ctrl.signal});
@@ -1403,13 +1626,14 @@ async function wsSend() {
           }
         }
       }
-    } catch (e) { /* network drop — handled by the retry below */ }
+    } catch (e) { once.err = e.name === 'AbortError' ? null : e; }     // a network drop is told apart below
     return got;
   };
   const project = WS.project || undefined;
   let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project,
     sites: WS.sites, mode: WS.perm, voice_mode: VOICE.live});
-  if (!got && !WS.stopped) {             // empty, errored or dropped: retry once on Auto
+  const unreachable = () => once.err instanceof TypeError;       // fetch could not reach the server at all
+  if (!got && !WS.stopped && !unreachable()) {             // empty, errored or dropped: retry once on Auto
     _voiceStreamReset();
     renderWsMsg(at);
     got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project,
@@ -1419,7 +1643,9 @@ async function wsSend() {
     pending.stopped = true;
     if (!got) pending.content = '';
   } else if (!got) {
-    pending.content = 'No model could answer just now. Give it another go, or switch models under Models & keys.';
+    pending.content = unreachable()
+      ? 'Can’t reach AGX right now. Check that it is running, then press Regenerate to send this again.'
+      : 'No model could answer just now. Give it another go, or switch models under Models & keys.';
     pending.err = true;
   }
   pending.streaming = false;
@@ -1639,7 +1865,7 @@ AGX_URL=https://<this-machine>.ts.net AGX_TOKEN=<token> agx`],
         models and keys, so keep it private. Remote use goes over your tailnet (<code>bash tailnet.sh on</code>).</p>
     </section>
     <section class="api-card">
-      <div class="seg tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${API_TAB.cur === k}" aria-checked="${API_TAB.cur === k}" data-do="apiTab" data-tab="${k}">${l}</button>`).join('')}</div>
+      <div class="seg tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${API_TAB.cur === k}" data-do="apiTab" data-tab="${k}">${l}</button>`).join('')}</div>
       ${codeBlock(ex[API_TAB.cur][1], ex[API_TAB.cur][0])}
     </section>
     <div class="api-grid">
@@ -1717,10 +1943,11 @@ async function wsCall(btn, body, after) {
   await wsRefresh();
 }
 function closeMenu() {
-  const open = $$('#modemenu,#imgmenu').filter(m => !m.hidden);
+  const open = $$('#modemenu,#imgmenu,#chatmenu').filter(m => !m.hidden);
   if (!open.length) return;
   open.forEach(m => { m.hidden = true; });
   $('#cmode').setAttribute('aria-expanded', 'false');
+  $('#chatmore').setAttribute('aria-expanded', 'false');
 }
 function toggleKeys() {
   const open = $('#keyspanel').hidden;
@@ -2680,13 +2907,39 @@ const DO = {
   pickImage() { $('#wsfile').click(); },
   unattach,
   newChat,
-  delChat(btn) {
-    const id = btn.dataset.id;
-    post({action: 'chat_delete', id}).catch(() => {});
-    CHATS = CHATS.filter(c => c.id !== id);
-    STORE.set('agx.chats', CHATS);
-    if (WS.id === id) newChat(); else renderSideChats();
+  delChat(btn) { deleteChat(btn.dataset.id); },
+  toggleChatMenu() {
+    const m = $('#chatmenu'), open = m.hidden;
+    closeMenu();
+    m.hidden = !open;
+    $('#chatmore').setAttribute('aria-expanded', String(open));
+    if (open) { $('.hm-item', m).focus(); }
   },
+  chatRename() {
+    closeMenu();
+    const c = CHATS.find(x => x.id === WS.id);
+    if (WS.busy) { toast('Wait for the reply first.', true); return; }
+    if (!c) return;
+    const b = $('#chattitle'), inp = document.createElement('input');
+    inp.className = 'title-in'; inp.value = c.title; inp.maxLength = 80; inp.setAttribute('aria-label', 'Chat name');
+    b.hidden = true; b.after(inp); inp.focus(); inp.select();
+    let done = false;
+    const end = save => {
+      if (done) return;
+      done = true;
+      const v = inp.value.trim().replace(/\s+/g, ' ');
+      inp.remove(); b.hidden = false;
+      if (save && v && v !== c.title) { c.title = v; saveChat(true); }
+    };
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { e.preventDefault(); end(true); $('#chatmore').focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); end(false); $('#chatmore').focus(); }
+    });
+    inp.addEventListener('blur', () => end(true));
+  },
+  chatExportMd() { closeMenu(); exportChat('md'); },
+  chatExportJson() { closeMenu(); exportChat('json'); },
+  chatDelete() { closeMenu(); if (WS.id) deleteChat(WS.id); },
   async copyMsg(btn) {
     const m = WS.log[+btn.dataset.i];
     try { await navigator.clipboard.writeText(m.content); toast('Copied'); }
@@ -2696,7 +2949,7 @@ const DO = {
     const art = btn.closest('.artifact'), view = $('.art-view', art);
     let code = ''; try { code = decodeURIComponent(escape(atob(art.dataset.code || ''))); } catch (e) { /* bad base64 */ }
     if (art.classList.contains('previewing')) {
-      view.innerHTML = `<pre><code>${esc(code)}</code></pre>`;
+      view.innerHTML = `<pre><code>${hl(code, art.dataset.hl)}</code></pre>`;
       art.classList.remove('previewing'); btn.textContent = 'Preview'; return;
     }
     const html = /<html[\s>]|<!doctype/i.test(code) ? code
@@ -2968,7 +3221,7 @@ const DO = {
 };
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-act],[data-do],[data-file]');
-  if (!e.target.closest('#modemenu,#imgmenu,#cmode')) closeMenu();
+  if (!e.target.closest('#modemenu,#imgmenu,#cmode,#chatmenu,#chatmore')) closeMenu();
   if (!t || t.disabled) return;
   const holder = t.closest('[data-p]');
   const p = holder ? holder.dataset.p : null;
@@ -2993,6 +3246,9 @@ document.addEventListener('keydown', e => {
   }
   if (e.key === 'Escape' && WS.ctrl) { e.preventDefault(); stopGen(); return; }
   const typing = e.target.closest && e.target.closest('input,textarea,select,[contenteditable]');
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'z' || e.key === 'Z') && (!typing || typing.value === '') && toast._undo) {    // a field with text keeps its own undo
+    e.preventDefault(); toast._undo(); return;
+  }
   if (e.key === '/' && !typing && VIEW === 'chat' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); $('#wsq').focus(); return; }
   if (e.key === '?' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openModal('m-keys'); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'O' || e.key === 'o')) { e.preventDefault(); newChat(); return; }
@@ -3003,6 +3259,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape') {
+    if (!$('#chatmenu').hidden) { closeMenu(); $('#chatmore').focus(); return; }
     if (!$('#modemenu').hidden || !$('#imgmenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
     if ($$('.modal').some(m => !m.hidden)) { closeModal(); return; }
     if (!$('#keyspanel').hidden) { toggleKeys(); return; }
@@ -3114,11 +3371,13 @@ async function tick() {
     if (VIEW !== 'remote' && tick.n % 3 === 0) rcList();
     if (VIEW !== 'phone' && tick.n % 8 === 1) phFetch();      // the sidebar dot + home line, every ~30 s
     if (VIEW === 'remote' && tick.n % 2 === 0) { const had = RCS.list.length; rcList().then(l => { if (l.length !== had) rcLoad(); }); }
+    if ($('#live').className === 'live off') toast('Back online.');       // said once, when the connection returns
     $('#live').className = 'live on';
     bootDone();
     setText($('#sub'), 'Live · ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}));
     $('#railhud').dataset.tip = 'Live · updated ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
   } catch (e) {
+    if ($('#live').className === 'live on') toast('Lost the connection to AGX. Retrying…', true);     // said once, when it drops
     $('#live').className = 'live off';
     setText($('#sub'), 'Lost the dashboard. Retrying…');
     $('#railhud').dataset.tip = 'Lost the dashboard. Retrying…';
@@ -3150,6 +3409,7 @@ function applyLook() {
   const accent = LOOK.accent === 'wall' && !LOOK.wallAcc ? 'mono' : LOOK.accent;
   const vars = Object.assign({}, accent === 'mono' ? MONO : accent === 'term' ? TERMV : toneVars(accent === 'wall' ? '#' + LOOK.wallAcc : LOOK.hex));
   if (hasWall) vars['--wallimg'] = `url("/wall.jpg?v=${LOOK.wallV}")`;
+  if (hasWall) wallTone(`/wall.jpg?v=${LOOK.wallV}`); else delete d.dataset.wall;
   if (LOOK.wallTint) vars['--tint'] = '#' + LOOK.wallTint;
   ['--wallimg', '--tint', ...Object.keys(MONO)].forEach(k => { if (!(k in vars)) d.style.removeProperty(k); });
   Object.entries(vars).forEach(([k, v]) => d.style.setProperty(k, v));
@@ -3177,6 +3437,22 @@ function renderLook() {
     + Object.entries(ACCENTS).map(([c, name]) => sw('hex', c, name)).join('')
     + `<label class="sw pick${custom ? ' on' : ''}" style="--c:${esc(LOOK.hex)}" data-tip="Your own colour">
         <input type="color" id="acccustom" value="${esc(LOOK.hex)}" aria-label="Your own accent colour"><i>${ic('plus')}</i></label>`);
+}
+// A bright wallpaper shows through the glass enough to make grey text unreadable, so the panels get a
+// darker scrim for it (and only for it). Judged on a tiny copy: the 80th percentile of the pixels' brightness.
+function wallTone(src) {
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas'); c.width = 32; c.height = 18;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0, 32, 18);
+    const px = g.getImageData(0, 0, 32, 18).data, lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    const lum = [];
+    for (let i = 0; i < px.length; i += 4) lum.push(0.2126 * lin(px[i]) + 0.7152 * lin(px[i + 1]) + 0.0722 * lin(px[i + 2]));
+    lum.sort((a, b) => a - b);
+    if (lum[Math.floor(lum.length * 0.8)] > 0.35) document.documentElement.dataset.wall = 'bright';
+    else delete document.documentElement.dataset.wall;
+  };
+  img.src = src;
 }
 async function loadWall() {
   const j = await post({action: 'ws_wall'}).catch(() => null);
@@ -3254,13 +3530,14 @@ function hudRender() {
       el.innerHTML = `<div class="g-ring"><i class="g-arc"></i><b></b></div><p class="g-l">${ic(g.icon)}<span></span></p><p class="g-s"></p>`;
       box.appendChild(el);
     }
-    el.style.setProperty('--v', Math.round(g.v));
-    el.dataset.st = g.st;
-    el.classList.toggle('charging', !!g.live);
+    const v = String(Math.round(g.v)), label = `${g.label} ${g.val}${g.unit}, ${g.sub}`;
+    if (el.style.getPropertyValue('--v') !== v) el.style.setProperty('--v', v);      // a refresh that changes nothing writes nothing
+    if (el.dataset.st !== g.st) el.dataset.st = g.st;
+    if (el.classList.contains('charging') !== !!g.live) el.classList.toggle('charging', !!g.live);
     gaugeNum(el, g);
     setText($('.g-l span', el), g.label);
     setText($('.g-s', el), g.sub);
-    el.setAttribute('aria-label', `${g.label} ${g.val}${g.unit}, ${g.sub}`);
+    if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
   });
   const m = d.media, vol = d.volume || {}, playing = m && m.status === 'Playing', art = m && m.title && m.art;
   $('#hsound').classList.toggle('playing', !!playing);
@@ -3337,16 +3614,41 @@ function hudSide() {
       <p><i class="lamp ${tg.online ? 'ok' : tg.token ? 'warn' : ''}"></i>Telegram<span>${p ? esc(tg.online ? tg.bot || 'online' : tg.token ? 'not running' : 'no bot') : '…'}</span></p>
     </div>`);
 }
+// A block of code or output that scrolls must be reachable from the keyboard, or its far end cannot be read
+// without a mouse. Checked a moment after the page changes, only for blocks that really overflow.
+const FOCUSABLE = 'a[href],button,input,select,textarea,summary,[tabindex]:not([tabindex="-1"])';
+function fixScrollers() {
+  $$('pre, code, .vscroll, .mdtable').forEach(p => {
+    if (p.hasAttribute('tabindex') || !p.clientWidth) return;
+    if ([...p.querySelectorAll(FOCUSABLE)].some(e => !e.disabled && e.offsetParent !== null)) return;   // something inside already takes the keyboard in
+    if (p.scrollWidth > p.clientWidth + 1 || p.scrollHeight > p.clientHeight + 1) p.tabIndex = 0;
+  });
+}
+fixScrollers.later = () => { clearTimeout(fixScrollers.t); fixScrollers.t = setTimeout(fixScrollers, 300); };
+new MutationObserver(fixScrollers.later).observe(document.body, {childList: true, subtree: true});
+addEventListener('resize', fixScrollers.later);
+addEventListener('hashchange', fixScrollers.later);
+// 24-hour time that reads 00:05 just after midnight in every locale (hour12:false can give 24:05).
+const HM = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
 function deckClock() {
   const now = new Date();
-  rollText($('#hclock'), now.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}));
+  rollText($('#hclock'), now.toLocaleTimeString([], HM));
   rollText($('#hsec'), String(now.getSeconds()).padStart(2, '0'));
   setText($('#hdate'), now.toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}));
 }
-deckClock();
-setInterval(() => { if (deckOn()) deckClock(); }, 1000);
+// Tick on the second, not every 1000 ms from whenever the page loaded: an interval runs up to
+// a second behind the system clock (the bar's clock flips first) and drifts when the page is busy.
+function msToNext(unit) { return unit - Date.now() % unit + 8; }
+(function deckTick() {
+  if (deckOn()) deckClock();
+  clearTimeout(deckTick.t); deckTick.t = setTimeout(deckTick, msToNext(1000));
+})();
 setInterval(() => { if (deckOn()) hudFetch(); }, 5000);
-document.addEventListener('visibilitychange', () => { if (deckOn()) { deckClock(); hudFetch(); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  clockTick();                                 // timers in a hidden tab are throttled: catch up at once
+  if (deckOn()) { deckClock(); hudFetch(); }
+});
 
 async function hudDo(body, done) {
   const j = await post(Object.assign({action: 'ws_computer_do'}, body)).catch(e => ({ok: false, msg: String(e)}));
@@ -3386,7 +3688,7 @@ Object.assign(DO, {
 // Drop files anywhere (or pick them with +). Pictures attach as the image;
 // text, code and PDFs are read and go to the model with your message, and
 // show as chips on it. A PDF's text is pulled out on the server (pdftotext).
-const FILE_CHARS = 60000;
+const FILE_CHARS = 18000;          // a file and the question together must fit one message (LIM.msg)
 const TEXT_EXT = /\.(txt|md|markdown|rst|py|ipynb|java|kt|kts|scala|c|h|cc|cpp|hpp|cs|go|rs|rb|php|pl|lua|swift|dart|r|m|js|mjs|cjs|ts|tsx|jsx|vue|svelte|json|jsonl|ya?ml|toml|ini|cfg|conf|env|properties|sh|bash|zsh|fish|ps1|bat|sql|html?|css|scss|less|xml|svg|csv|tsv|log|diff|patch|tex|gradle|dockerfile|makefile|cmake|srt|vtt)$/i;
 const fsize = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n >= 1e3 ? Math.round(n / 1e3) + ' KB' : n + ' B';
 WS.files = [];
@@ -4367,21 +4669,35 @@ const FX = {on: false, dust: [], bits: []};      // the opening's particles (fxS
     BOOT.hi = hi;
   }
   if (STILL) BOOT.min = 300;
-  // the ring: 60 ticks, a longer one every five, like the gauges on the home deck
+  // the ring: 60 ticks, a longer one every five, like the gauges on the home deck; a quarter each
+  // for the four checks, clockwise from twelve
   $('#bootticks').innerHTML = Array.from({length: 60}, (_, i) =>
-    `<line${i % 5 ? '' : ' class="mj"'} x1="0" y1="${i % 5 ? -88 : -84}" x2="0" y2="-96" transform="rotate(${i * 6})" style="--i:${i}"/>`).join('');
-  (function hud() {                           // the clock and how long this boot has taken, in the corners
-    if (BOOT.done) return;
-    setText($('#boott'), `${(performance.now() / 1000).toFixed(2)} s`);
-    setText($('#bootclock'), new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false}));
-    requestAnimationFrame(hud);
-  })();
-  fxStart(!seen);
-  floorStart();
-  if (!BOOT.fx && BOOT.hi) setTimeout(() => decode($('#boothi'), BOOT.hi), 950);
+    `<line${i % 5 ? '' : ' class="mj"'} data-q="${i / 15 | 0}" x1="0" y1="${i % 5 ? -88 : -84}" x2="0" y2="-96" transform="rotate(${i * 6})" style="--i:${i};--j:${i % 15}"/>`).join('');
   b.addEventListener('click', bootLeave);
   document.addEventListener('keydown', bootLeave, {once: true});
+  // Start on the first frame that is really on screen (the second animation frame), so a slow first
+  // paint can't eat the opening: its CSS (held by .boot:not(.go)) and its canvases share one clock.
+  requestAnimationFrame(() => requestAnimationFrame(() => bootGo(b, seen)));
 })();
+function bootGo(b, seen) {
+  if (BOOT.done || BOOT.go) return;
+  BOOT.go = true;
+  BOOT.t0 = Date.now();
+  b.classList.add('go');                     // also switches off the CSS 7 s fail-safe (for when app.js never runs)
+  let last = 0;
+  (function hud(now) {                        // the clock and how long this boot has taken, in the corners
+    if (BOOT.done) return;
+    if (now - last >= 33) {                   // ~30 updates a second is plenty for text (240 Hz screens)
+      last = now;
+      setText($('#boott'), `${(performance.now() / 1000).toFixed(2)} s`);
+      setText($('#bootclock'), new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'}));
+    }
+    requestAnimationFrame(hud);
+  })(performance.now());
+  fxStart(!seen);
+  if (!BOOT.fx && BOOT.hi) setTimeout(() => decode($('#boothi'), BOOT.hi), 950);
+  setTimeout(bootLeave, 4800);               // never hold the page hostage (counted from the first frame)
+}
 const GLYPHS = '▚▞▘▝▖▗▙▟01';
 function decode(el, text) {
   clearInterval(el._t);
@@ -4399,9 +4715,21 @@ function bootLine(k, text, state) {
   li.dataset.v = text;
   li.dataset.state = state || 'ok';
   decode($('b', li), text);
+  bootQuarter(li, state || 'ok');
   const all = $$('.boot-log li'), n = all.filter(l => l.dataset.v).length;
   const warn = all.filter(l => l.dataset.state === 'warn' || l.dataset.state === 'bad').length;
   setText($('#bootn'), n < all.length ? `${n} of ${all.length} checked` : warn ? plural(warn, 'warning') : 'All clear');
+}
+// A check's answer lights its quarter of the ring, in its colour, once the ring's first sweep has
+// passed (1.3 s from the first frame), so the ring fills in order as the answers come in.
+function bootQuarter(li, state) {
+  const q = $$('.boot-log li').indexOf(li);
+  if (q < 0) return;
+  const wait = BOOT.go ? Math.max(0, 1300 - (Date.now() - BOOT.t0)) : 1300;
+  setTimeout(() => {
+    if (BOOT.done) return;
+    $$(`#bootticks line[data-q="${q}"]`).forEach(l => { l.dataset.s = state; });
+  }, wait);
 }
 function bootHost(host) {
   if (!BOOT.done && host) setText($('#boothost'), host);
@@ -4411,7 +4739,7 @@ function bootDone() {                        // the first data is in: leave once
   BOOT.waiting = true;
   (function wait() {
     const t = Date.now() - BOOT.t0, full = $$('.boot-log li').every(li => li.dataset.v);
-    if (t >= BOOT.min && (full || BOOT.quick || t >= 3800)) bootLeave(); else setTimeout(wait, 120);
+    if (BOOT.go && t >= BOOT.min && (full || BOOT.quick || t >= 3800)) bootLeave(); else setTimeout(wait, 120);
   })();
 }
 function bootLeave() {
@@ -4423,23 +4751,30 @@ function bootLeave() {
   if (!STILL && bootPixels(b, ms)) {
     fxShatter();
     b.classList.add('leave');
-    setTimeout(() => { document.body.classList.add('arrive'); gaugesArrive(); }, 60);
+    setTimeout(() => { document.body.classList.add('arrive'); }, 60);
     setTimeout(() => { FX.on = false; b.remove(); }, ms + 40);
     setTimeout(() => document.body.classList.remove('arrive'), ms + 1700);
     return;
   }
   b.classList.add('out');
   document.body.classList.add('arrive');
-  setTimeout(() => { b.remove(); document.body.classList.remove('arrive'); }, 900);
+  setTimeout(() => { FX.on = false; b.remove(); document.body.classList.remove('arrive'); }, 900);
 }
-// The way out: the black (with the wallpaper's tint in the middle, as the CSS
-// paints it) becomes blocks on a canvas, and they break away from the ring
-// outwards, each flashing the accent and shrinking as it goes.
+// The opening's full-screen canvases: sharp, but never more than ~2.1 megapixels each. At 2560x1440
+// and 240 Hz the full device resolution costs the GPU far more than the particles need.
+function fxDpr(W, H) { return Math.max(1, Math.min(devicePixelRatio || 1, 2, Math.sqrt(2.1e6 / (W * H)))); }
+// On screens faster than ~180 Hz (gaming laptops run 240) the canvases draw every other frame, 120 a second: their
+// motion is timed, not counted in frames, so nothing slows. 60-165 Hz screens draw every frame.
+const FX_MS = 5.5;
+// The way out: the black (with the wallpaper's tint in the middle, as the CSS paints it) becomes
+// blocks on a canvas, the same blocks as the dot lattice. The ring opens like an iris: the blocks
+// inside it go first, then the edge travels outwards, each block flashing the accent and
+// shrinking as it goes.
 function bootPixels(b, ms) {
   const cv = $('#bootpx'), ctx = cv && cv.getContext && cv.getContext('2d');
   const core = $('.boot-core');
   if (!ctx || !core) return false;
-  const W = innerWidth, H = innerHeight, B = W <= 700 ? 18 : 26, dpr = Math.min(2, devicePixelRatio || 1);
+  const W = innerWidth, H = innerHeight, B = W <= 700 ? 18 : 26, dpr = fxDpr(W, H);
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
   ctx.scale(dpr, dpr);
   const color = (k, d) => {               // the canvas turns any CSS colour into #rrggbb
@@ -4452,13 +4787,14 @@ function bootPixels(b, ms) {
     const f = 0.7 * (1 - i / (LV - 1));
     return `rgb(${(n >> 16) * f | 0},${(n >> 8 & 255) * f | 0},${(n & 255) * f | 0})`;
   });
-  const r = core.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-  const far = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy));
+  const r = core.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2, ring = r.width * 0.48;
+  const far = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy)) - ring;
   const cells = [], byShade = shade.map(() => []);
   for (let y = 0; y < H; y += B) for (let x = 0; x < W; x += B) {
     const mx = x + B / 2, my = y + B / 2;
     const e = Math.hypot((mx - W / 2) / (0.6 * W), (my - H / 2) / (0.55 * H)) / 0.75;
-    const c = {x, y, d: Math.hypot(mx - cx, my - cy) / far * 0.8 + Math.random() * 0.2, a: 0.35 + Math.random() * 0.65};
+    const c = {x, y, d: Math.max(0, Math.hypot(mx - cx, my - cy) - ring) / far * 0.8 + Math.random() * 0.2,
+      a: 0.35 + Math.random() * 0.65};
     cells.push(c);
     byShade[Math.min(LV - 1, e * (LV - 1) | 0)].push(c);
   }
@@ -4477,7 +4813,7 @@ function bootPixels(b, ms) {
       const k = (th - c.d) / EDGE;
       if (k <= 0 || k >= 1) continue;
       const z = B * (1 - k * 0.75), o = (B - z) / 2;
-      ctx.globalAlpha = (1 - k) * c.a;
+      ctx.globalAlpha = (1 - k) * c.a * 0.4;
       ctx.fillRect(c.x + o + 1, c.y + o + 1, z - 2, z - 2);
     }
     ctx.globalAlpha = 1;
@@ -4486,63 +4822,23 @@ function bootPixels(b, ms) {
   b.classList.add('px');                      // the canvas has the black now
   return true;
 }
-// The opening's particles, on #bootfx above everything. Pixel dust drifts out
-// of the middle like a slow starfield. AGX is built from flying pixels: the
-// real glyphs are drawn once on a hidden canvas and every filled cell of a
-// grid becomes a pixel's landing spot, so they land exactly where the crisp
-// letters then lock in (.lock). On the way out the letters shatter into those
-// pixels again and the dust jumps to warp.
-// The floor of the opening, on #bootpx under everything: a grid that runs
-// from the bottom of the screen to a horizon just under the ring, its cross
-// lines streaming towards you, with a glow where it meets the dark. The
-// pixels take this canvas over on the way out.
-function floorStart() {
-  const cv = $('#bootpx'), ctx = cv && cv.getContext && cv.getContext('2d'), core = $('.boot-core');
-  if (!ctx || !core || STILL || BOOT.quick || innerHeight < 620) return;
-  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const r = core.getBoundingClientRect(), cx = r.left + r.width / 2, hy = r.top + r.height * 0.86;
-  const n = parseInt(fxTones(ctx)[0].slice(1), 16), rgb = `${n >> 16},${n >> 8 & 255},${n & 255}`;
-  const sb = Math.max(70, W / 18), t0 = performance.now(), DEPTH = 26;
-  (function frame(now) {
-    if (BOOT.done) return;
-    const t = (now - t0) / 1000, k = Math.min(1, Math.max(0, (t - 0.15) / 1.3));
-    ctx.clearRect(0, 0, W, H);
-    const glow = ctx.createRadialGradient(cx, hy, 0, cx, hy, W * 0.45);
-    glow.addColorStop(0, `rgba(${rgb},${0.16 * k})`);
-    glow.addColorStop(1, `rgba(${rgb},0)`);
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, hy, W, H - hy);
-    const fade = ctx.createLinearGradient(0, H, 0, hy);
-    fade.addColorStop(0, `rgba(${rgb},${0.34 * k})`);
-    fade.addColorStop(0.55, `rgba(${rgb},${0.16 * k})`);
-    fade.addColorStop(1, `rgba(${rgb},0)`);
-    ctx.strokeStyle = fade;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = -Math.ceil(W / sb) * 3; i <= Math.ceil(W / sb) * 3; i++) { ctx.moveTo(cx + i * sb, H); ctx.lineTo(cx, hy); }
-    const phase = (t * 0.9) % 1;                // the cross lines come towards you
-    for (let z = DEPTH; z >= 1; z--) {
-      const y = hy + (H - hy) / (z - phase + 1);
-      ctx.moveTo(0, y); ctx.lineTo(W, y);
-    }
-    ctx.stroke();
-    ctx.fillStyle = `rgba(${rgb},${0.55 * k})`;  // the horizon itself, a hairline
-    ctx.fillRect(cx - W * 0.32, hy - 0.5, W * 0.64, 1);
-    requestAnimationFrame(frame);
-  })(t0);
-}
+// The opening's particles, on #bootfx above everything. A few motes glow and fade on the
+// points of the dot lattice behind (the same grid the black breaks into on the way out). AGX is
+// built from pixels that gather from that lattice: the real glyphs are drawn once on a hidden
+// canvas and every filled cell of a grid becomes a pixel's landing spot, so they land exactly
+// where the crisp letters then lock in (.lock). On the way out the word breaks back into those
+// pixels, which drift out from the middle and fade.
 function fxStart(assemble) {
   const b = $('#boot'), cv = $('#bootfx'), ctx = cv && cv.getContext && cv.getContext('2d');
   if (!ctx || STILL || !b) return;
-  const W = innerWidth, H = innerHeight, dpr = Math.min(2, devicePixelRatio || 1);
+  const W = innerWidth, H = innerHeight, dpr = fxDpr(W, H);
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
   ctx.scale(dpr, dpr);
   const r = $('.boot-core').getBoundingClientRect();
-  Object.assign(FX, {on: true, ctx, W, H, cx: r.left + r.width / 2, cy: r.top + r.height / 2, hole: r.width * 0.42,
-    far: Math.hypot(W, H) / 2, t0: performance.now(), last: 0, warp: 0, leave: 0, tones: fxTones(ctx)});
-  FX.dust = Array.from({length: W < 700 ? 80 : 160}, () => fxDust(true));
+  Object.assign(FX, {on: true, ctx, W, H, cx: r.left + r.width / 2, cy: r.top + r.height / 2, hole: r.width * 0.55,
+    far: Math.hypot(W, H) / 2, t0: performance.now(), last: 0, leave: 0, tones: fxTones(ctx),
+    B: parseFloat(getComputedStyle(b).getPropertyValue('--px')) || 26});
+  FX.dust = Array.from({length: W < 700 ? 36 : 72}, () => fxMote(Math.random() * 1.2));
   requestAnimationFrame(fxFrame);
   if (!assemble) return;
   BOOT.fx = true;
@@ -4572,10 +4868,11 @@ function fxFont() {
   const cs = getComputedStyle(sp);
   return `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
 }
-function fxDust(anywhere) {                   // a mote somewhere on its way out from the ring
-  const a = Math.random() * Math.PI * 2;
-  return {a, d: FX.hole + (anywhere ? Math.random() * FX.far : Math.random() * 40), v: 14 + Math.random() * 34,
-    s: Math.random() < 0.85 ? 1.2 : 2, o: 0.12 + Math.random() * 0.4, c: Math.random() < 0.7 ? 0 : 2};
+function fxSnap(v) { return Math.floor(v / FX.B) * FX.B + FX.B / 2; }   // the middle of a lattice cell
+function fxMote(at) {                         // a lattice point that glows and fades, more of them near the ring
+  const a = Math.random() * Math.PI * 2, d = FX.hole + Math.random() ** 1.7 * FX.far * 0.85;
+  return {x: fxSnap(FX.cx + Math.cos(a) * d), y: fxSnap(FX.cy + Math.sin(a) * d * 0.8), t: at, dur: 1.4 + Math.random() * 1.6,
+    s: Math.random() < 0.8 ? 2 : 3, o: 0.18 + Math.random() * 0.4, c: Math.random() < 0.75 ? 1 : 2};
 }
 function fxSample() {                         // the landing spots: one per filled grid cell of the real glyphs
   const mark = $('.boot-mark'), spans = $$('.boot-mark span');
@@ -4597,20 +4894,20 @@ function fxBits({pts, g}, at) {               // pixels that fly in from everywh
   const xs = pts.map(p => p[0]), x0 = Math.min(...xs), span = Math.max(1, Math.max(...xs) - x0);
   FX.g = g;
   FX.bits = pts.map(([tx, ty]) => {
-    const a = Math.random() * Math.PI * 2, d = FX.far * (0.35 + Math.random() * 0.75);
-    return {tx, ty, sx: FX.cx + Math.cos(a) * d, sy: FX.cy + Math.sin(a) * d * 0.7,
-      t: at + (tx - x0) / span * 0.22 + Math.random() * 0.12, dur: 0.45 + Math.random() * 0.2,
-      c: Math.random() < 0.7 ? 0 : Math.random() < 0.67 ? 1 : 2, o: 0.55 + Math.random() * 0.45};
+    const a = Math.random() * Math.PI * 2, d = FX.hole * 0.9 + Math.random() ** 0.8 * FX.far * 0.75;
+    return {tx, ty, sx: fxSnap(FX.cx + Math.cos(a) * d), sy: fxSnap(FX.cy + Math.sin(a) * d * 0.75),
+      t: at + (tx - x0) / span * 0.25 + Math.random() * 0.15, dur: 0.55 + Math.random() * 0.2,
+      c: Math.random() < 0.6 ? 2 : Math.random() < 0.75 ? 1 : 0, o: 0.6 + Math.random() * 0.4};
   });
 }
-function fxShatter() {                        // the letters break into pixels and the dust jumps to warp
+function fxShatter() {                        // the word breaks back into its pixels, which drift out and fade
   if (!FX.on) return;
   if (!FX.bits.length) { const g = fxSample(); if (g) fxBits(g, 0); }
   if (!FX.bits.length) return;
   const now = (performance.now() - FX.t0) / 1000;
   FX.bits.forEach(p => {
-    const dx = p.tx - FX.cx, dy = p.ty - FX.cy, a = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.9;
-    const v = 320 + Math.random() * 1300;
+    const dx = p.tx - FX.cx, dy = p.ty - FX.cy, a = Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.6;
+    const v = 260 + Math.random() * 760;
     Object.assign(p, {vx: Math.cos(a) * v, vy: Math.sin(a) * v, x: p.tx, y: p.ty, bt: now});
   });
   FX.lockAt = null;
@@ -4618,73 +4915,70 @@ function fxShatter() {                        // the letters break into pixels a
 }
 function fxFrame(now) {
   if (!FX.on) return;
+  if (FX.last && now - FX.last < FX_MS) { requestAnimationFrame(fxFrame); return; }
   const ctx = FX.ctx, dt = FX.last ? Math.min(0.05, (now - FX.last) / 1000) : 0, t = (now - FX.t0) / 1000;
   FX.last = now;
-  const leaving = BOOT.done;
-  if (leaving) { FX.leave += dt; FX.warp = Math.min(1, FX.warp + dt / 0.35); }
-  const fade = leaving ? Math.max(0, 1 - FX.leave / 0.6) : 1;
+  if (BOOT.done) FX.leave += dt;
+  const fade = BOOT.done ? Math.max(0, 1 - FX.leave / 0.45) : Math.min(1, t / 0.6);
   ctx.clearRect(0, 0, FX.W, FX.H);
   ctx.globalCompositeOperation = 'lighter';
-  ctx.lineCap = 'butt';
-  for (const p of FX.dust) {                  // the dust: faster the further out, a streak at warp
-    const speed = p.v * (1 + p.d / 260) * (1 + FX.warp * FX.warp * 40);
-    const d0 = p.d;
-    p.d += speed * dt;
-    if (p.d > FX.far * 1.2) { Object.assign(p, fxDust(false)); continue; }
-    const cos = Math.cos(p.a), sin = Math.sin(p.a), tail = Math.max(p.s, (p.d - d0) * (leaving ? 2.2 : 1));
-    ctx.globalAlpha = p.o * Math.min(1, (p.d - FX.hole) / 120) * fade * (1 + FX.warp);
-    ctx.strokeStyle = FX.tones[p.c];
-    ctx.lineWidth = p.s;
-    ctx.beginPath();
-    ctx.moveTo(FX.cx + cos * (p.d - tail), FX.cy + sin * (p.d - tail));
-    ctx.lineTo(FX.cx + cos * p.d, FX.cy + sin * p.d);
-    ctx.stroke();
+  for (const m of FX.dust) {                  // the motes: each glows up and fades on its lattice point
+    const k = (t - m.t) / m.dur;
+    if (k >= 1) { if (!BOOT.done) Object.assign(m, fxMote(t + Math.random() * 0.8)); continue; }
+    if (k <= 0) continue;
+    const o = Math.sin(Math.PI * k) * m.o * fade;
+    if (o < 0.01) continue;
+    ctx.globalAlpha = o;
+    ctx.fillStyle = FX.tones[m.c];
+    ctx.fillRect(m.x - m.s / 2, m.y - m.s / 2, m.s, m.s);
   }
-  const g = FX.g || 3, settle = FX.lockAt ? Math.max(0, 1 - (now - FX.lockAt) / 350) : 1;
-  const ease = k => 1 - (1 - k) ** 3;
+  const g = FX.g || 3, settle = FX.lockAt ? Math.max(0, 1 - (now - FX.lockAt) / 320) : 1;
+  const ease = k => 1 - (1 - k) ** 3, cl = k => Math.min(1, Math.max(0, k));
   for (const p of FX.bits) {
-    let x, y, x0, y0, o = p.o;
-    if (p.vx != null) {                       // shattering
-      const k = t - p.bt;
-      x = p.tx + p.vx * k; y = p.ty + p.vy * k; x0 = x - p.vx * 0.022; y0 = y - p.vy * 0.022;
-      o *= Math.max(0, 1 - k / 0.7);
-    } else {                                  // flying in, then holding until the type takes over
-      const k = Math.min(1, Math.max(0, (t - p.t) / p.dur)), k0 = Math.min(1, Math.max(0, (t - 0.018 - p.t) / p.dur));
-      const e = ease(k), e0 = ease(k0);
+    let x, y, o = p.o, z = g - 0.6;
+    if (p.vx != null) {                       // released: out from the middle, slowing as it goes, fading
+      const k = t - p.bt, d = (1 - Math.exp(-k * 3.4)) / 3.4;
+      x = p.tx + p.vx * d; y = p.ty + p.vy * d;
+      o *= Math.max(0, 1 - k / 0.6);
+      z *= 1 + k * 0.8;
+    } else {                                  // gathering: out of nothing at a lattice point, into its cell
+      const k = cl((t - p.t) / p.dur);
+      if (k <= 0) continue;
+      const e = ease(k);
       x = p.sx + (p.tx - p.sx) * e; y = p.sy + (p.ty - p.sy) * e;
-      x0 = p.sx + (p.tx - p.sx) * e0; y0 = p.sy + (p.ty - p.sy) * e0;
-      const len = Math.hypot(x - x0, y - y0);
-      if (len > 34) { x0 = x - (x - x0) * 34 / len; y0 = y - (y - y0) * 34 / len; }   // a zip, not a line
-      o *= (k > 0 ? 1 : 0.25) * settle;
+      o *= Math.min(1, k * 4) * settle;
+      z *= 0.55 + 0.45 * e;
+      if (k < 1 && o > 0.02) {                // two fainter copies behind it: motion without lines
+        ctx.fillStyle = FX.tones[p.c];
+        for (const [lag, f] of [[0.07, 0.32], [0.14, 0.14]]) {
+          const e2 = ease(cl(k - lag)), x2 = p.sx + (p.tx - p.sx) * e2, y2 = p.sy + (p.ty - p.sy) * e2;
+          ctx.globalAlpha = o * f;
+          ctx.fillRect(x2 - z / 2, y2 - z / 2, z, z);
+        }
+      }
     }
     if (o <= 0.01) continue;
     ctx.globalAlpha = o;
-    if (Math.abs(x - x0) + Math.abs(y - y0) < 0.6) {
-      ctx.fillStyle = FX.tones[p.c];
-      ctx.fillRect(x - g / 2 + 0.3, y - g / 2 + 0.3, g - 0.6, g - 0.6);
-    } else {
-      ctx.strokeStyle = FX.tones[p.c];
-      ctx.lineWidth = g - 0.6;
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.lineTo(x, y);
-      ctx.stroke();
-    }
+    ctx.fillStyle = FX.tones[p.c];
+    ctx.fillRect(x - z / 2, y - z / 2, z, z);
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
+  if (BOOT.done && FX.leave > 0.75) { FX.on = false; return; }   // all faded: stop drawing
   requestAnimationFrame(fxFrame);
 }
-setTimeout(bootLeave, 4800);               // never hold the page hostage
+setTimeout(bootLeave, 9000);               // backstop if no frame ever comes (bootGo sets the real 4.8 s limit)
 function clockTick() {
-  setText($('#clock'), new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}));
+  setText($('#clock'), new Date().toLocaleTimeString([], HM));
 }
-clockTick();
-setInterval(clockTick, 10000);
-$('#chatq').addEventListener('input', renderSideChats);
+(function clockLoop() {                      // flip with the minute, not up to 10 s after it
+  clockTick();
+  setTimeout(clockLoop, msToNext(60000));
+})();
+$('#chatq').addEventListener('input', chatSearch);
 $('#chatq').addEventListener('keydown', e => {
   if (e.key === 'Enter') { const a = $('#sidepins a, #sidechats a'); if (a) { e.preventDefault(); go(a.getAttribute('href')); } }
-  if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ''; renderSideChats(); }
+  if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.stopPropagation(); e.target.value = ''; chatSearch(); }
 });
 $$('.side-sec[data-sec]').forEach(sec => {
   if (!STORE.get('agx.fold.' + sec.dataset.sec, false)) return;
@@ -4783,7 +5077,7 @@ function rollText(el, text) {
 // A number that counts to its new value instead of jumping (from 0 as the page arrives).
 function countTo(s, from, to, ms = 1000, wait = 0) {
   cancelAnimationFrame(s._raf);
-  if (STILL || from === to || document.hidden) { s.textContent = to; return; }
+  if (STILL || from === to || document.hidden) { if (s.textContent !== String(to)) s.textContent = to; return; }
   const t0 = performance.now() + wait;
   (function step(now) {
     const p = Math.min(1, Math.max(0, (now - t0) / ms));
@@ -4799,9 +5093,6 @@ function gaugeNum(el, g) {
   el._n = g.val;
 }
 $('#hsound').addEventListener('error', e => { if (e.target.matches('.np-art')) e.target.remove(); }, true);   // a cover that will not load
-function gaugesArrive() {                     // with the CSS sweep of the arcs as the app arrives
-  $$('#gauges .gauge').forEach((el, i) => { const s = $('.g-ring b span', el); if (s && el._n != null) countTo(s, 0, el._n, 1400, 400 + i * 50); });
-}
 
 // ---------------------------------------------------------------- AGX 3.0 Command Center (#/os)
 const OS = {d: null, tab: 'sup', ws: 'dev', plan: null, supRes: null, nlWf: null, inspectRun: null, events: [], sse: null, sseErrs: 0, cyberOut: '', devOut: '', resOut: '', memScope: ''};
@@ -4824,7 +5115,7 @@ function osConnectStream() {
     es.onopen = () => {
       OS.sseErrs = 0;
       const b = $('#oslive');
-      if (b) { b.hidden = false; b.textContent = 'STREAM LIVE'; }
+      if (b) { b.hidden = false; b.textContent = 'STREAM LIVE'; b.dataset.state = 'live'; }
     };
     es.addEventListener('snapshot', e => {
       try {
@@ -4837,7 +5128,7 @@ function osConnectStream() {
         const ev = JSON.parse(e.data || '{}');
         OS.events.push(ev);
         if (OS.events.length > 80) OS.events = OS.events.slice(-80);
-        if (VIEW === 'os' && ['supervisor.finish', 'supervisor.step_done', 'supervisor.awaiting_approval', 'supervisor.step_failed', 'supervisor.replan', 'workflow.approved', 'voice.session_error'].includes(ev.kind)) {
+        if (VIEW === 'os' && ['supervisor.tracked', 'supervisor.finish', 'supervisor.step_done', 'supervisor.awaiting_approval', 'supervisor.step_failed', 'supervisor.replan', 'workflow.approved', 'voice.session_error'].includes(ev.kind)) {
           osLoad(true);
         } else if (VIEW === 'os' && OS.tab === 'sup') {
           const el = $('#os-stream-box');
@@ -4851,7 +5142,7 @@ function osConnectStream() {
     es.onerror = () => {
       OS.sseErrs = (OS.sseErrs || 0) + 1;
       const b = $('#oslive');
-      if (b) { b.hidden = false; b.textContent = OS.sseErrs > 4 ? 'DISCONNECTED' : 'RECONNECTING'; }
+      if (b) { b.hidden = false; b.textContent = OS.sseErrs > 4 ? 'DISCONNECTED' : 'RECONNECTING'; b.dataset.state = 'trouble'; }
       if (VIEW !== 'os') osCloseStream();
     };
   } catch {}
@@ -4881,7 +5172,13 @@ async function osLoad(force) {
     if (Array.isArray(j.events) && (!OS.events.length || force)) OS.events = j.events.slice(-60);
     osRender();
   }
-  else if (!OS.d) setHTML($('#osbody'), '<p class="hint">Could not load Command Center data.</p>');
+  else if (!OS.d) {                          // say why, and offer the way out, instead of a dead end
+    const why = (j && (j.msg || j.error)) || 'the dashboard did not answer';
+    $('#osbody').removeAttribute('aria-busy');
+    setHTML($('#osbody'), `<section class="os-card"><h3>Command Center could not load</h3>
+      <p class="os-empty">${esc(why)}. Your agents and runs are not affected.</p>
+      <div class="os-row"><button class="btn sm" data-do="osRefresh">Try again</button></div></section>`);
+  }
 }
 
 function _dagHtml(dag) {
@@ -4927,12 +5224,14 @@ function osRender() {
   const d = OS.d;
   const body = $('#osbody');
   if (!body || !d) return;
+  body.removeAttribute('aria-busy');
   const gpu = (d.providers && d.providers.gpu) || (d.workspaces && d.workspaces.system && d.workspaces.system.gpu);
   const vramEl = $('#osvram');
   if (vramEl) {
     vramEl.hidden = false;
     vramEl.textContent = (d.providers && d.providers.offline_mode ? 'OFFLINE · ' : '')
       + (gpu ? `${gpu.vram_used_mb}/${gpu.vram_total_mb} MiB VRAM · ${gpu.temp_c}°C` : 'CPU mode');
+    vramEl.title = vramEl.textContent;           // the chip shortens on narrow screens
   }
 
   if (OS.tab === 'sup') {
@@ -4940,28 +5239,28 @@ function osRender() {
     const runs = d.runs || [];
     const evs = OS.events || [];
     const ahist = d.agent_history || [];
-    const planHtml = OS.plan ? `<div class="os-pills"><span class="os-pill ok">${esc(OS.plan.analysis.complexity)}</span>${(OS.plan.analysis.workspaces || []).map(w => `<span class="os-pill">${esc(w)}</span>`).join('')}${(OS.plan.gaps || []).map(g => `<span class="os-pill warn" title="${esc(g.message)}">gap: ${esc(g.kind)}</span>`).join('')}</div>${_dagHtml({nodes: (OS.plan.steps || []).map((s, i) => ({...s, col: i}))})}` : '';
+    const planHtml = OS.plan ? `<div class="os-pills"><span class="os-pill ok">${esc((OS.plan.analysis || {}).complexity || 'plan')}</span>${((OS.plan.analysis || {}).workspaces || []).map(w => `<span class="os-pill">${esc(w)}</span>`).join('')}${(OS.plan.gaps || []).map(g => `<span class="os-pill warn" title="${esc(g.message)}">gap: ${esc(g.kind)}</span>`).join('')}</div>${_dagHtml({nodes: (OS.plan.steps || []).map((s, i) => ({...s, col: i}))})}` : '';
     const activeInspect = OS.inspectRun || OS.supRes;
     setHTML(body, `
       <section class="os-card">
-        <h3>Central AI Supervisor <button class="btn sm" data-os="supRecover">Recover Interrupted</button></h3>
+        <h3>Supervisor <button class="btn sm" data-os="supRecover" title="Pick up runs that stopped when AGX did">Recover interrupted</button></h3>
         <div class="os-row">
-          <input class="os-in" id="os-sup-goal" placeholder="Describe a complex goal (adaptive DAG planning, gap detection, multi-agent verification)…">
-          <button class="btn sm" data-os="supPlan">Build Plan</button>
-          <button class="btn primary sm" data-os="supRun">Execute (Auto)</button>
+          <input class="os-in" id="os-sup-goal" aria-label="Goal for the supervisor" placeholder="Describe a goal: it is planned as steps, run across agents and checked">
+          <button class="btn sm" data-os="supPlan" title="Show the plan without running it">Plan only</button>
+          <button class="btn primary sm" data-os="supRun">Run</button>
         </div>
         ${planHtml}${_inspectRunHtml(activeInspect)}
       </section>
       <section class="os-card">
-        <h3>Live Operations Event Stream (${evs.length})</h3>
-        <div class="os-stream" id="os-stream-box">${evs.map(_evRowHtml).join('') || '<p class="hint">Waiting for live OS events…</p>'}</div>
+        <h3>Live events <small class="os-count">${evs.length}</small></h3>
+        <div class="os-stream" id="os-stream-box">${evs.map(_evRowHtml).join('') || '<p class="os-empty">Nothing yet. Plans, steps, approvals and results show up here as they happen.</p>'}</div>
       </section>
       <section class="os-card">
-        <h3>Specialist Agents (${ags.length})</h3>
-        <div class="os-row">
-          <input class="os-in" id="os-ag-id" placeholder="New custom agent id (e.g. rust_sec)" style="max-width:220px">
-          <select class="os-sel" id="os-ag-base">${ags.filter(a => !a.custom).map(a => `<option value="${esc(a.id)}">${esc(a.title)}</option>`).join('')}</select>
-          <button class="btn sm" data-os="agCreate">Create Agent</button>
+        <h3>Specialist agents <small class="os-count">${ags.length}</small></h3>
+        <div class="os-row os-form">
+          <input class="os-in" id="os-ag-id" aria-label="New agent id" placeholder="New agent id, e.g. rust_sec">
+          <label class="os-lbl">based on <select class="os-sel" id="os-ag-base">${ags.filter(a => !a.custom).map(a => `<option value="${esc(a.id)}">${esc(a.title)}</option>`).join('')}</select></label>
+          <button class="btn sm" data-os="agCreate">Create agent</button>
         </div>
         <div class="os-grid">${ags.map(a => `
           <div class="os-ag">
@@ -4977,8 +5276,8 @@ function osRender() {
           </div>`).join('')}
         </div>
       </section>
-      ${runs.length ? `<section class="os-card"><h3>Supervisor &amp; Workflow Runs (${runs.length})</h3>${runs.map(r => `<div class="os-item"><div class="os-item-main"><b>${esc(r.goal || r.run_id)}</b><small>${esc(r.status)} · ${r.completed_steps}/${r.total_steps} steps${r.pending_approval ? ` · awaiting: ${esc(r.pending_approval)}` : ''}</small></div><div class="os-row"><button class="btn sm" data-os="supInspect" data-id="${esc(r.run_id)}">Inspect</button>${r.status === 'awaiting_approval' ? `<button class="btn primary sm" data-os="supApprove" data-id="${esc(r.run_id)}" data-step="${esc(r.pending_approval || '')}">Approve</button>` : ''}${['paused', 'interrupted'].includes(r.status) ? `<button class="btn sm" data-os="supResume" data-id="${esc(r.run_id)}">Resume</button>` : ''}${['running', 'paused', 'awaiting_approval'].includes(r.status) ? `<button class="btn sm" data-os="supCancel" data-id="${esc(r.run_id)}">Cancel</button>` : ''}</div></div>`).join('')}</section>` : ''}
-      ${ahist.length ? `<section class="os-card"><h3>Recent Agent Execution History (${ahist.length})</h3><div class="os-stream">${ahist.slice(0, 20).map(h => `<div class="os-ev ${h.ok ? '' : 'error'}"><b>${esc(h.agent)}</b><span>${esc(h.task || h.run_id)} · ${h.duration_ms}ms · ${esc(h.model || 'local/default')}${h.error ? ' · ' + esc(h.error) : ''}</span></div>`).join('')}</div></section>` : ''}`);
+      ${runs.length ? `<section class="os-card"><h3>Runs <small class="os-count">${runs.length}</small></h3>${runs.map(r => `<div class="os-item"><div class="os-item-main"><b>${esc(r.goal || r.run_id)}</b><small>${esc(r.status)} · ${r.completed_steps}/${r.total_steps} steps${r.pending_approval ? ` · awaiting: ${esc(r.pending_approval)}` : ''}</small></div><div class="os-row"><button class="btn sm" data-os="supInspect" data-id="${esc(r.run_id)}">Inspect</button>${r.status === 'awaiting_approval' ? `<button class="btn primary sm" data-os="supApprove" data-id="${esc(r.run_id)}" data-step="${esc(r.pending_approval || '')}">Approve</button>` : ''}${['paused', 'interrupted', 'failed'].includes(r.status) ? `<button class="btn sm" data-os="supResume" data-id="${esc(r.run_id)}" title="${r.status === 'failed' ? 'Run the steps that failed again; finished steps are kept' : 'Carry on from the last saved step'}">${r.status === 'failed' ? 'Retry' : 'Resume'}</button>` : ''}${r.status === 'running' ? `<button class="btn sm" data-os="supPause" data-id="${esc(r.run_id)}" ${r.pause_requested ? 'disabled' : ''} title="Stops before the next step; the step running now finishes">${r.pause_requested ? 'Pausing…' : 'Pause'}</button>` : ''}${['running', 'paused', 'awaiting_approval'].includes(r.status) ? `<button class="btn sm" data-os="supCancel" data-id="${esc(r.run_id)}">Cancel</button>` : ''}</div></div>`).join('')}</section>` : ''}
+      ${ahist.length ? `<section class="os-card"><h3>Recent agent runs <small class="os-count">${ahist.length}</small></h3><div class="os-stream">${ahist.slice(0, 20).map(h => `<div class="os-ev ${h.ok ? '' : 'error'}"><b>${esc(h.agent)}</b><span>${esc(h.task || h.run_id)} · ${h.duration_ms}ms · ${esc(h.model || 'local/default')}${h.error ? ' · ' + esc(h.error) : ''}</span></div>`).join('')}</div></section>` : ''}`);
     return;
   }
 
@@ -4994,21 +5293,21 @@ function osRender() {
     if (OS.ws === 'dev') {
       const g = dev.git || {};
       inner = `<section class="os-card">
-        <h3>Development Workspace · ${esc(dev.root || '')}</h3>
+        <h3>Development <small class="os-path" title="${esc(dev.root || '')}">${esc(dev.root || '')}</small></h3>
         <div class="os-pills">
-          <span class="os-pill ok">branch: ${esc(g.branch || 'n/a')}</span>
-          <span class="os-pill">${(g.dirty_files || []).length} dirty</span>
+          ${g.is_git ? `<span class="os-pill ok">branch: ${esc(g.branch || 'detached')}</span>` : '<span class="os-pill">not a git repository</span>'}
+          ${g.is_git ? `<span class="os-pill${(g.dirty_files || []).length ? ' warn' : ''}">${(g.dirty_files || []).length} changed</span>` : ''}
           <span class="os-pill">${dev.files_count || 0} mapped files</span>
         </div>
         <div class="os-row">
-          <button class="btn sm" data-os="devTests">Run Sandboxed Tests (Approved)</button>
-          <a class="btn sm" href="#/computer">Open System HUD</a>
+          <button class="btn sm" data-os="devTests">Run tests in the sandbox</button>
+          <a class="btn sm" href="#/computer">Open the system HUD</a>
         </div>
         <pre class="os-pre">${esc(OS.devOut || (g.recent_commits || []).join('\n') + '\n\n' + (dev.repo_map_preview || ''))}</pre>
       </section>`;
     } else if (OS.ws === 'research') {
       inner = `<section class="os-card">
-        <h3>Research Workspace (${resNotes.length} notes)</h3>
+        <h3>Research (${resNotes.length} notes)</h3>
         <div class="os-row">
           <input class="os-in" id="os-res-url" placeholder="https://github.com/... or https://arxiv.org/... or topic title">
           <button class="btn sm" data-os="resFetch">Inspect URL</button>
@@ -5020,7 +5319,7 @@ function osRender() {
       </section>`;
     } else if (OS.ws === 'cyber') {
       inner = `<section class="os-card">
-        <h3>Cybersecurity &amp; Forensics Workbench (Authorized Scope)</h3>
+        <h3>Cyber &amp; forensics <small class="os-count">authorised scope only</small></h3>
         <div class="os-row">
           <input class="os-in" id="os-cy-val" placeholder="Paste string, hash, base64, hex, JWT, or local artifact path">
           <select class="os-sel" id="os-cy-op"><option value="b64d">Base64 Decode</option><option value="b64e">Base64 Encode</option><option value="hexd">Hex Decode</option><option value="hexe">Hex Encode</option><option value="urld">URL Decode</option><option value="rot13">ROT13</option><option value="jwt">JWT Decode</option></select>
@@ -5040,7 +5339,7 @@ function osRender() {
     } else {
       const tasks = pers.tasks || [];
       inner = `<section class="os-card">
-        <h3>Personal Workspace (${tasks.length} tasks)</h3>
+        <h3>Personal <small class="os-count">${tasks.length} tasks</small></h3>
         <div class="os-row">
           <input class="os-in" id="os-per-task" placeholder="Add a personal task or reminder…">
           <button class="btn primary sm" data-os="perAdd">Add Task</button>
@@ -5060,10 +5359,10 @@ function osRender() {
     const insp = nl && nl.inspection;
     setHTML(body, `
       <section class="os-card">
-        <h3>Natural-Language Workflow Builder</h3>
+        <h3>Describe a workflow</h3>
         <div class="os-row">
           <input class="os-in" id="os-wf-in" placeholder="e.g. Map codebase and run tests then write release notes">
-          <button class="btn sm" data-os="wfPlan">Generate &amp; Inspect</button>
+          <button class="btn sm" data-os="wfPlan">Draft it</button>
           ${nl ? '<button class="btn sm" data-os="wfSave">Save Template</button><button class="btn sm" data-os="wfApproveNl">Approve Gate</button><button class="btn primary sm" data-os="wfRunNl">Run Workflow</button>' : ''}
         </div>
         ${nl ? `<p class="hint">${esc(nl.description || '')}</p>
@@ -5071,7 +5370,7 @@ function osRender() {
           ${_dagHtml(nl.dag)}` : ''}
       </section>
       <section class="os-card">
-        <h3>Templates &amp; Saved Workflows</h3>
+        <h3>Templates and saved workflows</h3>
         ${tpls.map(t => `<div class="os-item"><div class="os-item-main"><b>${esc(t.name)}</b><small>${esc(t.description)} · trigger: ${esc(t.trigger)}</small></div><button class="btn sm" data-os="wfRunId" data-id="${esc(t.id)}">Run</button></div>`).join('')}
         ${saved.map(w => `<div class="os-item"><div class="os-item-main"><b>${esc(w.name)} (v${w.version || 1})</b><small>${(w.nodes || []).length} nodes · ${w.approved ? 'approved' : 'unapproved'}${w.schedule ? ` · ${esc(w.schedule)}` : ''}</small></div><div class="os-row">${!w.approved ? `<button class="btn sm" data-os="wfApprove" data-id="${esc(w.id)}">Approve</button>` : ''}<button class="btn sm" data-os="wfRunId" data-id="${esc(w.id)}">Run</button><button class="btn sm" data-os="wfDel" data-id="${esc(w.id)}">Del</button></div></div>`).join('')}
       </section>
@@ -5086,16 +5385,16 @@ function osRender() {
     const ctxs = d.task_contexts || [];
     setHTML(body, `
       <section class="os-card">
-        <h3>Proactive Intelligence <button class="btn sm" data-os="proToggle" data-on="${pcfg.enabled === false ? '1' : '0'}">${pcfg.enabled === false ? 'Enable' : 'Pause'} Monitor</button></h3>
+        <h3>Proactive suggestions <button class="btn sm" data-os="proToggle" data-on="${pcfg.enabled === false ? '1' : '0'}">${pcfg.enabled === false ? 'Turn on' : 'Pause'}</button></h3>
         ${(pro.suggestions || []).map(s => `<div class="os-item"><div class="os-item-main"><b><span class="os-pill ${esc(s.severity)}">${esc(s.kind)}</span> ${esc(s.title)}</b><small>${esc(s.detail)}${s.suggested_action ? ' · ' + esc(s.suggested_action) : ''}</small></div><button class="btn sm" data-os="proDismiss" data-id="${esc(s.id)}">Dismiss</button></div>`).join('') || '<p class="hint">No proactive alerts right now.</p>'}
       </section>
       <section class="os-card">
-        <h3>Scoped Project &amp; Session Memory (${mems.length} active · secret-scrubbed) <button class="btn sm" data-os="memSync">Sync Project Context</button></h3>
+        <h3>Memory <small class="os-count" title="Secrets are scrubbed before anything is stored">${mems.length} active</small> <button class="btn sm" data-os="memSync" title="Read the project's notes and files into memory again">Sync project</button></h3>
         <div class="os-row">
           <input class="os-in" id="os-mem-q" placeholder="Search or add memory…">
           <select class="os-sel" id="os-mem-sc"><option value="note">note</option><option value="preference">preference</option><option value="project">project</option><option value="agent">agent</option><option value="task">task</option></select>
           <button class="btn sm" data-os="memSearch">Search</button>
-          <button class="btn primary sm" data-os="memAdd">Save Memory</button>
+          <button class="btn primary sm" data-os="memAdd">Save</button>
         </div>
         ${mems.map(m => `<div class="os-item"><div class="os-item-main"><b><span class="os-pill">${esc(m.scope)}${m.subject ? ':' + esc(m.subject) : ''}</span> ${esc(m.content)}</b><small>hits: ${m.access_count || 0}</small></div><button class="btn sm" data-os="memDel" data-id="${m.id}">Delete</button></div>`).join('') || '<p class="hint">No memories match.</p>'}
       </section>
@@ -5113,8 +5412,8 @@ function osRender() {
   const auditRows = d.audit || [];
   setHTML(body, `
     <section class="os-card">
-      <h3>AI Providers, Hardware VRAM &amp; Circuit Health
-        <button class="btn sm ${provs.offline_mode ? 'primary' : ''}" data-os="toggleOffline">${provs.offline_mode ? 'Offline Mode: ON' : 'Offline Mode: OFF'}</button>
+      <h3>Providers and hardware
+        <button class="btn sm ${provs.offline_mode ? 'primary' : ''}" data-os="toggleOffline">${provs.offline_mode ? 'Offline: on' : 'Offline: off'}</button>
       </h3>
       <div class="os-pills">
         <span class="os-pill">Requests: ${usage.requests || 0}</span>
@@ -5127,14 +5426,14 @@ function osRender() {
         <input class="os-in" id="os-cp-id" placeholder="id (e.g. vllm)" style="max-width:130px">
         <input class="os-in" id="os-cp-url" placeholder="http://127.0.0.1:8000/v1">
         <input class="os-in" id="os-cp-mod" placeholder="model id">
-        <button class="btn sm" data-os="cpAdd">Add Endpoint</button>
+        <button class="btn sm" data-os="cpAdd">Add endpoint</button>
       </div>
     </section>
     <section class="os-card">
-      <h3>Voice Interface Configuration (Faster-Whisper + Kokoro-82M)
+      <h3>Voice (Faster-Whisper + Kokoro-82M)
         <div class="os-row">
-          <button class="btn sm" data-os="vcWarmup">Warmup Models</button>
-          <button class="btn sm" data-os="vcUnload">Unload Models</button>
+          <button class="btn sm" data-os="vcWarmup">Warm up</button>
+          <button class="btn sm" data-os="vcUnload">Unload</button>
         </div>
       </h3>
       <div class="os-pills">
@@ -5169,16 +5468,16 @@ function osRender() {
         <select class="os-sel" id="os-vc-lang">
           ${((vlists.languages) || ['en', 'auto']).map(l => `<option value="${esc(l)}" ${(vc.stt_language || 'en') === l ? 'selected' : ''}>Lang: ${esc(l)}</option>`).join('')}
         </select>
-        <button class="btn primary sm" data-os="vcSave">Save Voice Config</button>
+        <button class="btn primary sm" data-os="vcSave">Save</button>
       </div>
     </section>
     <section class="os-card">
-      <h3>MCP Servers (${mcpRows.length})</h3>
+      <h3>MCP servers <small class="os-count">${mcpRows.length}</small></h3>
       ${mcpRows.map(s => `<div class="os-item"><div class="os-item-main"><b>${esc(s.name)} (${s.enabled ? 'enabled' : 'disabled'})</b><small>${esc(s.command)} ${(s.args || []).join(' ')}</small></div><button class="btn sm" data-os="mcpToggle" data-id="${esc(s.name)}" data-on="${s.enabled ? '0' : '1'}">${s.enabled ? 'Disable' : 'Enable'}</button></div>`).join('') || '<p class="hint">No custom MCP servers configured in ~/.agx/mcp.json yet.</p>'}
     </section>
     <section class="os-card">
-      <h3>Security Audit Log (latest ${auditRows.length})</h3>
-      <pre class="os-pre">${esc(auditRows.map(e => `${e.time} [${e.risk}] ${e.actor}:${e.event} ok=${e.ok} ${JSON.stringify(e.detail)}`).join('\n') || '(no audit events yet)')}</pre>
+      <h3>Security audit log <small class="os-count">latest ${auditRows.length}</small></h3>
+      <pre class="os-pre">${esc(auditRows.map(e => `${e.time} [${e.risk}] ${e.actor}:${e.event} ok=${e.ok} ${JSON.stringify(e.detail)}`).join('\n') || 'No audit events yet.')}</pre>
     </section>`);
 }
 
@@ -5205,17 +5504,28 @@ $('#osbody').addEventListener('click', async e => {
     const j = await post({action: 'ws_os_supervisor', op: 'approve', run_id: b.dataset.id, step_id: b.dataset.step || undefined, resume: true, auto: true});
     OS.supRes = j; OS.inspectRun = j; osLoad(true); return;
   }
+  if (act === 'supPause') {
+    b.disabled = true;
+    const j = await post({action: 'ws_os_supervisor', op: 'pause', run_id: b.dataset.id}).catch(() => null);
+    toast(j && j.ok ? 'Pausing after the current step' : `Could not pause: ${(j && (j.error || j.msg)) || 'AGX did not answer'}`, !(j && j.ok));
+    b.disabled = false; osLoad(true); return;
+  }
   if (act === 'supCancel') {
-    await post({action: 'ws_os_supervisor', op: 'cancel', run_id: b.dataset.id});
-    toast('Cancel requested'); osLoad(true); return;
+    const j = await post({action: 'ws_os_supervisor', op: 'cancel', run_id: b.dataset.id}).catch(() => null);
+    toast(j && j.ok !== false ? 'Cancel requested' : 'Could not cancel: AGX did not answer', !(j && j.ok !== false)); osLoad(true); return;
   }
   if (act === 'supRecover') {
     const j = await post({action: 'ws_os_supervisor', op: 'recover'});
     toast(`Recovered ${(j.recovered || []).length} interrupted run(s)`); osLoad(true); return;
   }
   if (act === 'supResume') {
-    const j = await post({action: 'ws_os_supervisor', op: 'resume', run_id: b.dataset.id, auto: true});
-    OS.supRes = j; OS.inspectRun = j; osLoad(true); return;
+    b.disabled = true;
+    const soon = setTimeout(() => osLoad(true), 900);             // the request lasts as long as the run does
+    const j = await post({action: 'ws_os_supervisor', op: 'resume', run_id: b.dataset.id, auto: true}).catch(() => null);
+    clearTimeout(soon);
+    if (!j || (j.ok === false && !j.steps)) toast(`Could not resume: ${(j && (j.error || j.msg)) || 'AGX did not answer'}`, true);
+    else { OS.supRes = j; OS.inspectRun = j; }
+    b.disabled = false; osLoad(true); return;
   }
   if (act === 'agCreate') {
     const id = $('#os-ag-id').value.trim(), base = $('#os-ag-base').value;
@@ -5348,7 +5658,10 @@ addEventListener('beforeunload', () => {
 (function start() {
   WHO = STORE.get('agx.who', '');
   renderChatProject();
-  if (STORE.get('agx.sideClosed', false)) document.body.classList.add('side-closed');
+  if (STORE.get('agx.sideClosed', false)) {
+    if (WIDE.matches) setSide(false);          // through setSide, so the fold button's label matches
+    else document.body.classList.add('side-closed');
+  }
   if (location.hash === '#/workspace') history.replaceState(null, '', '#/');   // the old Workspace address
   renderSideChats();
   renderLook();

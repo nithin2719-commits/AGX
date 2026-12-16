@@ -52,6 +52,7 @@ try {
   <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 7L3.5 12l5 5M15.5 7l5 5-5 5M13.5 4.5l-3 15"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></symbol>
   <symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="18.5" cy="12" r="1.3"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/></symbol>
   <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r="1.1"/><circle cx="15" cy="15" r="1.1"/><circle cx="15" cy="9" r="1.1"/><circle cx="9" cy="15" r="1.1"/></symbol>
   <symbol id="i-wand" viewBox="0 0 24 24"><path d="M4.5 19.5l10-10M13 6.5l1.5 1.5"/><path d="M17.5 3.5v3M16 5h3M19.5 10v2.5M18.25 11.25h2.5M10 3v2M9 4h2"/></symbol>
@@ -101,11 +102,11 @@ try {
 <!-- the desktop's wallpaper, under the glass look -->
 <div class="wall" id="wall" aria-hidden="true"></div>
 
-<!-- the opening: pixel dust drifts out of the dark and flies together into
-     AGX while a ring of ticks closes round it; the word locks in with a flash
-     of light, says hello, and a real check of this machine reads out under
-     it. Then the letters shatter, the dust jumps to warp, and the black
-     breaks into pixels off the wallpaper -->
+<!-- the opening: pixels gather out of the dark into AGX while a ring closes
+     round it; the word locks in, says hello, and a real check of this machine
+     reads out under it, each answer lighting its quarter of the ring. Then the
+     word breaks back into pixels and the black dissolves, block by block, into
+     the desktop -->
 <div class="boot" id="boot" aria-hidden="true">
   <canvas class="boot-px" id="bootpx"></canvas>
   <div class="boot-hud">
@@ -120,8 +121,6 @@ try {
       <circle class="br-out" r="99"/>
       <g class="br-ticks" id="bootticks"></g>
       <circle class="br-orbit" r="76" pathLength="100"/>
-      <circle class="br-arc" r="68" pathLength="100"/>
-      <circle class="br-arc b" r="68" pathLength="100"/>
     </svg>
     <div class="boot-mark"><span>A</span><span>G</span><span>X</span></div>
     <i class="boot-flare"></i>
@@ -163,6 +162,7 @@ try {
     </div>
     <span class="grow"></span>
     <div class="rail-agents" id="sideagents" aria-label="Agents"></div>
+    <button class="nav rail-unfold" data-do="toggleSide" aria-label="Unfold the panel (Ctrl+B)" data-tip="Chats · Ctrl B"><svg class="i"><use href="#i-panel"/></svg></button>
     <button class="nav" data-do="kOpen" aria-label="Do anything (Ctrl+K)" data-tip="Do anything · Ctrl K"><svg class="i"><use href="#i-search"/></svg></button>
     <button class="nav" data-do="openLook" aria-controls="keyspanel" aria-label="Look" data-tip="Look"><svg class="i"><use href="#i-palette"/></svg></button>
     <button class="nav" data-do="toggleKeys" aria-controls="keyspanel" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
@@ -172,7 +172,7 @@ try {
   <div class="panel">
     <div class="panel-top">
       <button class="newchat" data-do="newChat" aria-keyshortcuts="Control+Shift+O" data-tip="Ctrl ⇧ O"><svg class="i"><use href="#i-pen"/></svg>New chat</button>
-      <button class="ibtn" data-do="toggleSide" aria-label="Fold the panel (Ctrl+B)" data-tip="Fold · Ctrl B"><svg class="i"><use href="#i-panel"/></svg></button>
+      <button class="ibtn" id="foldbtn" data-do="toggleSide" aria-label="Fold the panel (Ctrl+B)" aria-expanded="true" data-tip="Fold · Ctrl B"><svg class="i"><use href="#i-panel"/></svg></button>
     </div>
     <label class="psearch"><svg class="i" aria-hidden="true"><use href="#i-search"/></svg><span class="sr">Search chats</span>
       <input type="search" id="chatq" placeholder="Search chats" autocomplete="off" spellcheck="false"></label>
@@ -203,6 +203,15 @@ try {
       <div class="vtitle"><b id="chattitle">New chat</b><a class="projtag" id="chatproj" hidden></a><span id="chatmode"></span></div>
       <span class="chrome-pill" id="chatchrome" hidden data-tip="Chrome Extension connected · driving your active tab"><i class="chrome-dot" aria-hidden="true"></i><span>Chrome</span></span>
       <button class="perm-pill" id="chatperm" data-do="cyclePerm" data-perm="auto" data-tip="Auto mode · Shift+Tab switches"><i class="perm-dot" aria-hidden="true"></i><span>Auto mode</span></button>
+      <div class="hmenu">
+        <button class="ibtn" id="chatmore" data-do="toggleChatMenu" aria-label="Chat actions" aria-haspopup="true" aria-expanded="false" aria-controls="chatmenu" data-tip="Chat actions" hidden><svg class="i"><use href="#i-more"/></svg></button>
+        <div class="menu-pop down hpop" id="chatmenu" role="dialog" aria-label="Chat actions" hidden>
+          <button class="hm-item" data-do="chatRename"><svg class="i"><use href="#i-pen"/></svg>Rename</button>
+          <button class="hm-item" data-do="chatExportMd"><svg class="i"><use href="#i-download"/></svg>Export as Markdown</button>
+          <button class="hm-item" data-do="chatExportJson"><svg class="i"><use href="#i-download"/></svg>Export as JSON</button>
+          <button class="hm-item danger" data-do="chatDelete"><svg class="i"><use href="#i-trash"/></svg>Delete chat</button>
+        </div>
+      </div>
       <button class="ibtn" data-do="newChat" aria-label="New chat" data-tip="New chat"><svg class="i"><use href="#i-pen"/></svg></button>
       <button class="ibtn" data-do="toggleKeys" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
     </header>
@@ -222,8 +231,8 @@ try {
             <div class="gauges" id="gauges" role="list" aria-label="This computer now"></div>
             <div class="deck-cards">
               <section class="dcard" id="hsound" aria-label="Sound"></section>
-              <a class="dcard" id="hcrew" href="#/crew" aria-label="Crew"></a>
-              <a class="dcard" id="hphone" href="#/phone" aria-label="Phone"></a>
+              <a class="dcard" id="hcrew" href="#/crew"></a>
+              <a class="dcard" id="hphone" href="#/phone"></a>
             </div>
             <div class="qacts" role="toolbar" aria-label="Quick actions">
               <button class="qa" data-do="qaLock"><svg class="i"><use href="#i-lock"/></svg><span>Lock</span></button>
@@ -284,8 +293,8 @@ try {
               <button class="c-icon" data-do="liveVoice" aria-label="Live Voice" aria-pressed="false" data-tip="AGX Live Voice · hands-free reply" id="clive" hidden><svg class="i"><use href="#i-pulse"/></svg></button>
               <button class="c-icon" data-do="speak" aria-label="Speak replies" aria-pressed="false" data-tip="Speak replies" id="cspeak"><svg class="i"><use href="#i-vol"/></svg></button>
               <div class="seg cseg" id="cmodeseg" role="radiogroup" aria-label="What to make">
-                <button role="radio" aria-checked="true" data-do="setMode" data-mode="chat"><svg class="i"><use href="#i-chat2"/></svg><span>Chat</span></button>
-                <button role="radio" aria-checked="false" data-do="setMode" data-mode="image"><svg class="i"><use href="#i-image"/></svg><span>Image</span></button>
+                <button role="radio" aria-checked="true" data-do="setMode" data-mode="chat" aria-label="Chat"><svg class="i"><use href="#i-chat2"/></svg><span>Chat</span></button>
+                <button role="radio" aria-checked="false" data-do="setMode" data-mode="image" aria-label="Image"><svg class="i"><use href="#i-image"/></svg><span>Image</span></button>
               </div>
               <button class="c-mode" id="cmode" data-do="toggleMode" aria-haspopup="true" aria-expanded="false" aria-controls="modemenu">
                 <span id="cmodel">Auto</span><svg class="i"><use href="#i-down"/></svg></button>
@@ -642,19 +651,19 @@ try {
   <section class="view" id="view-os" aria-label="Command Center" hidden>
     <header class="vbar">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
-      <div class="vtitle"><b>Command Center</b><span>Live supervisor stream, specialist collaboration, workflows DAG, project memory &amp; security</span></div>
+      <div class="vtitle"><b>Command Center</b><span>Plan, run and watch work across your agents</span></div>
       <span class="os-vram" id="oslive" hidden>LIVE</span>
       <span class="os-vram" id="osvram" hidden></span>
-      <button class="btn sm" data-do="osRefresh"><svg class="i"><use href="#i-cycle"/></svg>Refresh</button>
+      <button class="btn sm os-refresh" data-do="osRefresh" aria-label="Refresh"><svg class="i"><use href="#i-cycle"/></svg><span>Refresh</span></button>
     </header>
     <div class="os-tabs" id="ostabs" role="tablist" aria-label="Command Center sections">
-      <button class="os-tab on" role="tab" aria-selected="true" data-do="osTab" data-tab="sup">Supervisor &amp; Agents</button>
-      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="ws">Workspaces A–E</button>
-      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="wf">Workflows DAG</button>
-      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="mem">Memory &amp; Proactive</button>
-      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="sys">Models, Voice, MCP &amp; Audit</button>
+      <button class="os-tab on" role="tab" aria-selected="true" data-do="osTab" data-tab="sup">Supervisor</button>
+      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="ws">Workspaces</button>
+      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="wf">Workflows</button>
+      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="mem">Memory</button>
+      <button class="os-tab" role="tab" aria-selected="false" data-do="osTab" data-tab="sys">System</button>
     </div>
-    <div class="vscroll"><div class="os-body" id="osbody"><p class="hint">Loading AGX Command Center…</p></div></div>
+    <div class="vscroll"><div class="os-body" id="osbody" aria-busy="true"><div class="skel-card"></div><div class="skel-card"></div><div class="skel-card short"></div></div></div>
   </section>
 </main>
 </div>
