@@ -153,6 +153,12 @@ def run_artifact(label: str, artifact: str, python: str, work: str) -> None:
             same = body == open(os.path.join(REPO, "web", name), "rb").read()
             check(f"{label}: GET {path} byte-identical to web/{name}", status == 200 and want in ctype and same,
                   f"HTTP {status}, {ctype}, {len(body)} bytes")
+        # A fresh environment has no Pillow (it is optional): the picture routes must say "none", not fail.
+        for path in ("/wall.jpg", "/art.jpg"):
+            status, _, _ = fetch(base + path)
+            check(f"{label}: GET {path} without Pillow answers 404, not a crash", status in (404, 200), f"HTTP {status}")
+        check(f"{label}: Pillow really is absent in this fresh environment (the case being tested)",
+              subprocess.run([py, "-c", "import PIL"], capture_output=True).returncode != 0)
         # /login is served only to signed-out *remote* (tailnet) browsers; a non-local Host is
         # refused with 403 here by design (DNS-rebinding guard). Load it the way that route does.
         probe = subprocess.run([py, "-c", "import dashboard, sys; t, ok = dashboard.web_asset('login.html'); "

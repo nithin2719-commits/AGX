@@ -13,6 +13,12 @@ import agx  # noqa: E402
 import images  # noqa: E402
 import workspace  # noqa: E402
 
+try:
+    import PIL  # noqa: F401
+    HAVE_PILLOW = True
+except ImportError:
+    HAVE_PILLOW = False          # the wallpaper and cover features need it, and requirements.txt does not list it
+
 
 class ComputerControls(unittest.TestCase):
     def run_with(self, body):
@@ -78,6 +84,7 @@ class ComputerControls(unittest.TestCase):
         self.assertIn("battery", d)
 
 
+@unittest.skipUnless(HAVE_PILLOW, "needs Pillow (not in requirements.txt)")
 class Wallpaper(unittest.TestCase):
     """The glass look: the desktop's wallpaper, made small once, and its colours."""
     def setUp(self):
@@ -130,6 +137,7 @@ class Wallpaper(unittest.TestCase):
             self.assertIsNone(workspace.wall_image())
 
 
+@unittest.skipUnless(HAVE_PILLOW, "needs Pillow (not in requirements.txt)")
 class Cover(unittest.TestCase):
     """The playing track's cover: a web one passes through, one on disk goes via /art.jpg."""
     def setUp(self):
@@ -345,6 +353,28 @@ class FreeUpSpace(unittest.TestCase):
             self.assertTrue(os.path.isdir(cache))
             self.assertEqual(os.listdir(cache), [])
             self.assertTrue(os.path.exists(outside))
+
+
+
+class NoPillow(unittest.TestCase):
+    """Pillow is optional (docs/PACKAGING.md). With it missing, the picture features say "none" instead of failing."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.img = os.path.join(self.tmp, "w.png")
+        with open(self.img, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + b"0" * 40)
+        p = mock.patch.dict(sys.modules, {"PIL": None, "PIL.Image": None})   # makes `from PIL import Image` raise ImportError
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_accent_from_a_picture_is_simply_absent(self):
+        with mock.patch.object(workspace, "HYDE_CACHE", self.tmp):
+            self.assertIsNone(workspace.wall_palette(self.img))
+
+    def test_making_a_jpeg_raises_import_error_which_the_routes_turn_into_404(self):
+        with self.assertRaises(ImportError):
+            workspace._jpeg_once(self.img, os.path.join(self.tmp, "out"), lambda im: im, 80)
 
 
 if __name__ == "__main__":

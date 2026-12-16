@@ -17,6 +17,18 @@ Not packaged (these come with a checkout or the OS installers): the bash launche
 
 **When you add a subpackage under `agx_env/`**, add it to `packages`. **When you add a UI file**, make sure a `package-data` pattern matches it. `test_h5_packaging_ships_every_agx_env_package_and_ui_file` fails if either is missed.
 
+## Optional pieces (decided for 4.1)
+
+Only `rich`, `prompt-toolkit` and (below Python 3.11) `tomli` are required. Everything else is an extra, and AGX runs without it:
+
+| Extra | Brings | Without it |
+|---|---|---|
+| `pictures` (`pillow`) | wallpaper behind the glass look, accent colour from it, playing track's cover art, picture preview in the terminal | no wallpaper (black), default accent, no cover; a text line stands in for a picture. `/wall.jpg` and `/art.jpg` answer 404, nothing crashes |
+| `voice` | speech to text and text to speech | voice controls say the models are missing |
+| `browser` | Playwright browser automation | the browser tool is unavailable |
+
+**Pillow is optional, not mandatory**: it is a visual nicety, a mandatory install would add about 4 MB for everyone, and the code already degrades. Install it with `pip install "agx[pictures]"`. The tests that need Pillow skip without it, and `tests/test_computer_phone.py::NoPillow` checks the without-Pillow behaviour on purpose. `verify_wheel_dashboard.py` installs into a fresh environment, so it exercises the without-Pillow case for real.
+
 ## How the dashboard finds its UI
 
 In this order, it uses the first folder that holds all four files:

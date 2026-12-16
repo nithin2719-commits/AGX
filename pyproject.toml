@@ -16,6 +16,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Pillow is optional. It draws the desktop wallpaper behind the glass look, takes the accent colour from it,
+# shows the playing track's cover art, and previews pictures in the terminal. Without it AGX runs normally and
+# those four things are simply absent (no wallpaper, default accent, no cover, a text line for a picture).
+pictures = [
+    "pillow>=10.0",
+]
 voice = [
     "faster-whisper>=1.0",
     "kokoro-onnx>=0.4",
