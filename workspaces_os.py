@@ -52,7 +52,8 @@ def _resolve_repo(path=None, project=None):
 def dev_overview(path=None, project=None):
     """Git status/branch/log, repo map summary, and test runner detection for Dev workspace."""
     root = _resolve_repo(path=path, project=project)
-    git_info = {"is_git": os.path.isdir(os.path.join(root, ".git"))}
+    # .git is a directory in a plain clone but a file in a worktree or a submodule: both are git
+    git_info = {"is_git": os.path.exists(os.path.join(root, ".git"))}
     if git_info["is_git"]:
         def g(*args):
             try:

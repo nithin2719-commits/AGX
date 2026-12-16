@@ -60,8 +60,19 @@ def state():
         tasks.append({"id": task, "label": spec["label"], "provider": p or "",
                       "model": m or "", "pick": f"{p}|{m}" if p else "", "why": why})
     return {"ok": True, "providers": rows, "tiers": tiers,
+            "limits": {"turns": TURNS, "message_chars": MSG_CHARS, "total_chars": TOTAL_CHARS},
             "tasks": tasks, "models": choices(), "images": images.engines(),
             "aspects": list(images.ASPECTS), "image_count": len(images.gallery(100000))}
+
+
+def _ollama_caps(prov):
+    """What the installed Ollama models can do, for Ollama itself. A local OpenAI-compatible endpoint
+    (LM Studio, llama.cpp, vLLM, a custom one) is not Ollama and has no such list, so its models
+    are not held to it; they used to vanish from the picker."""
+    cfg = PROVIDERS[prov]
+    if cfg.get("local") and not cfg.get("openai_local") and not cfg.get("custom"):
+        return providers.ollama_models()
+    return None
 
 
 def _matches(prov, tier, avail, caps=None):
@@ -87,7 +98,7 @@ def choices():
             avail = providers.models(prov)
         except ProviderError:
             continue
-        caps = providers.ollama_models() if cfg.get("local") else None
+        caps = _ollama_caps(prov)
         seen = {}
         for tier in TIERS:
             for m in _matches(prov, tier, avail, caps):
@@ -98,17 +109,24 @@ def choices():
 
 
 # ------------------------------------------------------------------ chat
+# What one chat send may carry. The page reads these (state()["limits"]) to size its own
+# trimming and its token meter, so the two never drift apart.
+TURNS = 16                  # messages from the chat, newest last
+MSG_CHARS = 20000           # per message; anything longer is cut
+TOTAL_CHARS = 60000         # all messages together
+
+
 def _clean_messages(messages):
     if not isinstance(messages, list) or not messages:
         raise ValueError("no message to send")
     out, total = [], 0
-    for m in messages[-16:]:
+    for m in messages[-TURNS:]:
         if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
             raise ValueError("bad message")
-        text = str(m.get("content") or "")[:20000]
+        text = str(m.get("content") or "")[:MSG_CHARS]
         total += len(text)
         out.append({"role": m["role"], "content": text})
-    if total > 60000:
+    if total > TOTAL_CHARS:
         raise ValueError("conversation too long - clear it and start again")
     if out[-1]["role"] != "user":
         raise ValueError("the last message must be yours")
@@ -148,7 +166,7 @@ def _picked(value, image):
     if model not in avail:
         return None, f"{prov} no longer offers {model} - pick another"
     if image:
-        caps = providers.ollama_models() if PROVIDERS[prov].get("local") else None
+        caps = _ollama_caps(prov)
         if model not in _matches(prov, "vision", avail, caps):
             return None, "vision"
     return prov, model
@@ -696,6 +714,17 @@ def chat_save(body):
 
 def chat_delete(body):
     return {"ok": _agent().delete_chat(str(body.get("id") or ""))}
+
+
+def chat_search(body):
+    """The sidebar's search: chats whose title or messages hold every word, best first."""
+    q = str(body.get("q") or "").strip()[:200]
+    if not q:
+        return {"ok": True, "results": []}
+    r = _agent().search_chats(q, limit=min(60, int(body.get("limit") or 40)))
+    if r.get("error"):
+        return {"ok": True, "results": []}         # one-letter queries: the title filter covers them
+    return {"ok": True, "results": r.get("results", [])}
 
 
 def pdf_text(body):
@@ -2287,6 +2316,8 @@ def os_supervisor(body):
         return ap
     if op == "cancel":
         return supervisor.cancel_run(rid, reason=str(body.get("reason") or "cancelled from Command Center"))
+    if op == "pause":
+        return supervisor.pause_run(rid)
     if op == "recover":
         rec = supervisor.recover_interrupted_runs(stale_after_s=float(body.get("stale_after_s") or 15.0))
         return {"ok": True, "recovered": rec}
@@ -2296,7 +2327,8 @@ def os_supervisor(body):
         return {"ok": True, "plan": supervisor.build_plan(goal, project=proj, offline=body.get("offline"))}
     approve = _os_approve(bool(body.get("auto")))
     if op == "resume":
-        return supervisor.resume_run(rid, approve=approve, project=proj, approve_pending=bool(body.get("approve_pending")))
+        return supervisor.resume_run(rid, approve=approve, project=proj, approve_pending=bool(body.get("approve_pending")),
+                                     restart=bool(body.get("restart")))
     return supervisor.supervise(goal, project=proj, approve=approve, execute=True, offline=body.get("offline"))
 
 
@@ -2487,6 +2519,7 @@ def os_audit(body):
 
 ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
            "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
+           "chat_search": chat_search,
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
            "ws_key_test": test_key, "ws_image": make_image, "ws_gallery": gallery,
            "ws_image_delete": delete_image,

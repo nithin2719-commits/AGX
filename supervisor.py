@@ -17,6 +17,9 @@ import security
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 
+_PAUSE_REQUESTS = set()      # run ids asked to pause; the run stops before its next step
+_LIVE = set()                # run ids executing in this process right now
+_LIVE_LOCK = threading.Lock()
 _STOP_PHRASES = re.compile(r"^(?:error|failed|i cannot|cannot complete|unable to)\b", re.I)
 _DESTRUCTIVE_RE = re.compile(r"\b(?:delete|remove|wipe|drop\s+table|rm\s+-|shutdown|reboot|format|push\s+--force|deploy\s+prod|chmod\s+777)\b", re.I)
 
@@ -312,6 +315,7 @@ def list_runs(limit=25):
                 "completed_steps": len(rec.get("done_ids") or []),
                 "total_steps": len(rec.get("steps") or []),
                 "pending_approval": rec.get("pending_approval", ""),
+                "pause_requested": rec.get("status") == "running" and rec.get("run_id") in _PAUSE_REQUESTS,
                 "updated_at": rec.get("updated_at", 0),
             })
         except Exception:
@@ -344,6 +348,16 @@ def approve_step(run_id, step_id=None, approve_all=False):
     security.audit_event("supervisor_approved", {"run_id": run_id, "approved_ids": approved}, actor="user", risk="medium")
     security.emit_os_event("supervisor.approved", {"approved_ids": approved}, run_id=run_id)
     return {"ok": True, "run_id": run_id, "approved_ids": approved, "status": ckpt["status"]}
+
+
+def pause_run(run_id):
+    """Ask a running run to stop before its next step. Steps already running finish first."""
+    ckpt = load_checkpoint(run_id)
+    if not ckpt or ckpt.get("status") != "running":
+        return {"ok": False, "error": "only a running run can be paused", "status": (ckpt or {}).get("status", "unknown")}
+    _PAUSE_REQUESTS.add(run_id)
+    security.audit_event("supervisor_pause_requested", {"run_id": run_id}, actor="user")
+    return {"ok": True, "run_id": run_id, "msg": "pausing after the current step"}
 
 
 def cancel_run(run_id, reason="cancelled by user"):
@@ -384,6 +398,22 @@ def recover_interrupted_runs(stale_after_s=15.0):
 
 def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_workers=3,
                  run_id=None, pause_after=None, step_timeout=120.0, adaptive=True):
+    """Run the plan, unless that run is already running here: two copies would redo each other's steps."""
+    rid = run_id or plan.get("plan_id") or f"sup_{int(time.time() * 1000)}"
+    with _LIVE_LOCK:
+        if rid in _LIVE:
+            return {"ok": False, "run_id": rid, "status": "running", "error": "this run is already running", "results": {}}
+        _LIVE.add(rid)
+    try:
+        return _execute_plan(plan, approve=approve, runner=runner, cwd=cwd, project=project, max_workers=max_workers,
+                             run_id=rid, pause_after=pause_after, step_timeout=step_timeout, adaptive=adaptive)
+    finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(rid)
+
+
+def _execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_workers=3,
+                  run_id=None, pause_after=None, step_timeout=120.0, adaptive=True):
     """Execute a DAG plan with pre-flight validation, dependency ordering, timeouts, approvals, cancellation, and checkpoints."""
     from agx_env.intelligence.dag import validate_dag
 
@@ -407,6 +437,9 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
     for s in steps:
         if s["id"] in done_ids:
             s["status"] = "done"
+        elif ckpt and s.get("status") in ("failed", "cancelled", "running"):
+            s["status"] = "pending"          # a resume: a step that failed or was cut short gets another go
+            s.pop("error", None)
 
     run_fn = runner or _default_step_runner
     mem_ctx = memory_os.select_context(plan.get("goal", ""), budget_chars=1800, project=proj or None).get("text") or ""
@@ -516,9 +549,19 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
             if step_paths:
                 WORKSPACE_LOCKS.release(sid)
 
+    # Saved before the first step, so a run can be listed, paused, cancelled or recovered while step one is running.
+    _PAUSE_REQUESTS.discard(rid)
+    _save_checkpoint(rid, {"run_id": rid, "goal": plan.get("goal", ""), "project": proj, "analysis": plan.get("analysis") or {},
+                           "gaps": plan.get("gaps") or [], "status": "running", "approved_ids": approved_ids, "done_ids": done_ids,
+                           "outputs": outputs, "steps": steps, "timeline": timeline, "adaptations": adaptations, "updated_at": time.time()})
+    security.emit_os_event("supervisor.tracked", {}, run_id=rid)          # the run can now be listed and paused
+
     while len(done_ids) < len(steps) and not failed and not paused and not awaiting_approval and not cancelled:
         if security.is_cancelled(rid):
             cancelled = True
+            break
+        if rid in _PAUSE_REQUESTS:
+            paused = True
             break
 
         ready = [
@@ -616,6 +659,7 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
             if pause_after and sid == pause_after and ok:
                 paused = True
 
+    _PAUSE_REQUESTS.discard(rid)
     if cancelled:
         final_status = "cancelled"
         security.clear_cancel(rid)
@@ -694,11 +738,19 @@ def execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_wo
     return record
 
 
-def resume_run(run_id, approve=None, runner=None, cwd=None, project=None, max_workers=3, approve_pending=False):
-    """Resume a paused, interrupted, or approved run directly from its persisted checkpoint."""
+def resume_run(run_id, approve=None, runner=None, cwd=None, project=None, max_workers=3, approve_pending=False,
+               restart=False):
+    """Resume a paused, interrupted, failed or approved run from its persisted checkpoint. Finished steps are
+    kept; steps that failed or were cut short run again. A run the user cancelled stays cancelled unless
+    restart=True says to run it again."""
     ckpt = load_checkpoint(run_id)
     if not ckpt:
         return {"ok": False, "error": f"checkpoint not found for '{run_id}'"}
+    if ckpt.get("status") == "cancelled":
+        if not restart:
+            return {"ok": False, "run_id": run_id, "status": "cancelled",
+                    "error": "this run was cancelled; run it again with restart=True"}
+        security.clear_cancel(run_id)
     if approve_pending and ckpt.get("pending_approval"):
         approve_step(run_id, ckpt["pending_approval"])
         ckpt = load_checkpoint(run_id) or ckpt

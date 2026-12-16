@@ -1432,7 +1432,7 @@ def save_chat(chat):
     log = []
     for m in (chat.get("log") or [])[-400:]:
         m = {k: v for k, v in m.items() if k in ("role", "content", "kind", "model", "image", "err", "tools",
-                                                  "prompt", "aspect", "meta", "secs", "at", "files")}
+                                                  "prompt", "aspect", "meta", "secs", "at", "files", "stopped")}
         if isinstance(m.get("image"), str) and m["image"].startswith("data:"):
             m["image"], m["imgGone"] = None, True
         if "files" in m:                          # text files dropped onto the web chat, as the model read them
