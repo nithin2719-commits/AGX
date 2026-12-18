@@ -164,8 +164,12 @@ function setSide(open) {
       f.dataset.tip = open ? 'Fold · Ctrl B' : 'Unfold · Ctrl B';
     }
   } else {
+    const was = document.body.classList.contains('side-open');
+    if (open && !was) trapOn($('#side'));     // remember the opener before anything moves
     document.body.classList.toggle('side-open', open);
     $('#sidescrim').hidden = !open;
+    if (open && !was) requestAnimationFrame(() => { if (trapTop() === $('#side')) focusInside($('#side')); });
+    if (!open) trapOff($('#side'));
   }
 }
 function sideIsOpen() {
@@ -596,14 +600,80 @@ function renderDetail() {
 }
 
 // ---------------------------------------------------------------- overlays
-function openModal(id) {
-  closeModal();
-  const m = $('#' + id);
-  m.hidden = false;
-  const f = $('input,select,textarea', m) || $('.ibtn', m);
-  if (f) f.focus();
+// ---------------------------------------------------------------- dialogs hold the keyboard
+// Whatever covers the page (a dialog, the settings panel, the sidebar on a phone) goes on this stack.
+// The top one has focus, the rest of the page is inert, and closing it puts focus back where it was.
+const TRAP = [];
+let inerted = [];
+const CAN_FOCUS = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),'
+  + 'textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
+const focusables = el => $$(CAN_FOCUS, el).filter(x => x.getClientRects().length && getComputedStyle(x).visibility !== 'hidden');
+const trapTop = () => TRAP.length ? TRAP[TRAP.length - 1].el : null;
+// The control to go back to; how to find it again if a refresh has rebuilt it.
+function focusMark() {
+  const el = document.activeElement;
+  if (!el || el === document.body) return null;
+  const sel = el.id ? '#' + CSS.escape(el.id) : el.dataset && el.dataset.do
+    ? `[data-do="${el.dataset.do}"]` + ['i', 'id', 'p'].filter(k => el.dataset[k] != null).map(k => `[data-${k}="${CSS.escape(el.dataset[k])}"]`).join('') : '';
+  return {el, sel};
 }
-function closeModal() { $$('.modal').forEach(m => { m.hidden = true; }); }
+function setInert() {
+  inerted.forEach(x => { x.inert = false; });
+  inerted = [];
+  for (let el = trapTop(); el && el !== document.body; el = el.parentElement) {
+    for (const x of el.parentElement.children) {
+      // the toast stays usable (Undo); a panel's own scrim stays clickable to close it
+      if (x !== el && !x.inert && !x.matches('script,#toast,.scrim,.keys-scrim')) { x.inert = true; inerted.push(x); }
+    }
+  }
+}
+function focusInside(el, preferred) {
+  const f = preferred || focusables(el)[0];
+  if (f) { f.focus(); return; }
+  el.tabIndex = -1; el.focus();               // nothing to press: the dialog itself takes the keyboard
+}
+function trapOn(el) {
+  if (trapTop() === el) return;
+  TRAP.push({el, back: focusMark()});
+  setInert();
+}
+function trapOff(el) {
+  const i = TRAP.findIndex(t => t.el === el);
+  if (i < 0) return;
+  const [gone] = TRAP.splice(i, 1);
+  setInert();
+  const back = gone.back;
+  if (!back) return;
+  const to = back.el.isConnected && back.el.getClientRects().length ? back.el : back.sel ? $(back.sel) : null;
+  if (to && !to.closest('[inert]')) to.focus({preventScroll: true});
+  else if (trapTop()) focusInside(trapTop());
+}
+function trapTab(e) {
+  const top = trapTop(), f = focusables(top);
+  if (!f.length) { e.preventDefault(); focusInside(top); return; }
+  const first = f[0], last = f[f.length - 1], at = document.activeElement;
+  if (!top.contains(at) || (e.shiftKey && (at === first || at === top))) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+  else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
+}
+function closeTop() {
+  const top = trapTop();
+  if (top.classList.contains('modal')) closeModal();
+  else if (top.id === 'keyspanel') toggleKeys();
+  else setSide(false);
+}
+
+function openModal(id) {
+  const m = $('#' + id), open = $$('.modal').find(x => !x.hidden);
+  if (open && open !== m) {                  // one dialog replaces another: keep the way back
+    open.hidden = true;
+    const t = TRAP.find(x => x.el === open);
+    m.hidden = false;
+    if (t) t.el = m;
+    setInert();
+  } else { m.hidden = false; trapOn(m); }
+  focusInside(m, $('input,select,textarea', m) || $('.ibtn', m));
+}
+function closeModal() { $$('.modal').forEach(m => { if (!m.hidden) { m.hidden = true; trapOff(m); } }); }
 async function openFile(f, label) {
   const c = $('#ovc');
   c.innerHTML = '<pre>Loading…</pre>';
@@ -1253,10 +1323,11 @@ const ANSWERED = {y: 'Allowed', a: 'Allowed on this site for this chat', n: 'Not
 function asksHTML(m) {
   return (m.asks || []).map(a => `<div class="askcard${a.answer ? ' done' : ''}" data-aid="${esc(a.aid)}">
     <div class="ask-q">${ic('globe')}<span>${esc(a.question)}</span></div>
-    ${a.said ? `<div class="ask-said">“${esc(a.said)}”${a.submit ? ' ⏎' : ''}</div>` : ''}
+    ${a.desktop ? `<pre class="ask-pre ask-desktop" tabindex="0" aria-label="Exactly what will happen">${esc(a.said)}</pre>`
+      : a.said ? `<div class="ask-said">“${esc(a.said)}”${a.submit ? ' ⏎' : ''}</div>` : ''}
     ${a.answer ? `<div class="ask-ans ${a.answer === 'n' || a.answer === 'none' ? 'no' : 'yes'}">${ic(a.answer === 'n' || a.answer === 'none' ? 'x' : 'check')}${esc(ANSWERED[a.answer] || a.answer)}</div>`
       : `<div class="ask-row"><button class="btn sm primary" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="y">${ic('check')}Yes</button>
-      <button class="btn sm" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="a">${a.label ? 'Always for ' + esc(a.label) : 'Always on ' + esc(a.site || 'this site')}</button>
+      ${a.desktop ? '' : `<button class="btn sm" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="a">${a.label ? 'Always for ' + esc(a.label) : 'Always on ' + esc(a.site || 'this site')}</button>`}
       <button class="btn sm ghost" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="n">${ic('x')}No</button></div>`}
   </div>`).join('');
 }
@@ -1950,11 +2021,13 @@ function closeMenu() {
   $('#chatmore').setAttribute('aria-expanded', 'false');
 }
 function toggleKeys() {
-  const open = $('#keyspanel').hidden;
-  $('#keyspanel').hidden = !open;
-  $('#keysscrim').hidden = !open;
+  const panel = $('#keyspanel'), open = panel.hidden;
   closeMenu();
-  if (open) { wsRefresh(); loadAssistant(); }
+  if (open) trapOn(panel);
+  panel.hidden = !open;
+  $('#keysscrim').hidden = !open;
+  if (open) { focusInside(panel); wsRefresh(); loadAssistant(); }
+  else trapOff(panel);
 }
 function grow(t) { if (!t || t.tagName !== 'TEXTAREA') return; t.style.height = 'auto'; t.style.height = t.scrollHeight + 'px'; }
 
@@ -3231,6 +3304,10 @@ document.addEventListener('click', e => {
 });
 $$('.modal').forEach(m => m.addEventListener('click', e => { if (e.target === m) closeModal(); }));
 document.addEventListener('keydown', e => {
+  if (trapTop()) {
+    if (e.key === 'Tab') { trapTab(e); return; }
+    if (e.key === 'Escape') { e.preventDefault(); closeTop(); return; }
+  }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
     e.preventDefault();
     if ($('#m-k').hidden) kOpen(); else closeModal();
@@ -3244,6 +3321,7 @@ document.addEventListener('keydown', e => {
     }
     if (e.key === 'Enter') { e.preventDefault(); kPick(K.at); return; }
   }
+  if (trapTop() && e.key !== 'Enter') return;          // Enter still submits a dialog's own field
   if (e.key === 'Escape' && WS.ctrl) { e.preventDefault(); stopGen(); return; }
   const typing = e.target.closest && e.target.closest('input,textarea,select,[contenteditable]');
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'z' || e.key === 'Z') && (!typing || typing.value === '') && toast._undo) {    // a field with text keeps its own undo
@@ -3261,14 +3339,11 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (!$('#chatmenu').hidden) { closeMenu(); $('#chatmore').focus(); return; }
     if (!$('#modemenu').hidden || !$('#imgmenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
-    if ($$('.modal').some(m => !m.hidden)) { closeModal(); return; }
-    if (!$('#keyspanel').hidden) { toggleKeys(); return; }
-    if (!WIDE.matches && sideIsOpen()) setSide(false);
     return;
   }
   const t = e.target, holder = t.closest && t.closest('[data-p]');
   if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && VIEW === 'chat'
-      && WS.mode !== 'image' && !$$('.modal').some(m => !m.hidden)) {
+      && WS.mode !== 'image') {
     e.preventDefault(); DO.cyclePerm(); return;
   }
   if (t.id === 'wsq' && e.key === 'Tab' && !$('#slashmenu').hidden) {       // complete the first match
@@ -3336,7 +3411,7 @@ function syncViewport() {
   }
 }
 addEventListener('resize', () => { clearTimeout(_resizeT); _resizeT = setTimeout(syncViewport, 80); }, {passive: true});
-WIDE.addEventListener('change', () => { document.body.classList.remove('side-open'); $('#sidescrim').hidden = true; syncViewport(); });
+WIDE.addEventListener('change', () => { document.body.classList.remove('side-open'); $('#sidescrim').hidden = true; trapOff($('#side')); syncViewport(); });
 // Coming back to a tab left open or un-minimized: refresh live telemetry & models.
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;

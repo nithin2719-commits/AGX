@@ -1227,6 +1227,7 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:20px;padding:0 
   padding:7px 10px;overflow-wrap:anywhere}
 .ask-pre{font:500 var(--fs-sm)/1.5 var(--code);color:var(--fg-2);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-md);
   padding:9px 11px;margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.ask-desktop{max-height:none}   /* desktop input is shown whole: nothing to approve below a fold */
 .ask-row{display:flex;gap:8px;flex-wrap:wrap}
 .ask-ans{display:flex;align-items:center;gap:7px;font-size:var(--fs-md);color:var(--mute)}
 .ask-ans.yes .i{color:var(--ok)} .ask-ans.no .i{color:var(--bad)}
