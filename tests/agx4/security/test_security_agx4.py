@@ -199,6 +199,7 @@ class TestSecurityAndAutomationAGX4(unittest.TestCase):
         self_pid = os.getpid()
         fake_clients = json.dumps([{"address": "0x999", "pid": self_pid, "class": "agx-ui", "title": "AGX Console", "workspace": {"name": "1"}, "focusHistoryID": 0}])
         with mock.patch.object(agent.sys, "platform", "linux"), \
+             mock.patch("agx_env.platforms.desktop_guard.lock_state", return_value=("unlocked", "")), \
              mock.patch("agent.subprocess.run", return_value=mock.MagicMock(stdout=fake_clients, returncode=0)):
             r_self = agent.computer({"action": "focus", "text": "agx"}, approve=lambda *_: True)
             self.assertFalse(r_self.get("ok"))

@@ -249,7 +249,14 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
         aid = secrets.token_hex(6)
         box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
         mine.append(box)
-        if kind == "computer":
+        if kind == "computer" and args.get("shown"):
+            # desktop input: the whole text and target, this once only
+            from agx_env.platforms import desktop_guard
+            act = str(args.get("action") or "")
+            q.put({"ask": {"aid": aid, "site": "this computer", "label": act.split()[0] if act else "",
+                           "question": desktop_guard.question(args), "said": str(args["shown"]),
+                           "desktop": True, "submit": False}})
+        elif kind == "computer":
             act = str(args.get("action") or "")
             base_act = act.split()[0].lower() if act else ""
             q.put({"ask": {"aid": aid, "site": "this computer", "label": act,
@@ -284,6 +291,8 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
         if ans == "a" and kind not in _no_cache:
             sites.add(site)
         q.put({"asked": {"aid": aid, "answer": ans or "", "site": site}})
+        if kind == "computer" and args.get("shown"):
+            return ans == "y"                       # there is no "always" for desktop input
         return ans in ("y", "a")
 
     def approve(kind, args):
@@ -306,6 +315,8 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
         if auto and kind == "computer" and not security.is_sensitive_computer_action(args.get("action")):
             return True
         return _ask_browser(kind, args)
+
+    approve.cancelled = _is_cancelled       # checked again between the yes and the desktop
 
     def work():
         try:

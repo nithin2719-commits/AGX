@@ -192,6 +192,8 @@ TOOLS = {
                                                            "sleep", "reboot", "poweroff"]},
                      "value": {"type": "integer", "description": "percent, for volume and brightness"},
                      "text": {"type": "string", "description": "text/query/workspace target"},
+                     "window": {"type": "string", "description": "for type_text and press_key: address, class or "
+                                "title of the window to type into (from 'windows'); default the active window"},
                      "x": {"type": "integer", "description": "desktop X coordinate for cursor_move"},
                      "y": {"type": "integer", "description": "desktop Y coordinate for cursor_move"}}, ["action"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
@@ -1920,11 +1922,25 @@ def browse(args, approve=None):
 COMPUTER_ASK = ("sleep", "reboot", "poweroff")      # these turn it off: the user says yes first
 
 
+def _with_focus_check(result, target):
+    """Typing goes wherever the keyboard is: say so if that moved while it was being typed."""
+    from agx_env.platforms import desktop_guard
+    if target is None:
+        return result
+    try:
+        now = desktop_guard.active_window()
+    except desktop_guard.GuardError:
+        now = None
+    if now is None or now.address != target.address:
+        result["warning"] = "another window took the keyboard while typing; check where the text went"
+    return result
+
+
 def computer(args, approve=None):
     """The computer tool: desktop inspection, UI control, and OS controls via central policy."""
     import security
     import workspace
-    from agx_env.platforms import process as _plat_proc, windows_uia as _win_uia
+    from agx_env.platforms import desktop_guard, process as _plat_proc, windows_uia as _win_uia
 
     arg_map = args if isinstance(args, dict) else {}
     action = str(arg_map.get("action") or "").strip().lower()
@@ -1955,21 +1971,37 @@ def computer(args, approve=None):
         if not ws_chk:
             return {"error": "switch_workspace requires workspace number or name"}
 
-    approval_payload = {"action": action}
-    if action == "launch":
-        app = str(arg_map.get("text") or "").strip()
-        approval_payload = {"action": f"launch {app}"}
-    elif action == "press_key":
-        key = str(arg_map.get("text") or "Return").strip()
-        approval_payload = {"action": f"press_key {key}"}
+    target = None
+    if action in desktop_guard.INPUT_ACTIONS:
+        def ask(payload):
+            asked = []
 
-    ok_pol, why_pol = security.check_tool_policy("computer", approval_payload, approve=approve, actor="agent")
-    if not ok_pol:
-        if action == "launch":
-            return {"error": f"user did not approve launching {str(arg_map.get('text') or '').strip()}"}
-        if action in COMPUTER_ASK:
-            return {"error": f"the user did not approve {action}"}
-        return {"error": why_pol or f"user did not approve {action}"}
+            def shown_to(kind, a):
+                asked.append(True)
+                return bool(approve(kind, a))
+            ok, why = security.check_tool_policy("computer", payload, approve=shown_to if approve else None,
+                                                 actor="agent")
+            ask.why = why
+            return ok, bool(asked)
+
+        ask.why = ""
+        frozen, target, kind, why = desktop_guard.authorize(
+            action, arg_map, ask, cancelled=getattr(approve, "cancelled", None), audit=security.audit_event)
+        if kind == "refused":
+            return {"ok": False, "error": why}
+        if kind == "denied":
+            if action == "launch":
+                return {"error": f"user did not approve launching {str(arg_map.get('text') or '').strip()}"}
+            if action in COMPUTER_ASK:
+                return {"error": f"the user did not approve {action}"}
+            return {"error": ask.why or f"user did not approve {action}"}
+        arg_map = frozen
+    else:
+        ok_pol, why_pol = security.check_tool_policy("computer", {"action": action}, approve=approve, actor="agent")
+        if not ok_pol:
+            if action in COMPUTER_ASK:
+                return {"error": f"the user did not approve {action}"}
+            return {"error": why_pol or f"user did not approve {action}"}
 
     is_win = sys.platform == "win32"
 
@@ -2136,19 +2168,21 @@ def computer(args, approve=None):
                 return {"ok": True, "typed": res.get("chars_sent", len(txt))}
             return res
         try:
-            r = subprocess.run(["wtype", txt], capture_output=True, text=True, timeout=5)
-            return {"ok": r.returncode == 0, "typed": len(txt)}
-        except OSError as e:
-            return {"ok": False, "error": str(e)}
+            r = subprocess.run(["wtype", "-"], input=txt, capture_output=True, text=True,
+                               timeout=max(5, len(txt) // 40), env=desktop_guard.session_env())
+            return _with_focus_check({"ok": r.returncode == 0, "typed": len(txt)}, target)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"ok": False, "error": f"typing did not finish: {e}"}
 
     if action == "press_key":
         key = str(arg_map.get("text") or "Return").strip()
         if is_win:
             return {"ok": False, "error": f"press_key '{key}' requires Windows UIA key mapping or type_text"}
         try:
-            r = subprocess.run(["wtype", "-k", key], capture_output=True, text=True, timeout=5)
-            return {"ok": r.returncode == 0, "key": key}
-        except OSError as e:
+            r = subprocess.run(["wtype", "-k", key], capture_output=True, text=True, timeout=5,
+                               env=desktop_guard.session_env())
+            return _with_focus_check({"ok": r.returncode == 0, "key": key}, target)
+        except (OSError, subprocess.TimeoutExpired) as e:
             return {"ok": False, "error": str(e)}
 
     if action == "clipboard_get":

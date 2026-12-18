@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -368,6 +369,42 @@ def is_sensitive_computer_action(action: str) -> bool:
     return base_act in SENSITIVE_COMPUTER_ACTIONS
 
 
+_DESKTOP_INJECTORS = frozenset({"wtype", "ydotool", "xdotool", "dotool", "wlrctl", "wl-copy"})
+_WRAPPERS = frozenset({"env", "nice", "nohup", "timeout", "setsid", "sudo", "doas", "command", "exec", "xargs",
+                       "stdbuf", "time"})
+
+
+def desktop_input_command(command: str, _depth: int = 0) -> str:
+    """The desktop-input program a shell command would run, or ''. A guard against the plain ways
+    round the computer tool, not a sandbox: a script the command starts is not looked into."""
+    for segment in _split_shell_segments(str(command or "").replace("\n", " ; ")):
+        words = segment.split()
+        while words:
+            word = _strip_shell_obfuscation(words[0].lstrip("({`$"))
+            if "=" in words[0] and not words[0].startswith(("-", "=")):
+                words = words[1:]                       # VAR=value before the program
+            elif word in _WRAPPERS:
+                words = words[1:]
+                while words and (words[0].startswith("-") or words[0].replace(".", "").rstrip("smhd").isdigit()):
+                    words = words[1:]
+            else:
+                break
+        if not words:
+            continue
+        program = _strip_shell_obfuscation(words[0].lstrip("({`$"))
+        if program in _DESKTOP_INJECTORS:
+            return program
+        rest = [_strip_shell_obfuscation(w) for w in words[1:]]
+        if program == "hyprctl" and {"sendshortcut", "sendkeystate", "movecursor", "exec"} & set(rest):
+            return "hyprctl dispatch"
+        if program in ("sh", "bash", "zsh", "dash") and "-c" in words and _depth < 3:
+            inner = segment.split("-c", 1)[1].strip().strip("\"'")
+            found = desktop_input_command(inner, _depth + 1)
+            if found:
+                return found
+    return ""
+
+
 def _strip_shell_obfuscation(token: str) -> str:
     cleaned = str(token or "").strip().replace("\\", "").replace("'", "").replace('"', "")
     return os.path.basename(cleaned).lower()
@@ -565,6 +602,11 @@ class ToolInspectorPipeline:
         egress: list[str] = []
         if name == "run_command":
             cmd = str(arg_map.get("cmd") or arg_map.get("command") or "")
+            injector = desktop_input_command(cmd)
+            if injector:
+                return ToolInspectResult(PolicyDecision.DENY,
+                                         f"dangerous command policy: {injector} sends desktop input; "
+                                         "use the computer tool, which checks the lock screen and asks")
             dangerous, reason = inspect_command_execution(cmd)
             if dangerous:
                 return ToolInspectResult(PolicyDecision.DENY, f"dangerous command policy: {reason}")
@@ -658,6 +700,17 @@ def audit_log(limit: int = 100, event_filter: str = "") -> list[dict[str, Any]]:
     return out
 
 
+def _audit_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Desktop input is logged by size and fingerprint: typed text and clipboard stay out of the log."""
+    if name != "computer" or not ({"shown", "text"} & set(args)):
+        return args
+    out = {k: v for k, v in args.items() if k not in ("shown", "text")}
+    text = str(args.get("text") or "")
+    out["chars"] = len(text)
+    out["sha256"] = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+    return out
+
+
 def check_tool_policy(
     tool_name: str,
     args: dict[str, Any] | None = None,
@@ -695,7 +748,7 @@ def check_tool_policy(
         if approve is None or not approve(name, arg_map):
             audit_event(
                 "approval_denied",
-                {"tool": name, "args": arg_map, "reason": res.reason},
+                {"tool": name, "args": _audit_args(name, arg_map), "reason": res.reason},
                 ok=False,
                 actor=actor,
                 risk="medium",
@@ -704,7 +757,7 @@ def check_tool_policy(
 
     audit_event(
         "policy_allow",
-        {"tool": name, "args": arg_map if name == "computer" else None, "egress": res.egress_urls},
+        {"tool": name, "args": _audit_args(name, arg_map) if name == "computer" else None, "egress": res.egress_urls},
         ok=True,
         actor=actor,
         risk="medium" if name in SENSITIVE_TOOLS else "low",

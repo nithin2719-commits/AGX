@@ -815,6 +815,10 @@ class Chat:
         """(allowed, why) for a command or a power action."""
         if not commands_on():
             return False, "commands off"
+        if kind == "computer" and args.get("shown"):      # desktop input: all of it, this once
+            from agx_env.platforms import desktop_guard
+            ans = self.ask(f"{desktop_guard.question(args)}\n```{args['shown']}```\nreply: *yes* / *no*")
+            return ans == "y", ("yes" if ans == "y" else "no answer" if not ans else "no")
         if kind == "computer":                            # sleep / restart / shut down: always asked
             q = POWER_ASK.get(args.get("action"), "Go ahead?")
             return self._said(self.ask(q + "\nreply: *yes* / *no*"))

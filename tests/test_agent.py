@@ -831,7 +831,9 @@ class TestCodingTools(unittest.TestCase):
                 return mock.Mock(returncode=0, stdout='{"id": 1, "name": "1"}', stderr="")
             return mock.Mock(returncode=0, stdout="ok", stderr="")
 
-        with mock.patch("subprocess.run", fake_run):
+        from agx_env.platforms import desktop_guard
+        with mock.patch("subprocess.run", fake_run), \
+                mock.patch.object(desktop_guard, "lock_state", return_value=("unlocked", "")):
             wins = agent.computer({"action": "windows"})["windows"]
             self.assertTrue(wins[0]["minimized"])
             self.assertFalse(wins[0]["maximized"])

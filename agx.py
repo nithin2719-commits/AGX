@@ -750,6 +750,9 @@ def work_root(s):
 def _approval(s, kind, args):
     """(preview renderable or text, question, the "always" switch) for a tool
     that would change something."""
+    if kind == "computer" and args.get("shown"):        # desktop input: all of it, this once
+        from agx_env.platforms import desktop_guard
+        return (args["shown"], "text"), desktop_guard.question(args), "desktop-never-kept"
     if kind == "computer":                              # power: asked every time (no "always" switch is kept)
         return None, {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
                       "poweroff": "Shut the computer down?"}.get(args.get("action"), "Go ahead?"), "power-never-kept"
@@ -850,6 +853,46 @@ def _ask_inline(preview, question, always):
     return ans in ("", "y", "yes")
 
 
+def _unwatched_approve(kind, args):
+    """`agx supervise` and `agx workflow run` ask nobody: ordinary commands pass, desktop input never does."""
+    import agent as _ag
+    if kind == "computer":
+        return False
+    return not _ag.is_dangerous_command((args or {}).get("command", ""))
+
+
+def _ask_desktop(shown, question):
+    """Desktop input needs a typed y: Enter alone is not a yes, and there is no "always"."""
+    if TUI:
+        from rich.padding import Padding
+        TUI.note(Padding(Text(shown), (0, 0, 0, 2)))      # Text: nothing in it is read as markup
+        rc = RC.get("client")
+        aid = rc.asking(question, (shown, "text")) if rc else None
+        if rc:
+            rc.current = aid
+        ans = "n"
+        try:
+            ans = TUI.confirm(question, keys="yn", explicit=True)
+        finally:
+            if aid:
+                rc.asked(aid, ans)
+        return ans == "y"
+    if not sys.stdin.isatty():
+        return False
+    live = LIVE["live"]
+    if live:
+        live.stop()
+    try:
+        print(shown)
+        ans = input(f"  {question} [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        ans = "n"
+    finally:
+        if live:
+            live.start()
+    return ans in ("y", "yes")
+
+
 def approver(s):
     """Ask before the assistant runs code, or creates or changes a file or a
     folder. The sandbox has no network and no access to your files, and file
@@ -871,10 +914,14 @@ def approver(s):
                 TUI.note(shown) if TUI else con.print(shown)
             if kind in ("edit_file", "write_file", "make_dir", "run_code", "run_command"):
                 return True
-            if kind == "computer" and args.get("action") not in ("sleep", "reboot", "poweroff", "launch", "type_text", "press_key"):
-                return True
+            if kind == "computer":
+                import security
+                if not security.is_sensitive_computer_action(args.get("action")):
+                    return True
         if kind == "run_command" and _ag.is_safe_command(args.get("command", "")):
             return True
+        if switch == "desktop-never-kept":
+            return _ask_desktop(preview[0], question)
         if switch.startswith("cmd:"):                   # "a" for a command allows that program for this chat
             allowed = s.setdefault("allow_cmds", [])
             if switch[4:] and switch[4:] in allowed:
@@ -3384,7 +3431,7 @@ def main(argv=None):
         else:
             res = supervisor.supervise(
                 goal_txt, project=args.project,
-                approve=lambda t, a: not _ag.is_dangerous_command((a or {}).get("command", "")),
+                approve=_unwatched_approve,
                 execute=True,
             )
             print(json.dumps(res, indent=2))
@@ -3434,7 +3481,7 @@ def main(argv=None):
         elif op == "run" and len(sub) > 1:
             res = workflows.run_workflow(
                 sub[1], goal=" ".join(sub[2:]), project=args.project,
-                approve=lambda t, a: not _ag.is_dangerous_command((a or {}).get("command", "")),
+                approve=_unwatched_approve,
             )
             print(json.dumps(res, indent=2))
         elif op == "delete" and len(sub) > 1:

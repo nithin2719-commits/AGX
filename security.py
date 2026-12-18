@@ -34,6 +34,7 @@ from agx_env.core.security import (
     audit_event,
     audit_log,
     check_tool_policy,
+    desktop_input_command,
     inspect_command_execution,
     is_dangerous_command,
     is_sensitive_computer_action,

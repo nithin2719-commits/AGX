@@ -316,7 +316,7 @@ def approver(rec):
     sites = set()
 
     def approve(kind, args):
-        if kind == "run_command":
+        if kind in ("run_command", "computer"):     # nobody is watching the desktop
             return False
         if kind != "browser":
             return True

@@ -650,10 +650,10 @@ class TUI:
                 self.add(r)
 
     # -- questions from the worker
-    def confirm(self, question, keys="yna"):
-        """Ask a y/n(/a) question at the bottom and wait for the key."""
+    def confirm(self, question, keys="yna", explicit=False):
+        """Ask a y/n(/a) question at the bottom and wait for the key. `explicit`: Enter is not a yes."""
         ev = threading.Event()
-        self.ask_state = {"q": question, "ev": ev, "ans": "n", "keys": keys}
+        self.ask_state = {"q": question, "ev": ev, "ans": "n", "keys": keys, "explicit": explicit}
         self.refresh()
         while not ev.wait(0.5) and not getattr(self, "done", False):
             pass
@@ -879,7 +879,8 @@ class TUI:
 
         @kb.add("enter", filter=asking)
         def _(e):
-            self.answer("y")
+            if not (self.ask_state or {}).get("explicit"):
+                self.answer("y")
 
         @kb.add("escape", filter=asking, eager=True)
         def _(e):

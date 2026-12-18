@@ -256,6 +256,8 @@ def _default_step_runner(step, prompt, approve=None, cwd=None, project=None, run
         )
         return ok
 
+    scoped_approve.cancelled = lambda: bool(run_id and security.is_cancelled(run_id))
+
     mcfg = providers.agent_model(step["agent"])
     quick = step.get("profile") == "fast"
     text_parts, steps_log, err, model_used = [], [], "", ""
