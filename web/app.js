@@ -1524,11 +1524,11 @@ function renderDeckRecent() {
     return `<a class="dr-item" href="#/c/${encodeURIComponent(c.id)}">${ic(icon)}<span class="dr-t">${esc(chatLabel(c))}</span>
       <span class="dr-m">${esc(CHAT_FROM[c.source] || 'Web')} · ${esc(rel(c.at))}</span></a>`; }).join('')}</div>` : '');
 }
-function chatRow(c) {
+function chatRow(c, n = 1) {
   const pinned = PINS.has(c.id);
   return `<div class="chatrow${pinned ? ' pinned' : ''}">
       <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
-        ${c.project ? `<span class="chat-ic" title="In ${esc(projName(c.project))}">${ic('folder')}</span>` : c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : c.source === 'telegram' ? `<span class="chat-ic" title="From Telegram">${ic('send')}</span>` : c.source === 'whatsapp' ? `<span class="chat-ic" title="From WhatsApp">${ic('phone')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : `<span class="chat-ic">${ic('chat')}</span>`}<span class="nm">${esc(chatLabel(c))}</span></a>
+        ${c.project ? `<span class="chat-ic" title="In ${esc(projName(c.project))}">${ic('folder')}</span>` : c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : c.source === 'telegram' ? `<span class="chat-ic" title="From Telegram">${ic('send')}</span>` : c.source === 'whatsapp' ? `<span class="chat-ic" title="From WhatsApp">${ic('phone')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : `<span class="chat-ic">${ic('chat')}</span>`}<span class="nm">${esc(chatLabel(c))}</span>${n > 1 ? `<span class="nm-n" title="${n} chats with this name. Search for it to see each one.">${n}</span>` : ''}</a>
       <button class="ibtn pin" data-do="pinChat" data-id="${esc(c.id)}" aria-pressed="${pinned}" aria-label="${pinned ? 'Unpin' : 'Pin'} chat ${esc(c.title)}">${ic('pin')}</button>
       <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
 }
@@ -1560,12 +1560,20 @@ function renderSideChats() {
   const known = new Set(CHATS.map(c => c.id));    // older chats past the loaded list still turn up
   const older = q ? (CHATQ.res || []).filter(r => inside.has(r.id) && !known.has(r.id))
     .map(r => ({id: r.id, title: r.title || 'Untitled', project: r.project, at: Date.parse(r.when) || 0})) : [];
-  const rest = CHATS.filter(c => !PINS.has(c.id) && hit(c)).concat(older).slice(0, q ? 60 : 30);
+  // Ten chats in a row with one name (a routine, a test run again and again) read as one row with a count;
+  // a search lists each of them.
+  const rows = [];
+  CHATS.filter(c => !PINS.has(c.id) && hit(c)).concat(older).forEach(c => {
+    const g = dayLabel(c.at || Date.now()), key = chatLabel(c), prev = rows[rows.length - 1];
+    if (!q && prev && prev.key === key && prev.g === g) prev.n++;
+    else rows.push({c, g, key, n: 1});
+  });
+  const rest = rows.slice(0, q ? 60 : 30);
   let group = '';
-  setHTML($('#sidechats'), rest.length ? rest.map(c => {
-    const g = dayLabel(c.at || Date.now()), head = g !== group ? `<p class="side-day">${g}</p>` : '';
+  setHTML($('#sidechats'), rest.length ? rest.map(({c, g, n}) => {
+    const head = g !== group ? `<p class="side-day">${g}</p>` : '';
     group = g;
-    return head + chatRow(c);
+    return head + chatRow(c, n);
   }).join('') : `<p class="side-empty">${q ? `No chats mention “${esc(q)}”.` : 'Your chats show up here.'}</p>`);
   renderDeckRecent();
 }
@@ -2171,7 +2179,7 @@ function renderChatProject() {
     return;
   }
   $('#wsq').placeholder = p ? `Ask inside ${projName(p)}…` : 'Message AGX…';
-  $('#decklive').hidden = !!p;
+  $('#gauges').hidden = !!p || !HUD.d;
   if (!p) { if (typeof hudRender === 'function') hudRender(); return; }
   setText($('#greetp'), info && info.goal ? info.goal : 'Ask anything. AGX reads this project\'s goal, notes and files, and keeps notes as it goes.');
 }
@@ -2661,31 +2669,27 @@ function meter(key, label, icon, pct, value, note, level) {
     <span class="pm-bar" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct == null ? 0 : pct}">${segs}</span>
     <span class="pm-v"><b>${esc(value)}</b>${note ? `<small>${esc(note)}</small>` : ''}</span></div>`;
 }
+// What the voice is doing and the window it would see, in plain words. The runtime checks (sandbox, uv,
+// docker) are the Command Center's System tab's business, not this page's.
+const HUD_SAYS = {idle: 'Voice: ready', listening: 'Voice: listening', thinking: 'Voice: thinking', speaking: 'Voice: speaking',
+  error: 'Voice: something went wrong'};
 function pcHudRender() {
   const el = $('#pchud'), h = PC.hud;
   if (!el || !h) return;
-  const v = h.voice || {}, hy = h.hyprland || {}, rt = h.runtimes || {};
-  const st = v.state || 'idle';
-  const win = hy.window ? `${hy.window.class || 'win'}: ${hy.window.title || ''}` : `${hy.windows || 0} windows`;
-  const chips = [
-    ['Ext', !!h.chrome_ext],
-    ['bwrap', !!rt.bwrap],
-    ['uv', !!rt.uv],
-    ['docker', !!rt.docker],
-    ['Hyprland', !!hy.active],
-  ].map(([k, on]) => `<span class="pc-hud-chip${on ? ' on' : ''}">${esc(k)}: ${on ? 'on' : 'off'}</span>`).join('');
+  const v = h.voice || {}, hy = h.hyprland || {};
+  const st = v.state || 'idle', busy = st !== 'idle' && st !== 'error';
+  const w = hy.window, win = w ? `Looking at ${w.title || w.class || 'a window'}` : '';
   const traces = (h.traces || []).slice(0, 3).map(t =>
     `<div>${esc(t.kind || 'trace')} · ${esc(t.name || t.detail || '')}${t.ms ? ` (${Math.round(t.ms)} ms)` : ''}</div>`
   ).join('');
   setHTML(el, `<div class="pc-hud-top">
       <span class="pc-orb ${esc(st)}" aria-hidden="true"></span>
-      <div class="pc-hud-title">AGX HUD · ${esc(st)}<small>${esc(v.detail || win)}</small></div>
+      <div class="pc-hud-title">${esc(HUD_SAYS[st] || 'Voice: ' + st)}<small>${esc(v.detail || win)}</small></div>
       <div class="pc-hud-acts">
         <button class="btn sm" data-do="hudTalk">Talk</button>
-        <button class="btn sm" data-do="hudBarge">Stop</button>
+        ${busy ? '<button class="btn sm" data-do="hudBarge">Stop</button>' : ''}
       </div>
     </div>
-    <div class="pc-hud-chips">${chips}</div>
     ${traces ? `<div class="pc-hud-traces">${traces}</div>` : ''}`);
 }
 function pcRender() {
@@ -2851,7 +2855,6 @@ async function phFetch() {
   const j = await post({action: 'ws_phone'}).catch(() => null);
   if (!j || !j.ok) return null;
   PH.d = j;
-  if (deckOn()) hudSide();
   const wa = j.whatsapp || {};
   const needs = wa.deps && !wa.linked && wa.state !== 'pairing';
   $('#phonedot').hidden = !needs;
@@ -3593,8 +3596,7 @@ async function tick() {
     const busy = DATA.reduce((n, p) => n + working(p).length, 0);
     bootLine('crew', busy ? `${plural(busy, 'agent')} working` : `claude · agy idle · ${plural(DATA.length, 'repo')}`, 'ok');
     renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
-    if (deckOn()) hudSide();
-    if (tick.n % 15 === 14) loadWall();                      // a new desktop wallpaper shows up within a minute
+      if (tick.n % 15 === 14) loadWall();                      // a new desktop wallpaper shows up within a minute
     if (VIEW === 'proj') renderDetail();
     syncSweeps();
     tick.n = (tick.n || 0) + 1;
@@ -3708,9 +3710,10 @@ Object.assign(DO, {
 });
 
 // ---------------------------------------------------------------- home: the live deck
-// The empty chat is a command deck: a big clock, gauges for this machine,
-// what's playing, the crew and the phone, and one-tap actions. It polls only
-// while you're looking at it (the light reading, about 0.1 s on the server).
+// The empty chat: a big clock and the greeting, one line about this machine,
+// the last chats, then the chat box. Everything else is one click away (the
+// rail, Ctrl+K). It polls only while you're looking at it (the light reading,
+// about 0.1 s on the server).
 const HUD = {d: null, busy: false};
 const deckOn = () => VIEW === 'chat' && !WS.log.length && !document.hidden;
 async function hudFetch() {
@@ -3729,23 +3732,20 @@ function powerLine(b) {
     : b.status === 'Full' || b.status === 'Not charging' ? 'plugged in' : (b.status || '').toLowerCase();
   return [`${b.pct}% · ${t}`, b.status === 'Discharging' && b.pct <= 15 ? 'bad' : b.status === 'Discharging' && b.pct <= 30 ? 'warn' : 'ok'];
 }
-function gaugeList(d) {
-  const b = d.battery, mem = d.mem || {}, disk = d.disk || {}, pct = (u, t) => t ? Math.round(100 * u / t) : 0;
-  const dpct = pct(disk.used, disk.total), t = d.temp;
+// One quiet line about this computer under the greeting: a reading is tinted only when it needs you,
+// and the whole line opens the Computer page, which has the detail (and the sound and screen controls).
+function statList(d) {
+  const b = d.battery, mem = d.mem || {}, disk = d.disk || {}, pct = (u, t) => t ? Math.round(100 * u / t) : 0, t = d.temp;
+  const mp = pct(mem.used, mem.total), dp = pct(disk.used, disk.total);
   return [
-    b ? {k: 'bat', icon: 'battery', label: 'Battery', v: b.pct, val: b.pct, unit: '%', sub: powerLine(b)[0].split(' · ').pop(),
-      st: powerLine(b)[1], live: b.status === 'Charging'}
-      : {k: 'bat', icon: 'power', label: 'Power', v: 100, val: 'AC', unit: '', sub: 'mains', st: 'ok'},
-    {k: 'cpu', icon: 'chip', label: 'CPU', v: d.cpu || 0, val: d.cpu == null ? '–' : d.cpu, unit: '%',
-      sub: `load ${(d.load || [])[0] || '–'}`, st: d.cpu > 90 ? 'warn' : 'ok'},
-    {k: 'mem', icon: 'grid', label: 'Memory', v: pct(mem.used, mem.total), val: pct(mem.used, mem.total), unit: '%',
-      sub: `${gb(mem.used || 0)} / ${gb(mem.total || 0)}`, st: pct(mem.used, mem.total) > 90 ? 'warn' : 'ok'},
-    {k: 'disk', icon: 'disk', label: 'Disk', v: dpct, val: dpct, unit: '%', sub: `${gb(disk.free || 0)} free`,
-      st: disk.free < 20e9 ? 'bad' : dpct >= 95 ? 'warn' : 'ok'},
-    {k: 'wifi', icon: 'wifi', label: 'Wi-Fi', v: d.wifi ? d.wifi.signal || 0 : 0, val: d.wifi ? d.wifi.signal : '–',
-      unit: d.wifi ? '%' : '', sub: d.wifi ? d.wifi.ssid : 'offline', st: d.wifi ? (d.wifi.signal < 35 ? 'warn' : 'ok') : 'warn'},
-    {k: 'temp', icon: 'temp', label: 'Heat', v: t == null ? 0 : Math.max(0, Math.min(100, (t - 25) * 100 / 75)), val: t == null ? '–' : t,
-      unit: t == null ? '' : '°', sub: t == null ? 'no sensor' : t < 60 ? 'cool' : t < 80 ? 'warm' : 'hot', st: t >= 90 ? 'bad' : t >= 80 ? 'warn' : 'ok'},
+    b ? {k: 'bat', l: 'Battery', v: `${b.pct}%${b.status === 'Charging' ? ' charging' : ''}`, st: powerLine(b)[1], tip: powerLine(b)[0]}
+      : {k: 'bat', l: 'Power', v: 'mains', st: 'ok'},
+    {k: 'cpu', l: 'CPU', v: d.cpu == null ? '–' : `${d.cpu}%`, st: d.cpu > 90 ? 'warn' : 'ok', tip: `load ${(d.load || [])[0] || '–'}`},
+    {k: 'mem', l: 'Memory', v: `${mp}%`, st: mp > 90 ? 'warn' : 'ok', tip: `${gb(mem.used || 0)} of ${gb(mem.total || 0)} in use`},
+    {k: 'disk', l: 'Disk', v: `${gb(disk.free || 0)} free`, st: disk.free < 20e9 ? 'bad' : dp >= 95 ? 'warn' : 'ok'},
+    {k: 'wifi', l: 'Wi-Fi', v: d.wifi ? `${d.wifi.signal}%` : 'off', st: d.wifi ? (d.wifi.signal < 35 ? 'warn' : 'ok') : 'warn',
+      tip: d.wifi ? d.wifi.ssid : 'not connected'},
+    ...(t == null ? [] : [{k: 'temp', l: 'Heat', v: `${t}°`, st: t >= 90 ? 'bad' : t >= 80 ? 'warn' : 'ok'}]),
   ];
 }
 function hudRender() {
@@ -3753,49 +3753,22 @@ function hudRender() {
   if (!d) return;
   bootLine('power', ...powerLine(d.battery));
   bootHost(d.host);
-  const box = $('#gauges');
-  gaugeList(d).forEach(g => {
-    let el = $(`.gauge[data-k="${g.k}"]`, box);
+  const box = $('#gauges'), list = statList(d), off = !!WS.project;
+  if (box.hidden !== off) box.hidden = off;
+  list.forEach(g => {                                  // a refresh that changes nothing writes nothing
+    let el = $(`.st[data-k="${g.k}"]`, box);
     if (!el) {
-      el = document.createElement('div');
-      el.className = 'gauge'; el.dataset.k = g.k; el.setAttribute('role', 'listitem');
-      el.innerHTML = `<div class="g-ring"><i class="g-arc"></i><b></b></div><p class="g-l">${ic(g.icon)}<span></span></p><p class="g-s"></p>`;
+      el = document.createElement('span');
+      el.className = 'st'; el.dataset.k = g.k; el.innerHTML = '<span></span> <b></b>';
       box.appendChild(el);
     }
-    const v = String(Math.round(g.v)), label = `${g.label} ${g.val}${g.unit}, ${g.sub}`;
-    if (el.style.getPropertyValue('--v') !== v) el.style.setProperty('--v', v);      // a refresh that changes nothing writes nothing
+    setText(el.firstChild, g.l);
+    setText($('b', el), g.v);
     if (el.dataset.st !== g.st) el.dataset.st = g.st;
-    if (el.classList.contains('charging') !== !!g.live) el.classList.toggle('charging', !!g.live);
-    gaugeNum(el, g);
-    setText($('.g-l span', el), g.label);
-    setText($('.g-s', el), g.sub);
-    if (el.getAttribute('aria-label') !== label) el.setAttribute('aria-label', label);
+    if (el.title !== (g.tip || '')) el.title = g.tip || '';
   });
-  const m = d.media, vol = d.volume || {}, playing = m && m.status === 'Playing', art = m && m.title && m.art;
-  $('#hsound').classList.toggle('playing', !!playing);
-  setHTML($('#hsound'), `${art ? `<span class="np-bg" aria-hidden="true"><i style="background-image:url('${esc(art.replace(/['"()\\\s]/g, c => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')))}')"></i></span>` : ''}
-    <header>${ic(vol.muted ? 'mute' : 'vol')}<b>Sound</b><small>${playing ? '<i class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></i>' : ''}${m ? esc((m.status || '').toLowerCase()) : 'nothing playing'}</small></header>
-    ${m && m.title ? `<div class="np-row">${art ? `<img class="np-art" src="${esc(art)}" alt="">` : ''}<p class="np"><b>${esc(m.title)}</b><span>${esc(m.artist || '')}</span></p></div>` : ''}
-    <div class="sctl">
-      ${m ? `<button class="ibtn xs" data-do="hudOp" data-op="prev" aria-label="Previous">${ic('prev')}</button>
-      <button class="ibtn xs pp" data-do="hudOp" data-op="play" aria-label="${playing ? 'Pause' : 'Play'}">${ic(playing ? 'pause' : 'play')}</button>
-      <button class="ibtn xs" data-do="hudOp" data-op="next" aria-label="Next">${ic('next')}</button>` : `<span class="sctl-l">${ic('vol')}Volume</span>`}
-      <span class="grow"></span>
-      <button class="ibtn xs" data-do="hudOp" data-op="mute" aria-label="${vol.muted ? 'Unmute' : 'Mute'}" aria-pressed="${!!vol.muted}">${ic(vol.muted ? 'mute' : 'vol')}</button>
-      <button class="ibtn xs" data-do="hudVol" data-step="-5" aria-label="Volume down">${ic('minus')}</button>
-      <span class="vbar-m${vol.muted ? ' muted' : ''}" role="meter" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${vol.pct || 0}"><i style="width:${vol.pct || 0}%"></i></span>
-      <b class="vnum">${vol.pct == null ? '–' : vol.pct}</b>
-      <button class="ibtn xs" data-do="hudVol" data-step="5" aria-label="Volume up">${ic('plus')}</button>
-    </div>
-    ${d.brightness == null ? '' : `<div class="sctl">
-      <span class="sctl-l">${ic('sun')}Screen</span><span class="grow"></span><span class="sctl-sp"></span>
-      <button class="ibtn xs" data-do="hudVol" data-op="brightness" data-step="-10" aria-label="Dimmer">${ic('minus')}</button>
-      <span class="vbar-m" role="meter" aria-label="Brightness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${d.brightness}"><i style="width:${d.brightness}%"></i></span>
-      <b class="vnum">${d.brightness}</b>
-      <button class="ibtn xs" data-do="hudVol" data-op="brightness" data-step="10" aria-label="Brighter">${ic('plus')}</button>
-    </div>`}`);
+  [...box.children].forEach(el => { if (!list.some(g => g.k === el.dataset.k)) el.remove(); });
   if (!WS.project && WS.mode !== 'image') setText($('#greetp'), '');
-  hudSide();
 }
 // The weather under the greeting: the server asks wttr.in at most every 20
 // minutes; this asks the server every 10 while the deck is up.
@@ -3828,23 +3801,6 @@ function wxRender() {
   if (!d) return;
   setHTML(el, `${ic(wxIcon(d.code, wxNight(d)))}<b>${d.temp}°</b><span>${esc((d.desc || '').toLowerCase())}</span><span>${esc(d.place)}</span>`);
   el.title = `${d.low}° to ${d.high}° today · feels ${d.feels}° · humidity ${d.humidity}% · wind ${d.wind} km/h${d.stale ? ' · last known' : ''}`;
-}
-// The crew and phone cards: from data the page already polls.
-function hudSide() {
-  const ag = AGENTS.map(a => {
-    const n = agentNow(a), on = n.on.length > 0;
-    return `<span class="hc-ag t-${a}${on ? ' working' : ''}">${av(a, on)}<span><b>${NAME[a]}</b><small>${esc(n.line)}</small></span></span>`;
-  }).join('');
-  const busy = DATA.reduce((n, p) => n + working(p).length, 0);
-  setHTML($('#hcrew'), `<header>${ic('pulse')}<b>Crew</b><small>${busy ? plural(busy, 'agent') + ' working' : 'idle'}</small></header>
-    <div class="hc-ags">${ag}</div>`);
-  const p = PH.d, wa = (p && p.whatsapp) || {}, tg = (p && p.telegram) || {};
-  const waOk = wa.state === 'online';
-  setHTML($('#hphone'), `<header>${ic('phone')}<b>Phone</b><small>${p ? (waOk ? 'online' : esc(wa.unlinked_at ? 'unlinked' : wa.state || 'off')) : '…'}</small></header>
-    <div class="hp-rows">
-      <p><i class="lamp ${waOk ? 'ok' : 'warn'}"></i>WhatsApp<span>${p ? esc(waOk ? (wa.me || 'linked') : wa.unlinked_at ? 'link it again' : wa.state || 'off') : '…'}</span></p>
-      <p><i class="lamp ${tg.online ? 'ok' : tg.token ? 'warn' : ''}"></i>Telegram<span>${p ? esc(tg.online ? tg.bot || 'online' : tg.token ? 'not running' : 'no bot') : '…'}</span></p>
-    </div>`);
 }
 // A block of code or output that scrolls must be reachable from the keyboard, or its far end cannot be read
 // without a mouse. Checked a moment after the page changes, only for blocks that really overflow.
@@ -5115,7 +5071,7 @@ const FX = {on: false, dust: [], bits: []};      // the opening's particles (fxS
     BOOT.hi = hi;
   }
   if (STILL) BOOT.min = 300;
-  // the ring: 60 ticks, a longer one every five, like the gauges on the home deck; a quarter each
+  // the ring: 60 ticks, a longer one every five, like a dial; a quarter each
   // for the four checks, clockwise from twelve
   $('#bootticks').innerHTML = Array.from({length: 60}, (_, i) =>
     `<line${i % 5 ? '' : ' class="mj"'} data-q="${i / 15 | 0}" x1="0" y1="${i % 5 ? -88 : -84}" x2="0" y2="-96" transform="rotate(${i * 6})" style="--i:${i};--j:${i % 15}"/>`).join('');
@@ -5437,7 +5393,7 @@ $$('.side-sec[data-sec]').forEach(sec => {
 // --go how near), and the main tile catches a wide faint glow (--mx/--my).
 // The wallpaper leans a few pixels away from the pointer, easing there. All
 // of it is one frame of work per pointer move and nothing while it is still.
-const GLOW = '.gauges,.dcard,.qacts,.acard,.stats,.card,.pcard,.api-card,.pjcard,.rcard,.ph-card,.rt-idea,.look-card,.cmp-ask';
+const GLOW = '.acard,.stats,.card,.pcard,.api-card,.pjcard,.rcard,.ph-card,.rt-idea,.look-card,.cmp-ask';
 const LIGHT = {xy: null, lit: new Set(), wall: [0, 0], aim: [0, 0], t: 0};
 document.addEventListener('pointermove', e => {
   if (e.pointerType !== 'mouse' || STILL) return;
@@ -5520,25 +5476,6 @@ function rollText(el, text) {
     s._t = setTimeout(() => { s.innerHTML = `<i>${esc(c)}</i>`; }, 600);
   });
 }
-// A number that counts to its new value instead of jumping (from 0 as the page arrives).
-function countTo(s, from, to, ms = 1000, wait = 0) {
-  cancelAnimationFrame(s._raf);
-  if (STILL || from === to || document.hidden) { if (s.textContent !== String(to)) s.textContent = to; return; }
-  const t0 = performance.now() + wait;
-  (function step(now) {
-    const p = Math.min(1, Math.max(0, (now - t0) / ms));
-    s.textContent = Math.round(from + (to - from) * (1 - (1 - p) ** 3));
-    if (p < 1) s._raf = requestAnimationFrame(step);
-  })(performance.now());
-}
-function gaugeNum(el, g) {
-  const b = $('.g-ring b', el);
-  if (typeof g.val !== 'number') { setHTML(b, `${esc(g.val)}<small>${esc(g.unit)}</small>`); el._n = null; return; }
-  if (!$('span', b) || b.dataset.u !== g.unit) { b.innerHTML = `<span>${g.val}</span><small>${esc(g.unit)}</small>`; b.dataset.u = g.unit; el._n = g.val; return; }
-  countTo($('span', b), el._n == null ? g.val : el._n, g.val);
-  el._n = g.val;
-}
-$('#hsound').addEventListener('error', e => { if (e.target.matches('.np-art')) e.target.remove(); }, true);   // a cover that will not load
 
 // ---------------------------------------------------------------- AGX 3.0 Command Center (#/os)
 const OS = {d: null, tab: 'sup', ws: 'dev', plan: null, supRes: null, nlWf: null, inspectRun: null, events: [], sse: null, sseErrs: 0, cyberOut: '', devOut: '', resOut: '', memScope: ''};

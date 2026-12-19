@@ -16,14 +16,16 @@ from rich.console import Console
 import agent
 import agxui
 
-NOW = int(time.time() * 1000)
+def now_ms():
+    """Read when it is used: a module-level "now" is minutes old by the time a long test run gets here."""
+    return int(time.time() * 1000)
 
 
 def chat(cid, title, source="cli", ago_s=60, said=("hello there",)):
     log = []
     for text in said:
         log += [{"role": "user", "content": text}, {"role": "assistant", "content": "ok"}]
-    return {"id": cid, "title": title, "at": NOW - ago_s * 1000, "source": source, "log": log}
+    return {"id": cid, "title": title, "at": now_ms() - ago_s * 1000, "source": source, "log": log}
 
 
 class ChatStore(unittest.TestCase):
@@ -84,9 +86,9 @@ class WelcomeCard(unittest.TestCase):
         self.assertIn("/load 1", text)
 
     def test_after_a_week_the_date_is_shown_instead_of_days_ago(self):
-        at = NOW - 40 * 86400 * 1000
+        at = now_ms() - 40 * 86400 * 1000
         self.assertEqual(agxui._ago(at), time.strftime("%d %b", time.localtime(at / 1000)).lstrip("0"))
-        self.assertEqual(agxui._ago(NOW - 3 * 3600 * 1000), "3h ago")
+        self.assertEqual(agxui._ago(now_ms() - 3 * 3600 * 1000), "3h ago")
 
     def test_no_chats_no_section(self):
         self.assertNotIn("Pick up where you left off", self.draw([]))

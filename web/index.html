@@ -171,8 +171,7 @@ try {
     <div class="rail-agents" id="sideagents" aria-label="Agents"></div>
     <button class="nav rail-unfold" data-do="toggleSide" aria-label="Unfold the panel (Ctrl+B)" data-tip="Chats · Ctrl B"><svg class="i"><use href="#i-panel"/></svg></button>
     <button class="nav" data-do="kOpen" aria-label="Do anything (Ctrl+K)" data-tip="Do anything · Ctrl K"><svg class="i"><use href="#i-search"/></svg></button>
-    <button class="nav" data-do="openLook" aria-controls="keyspanel" aria-label="Look" data-tip="Look"><svg class="i"><use href="#i-palette"/></svg></button>
-    <button class="nav" data-do="toggleKeys" aria-controls="keyspanel" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
+    <button class="nav" data-do="toggleKeys" aria-controls="keyspanel" aria-label="Settings: look, models and keys" data-tip="Settings"><svg class="i"><use href="#i-sliders"/></svg></button>
     <div class="rail-hud" id="railhud" data-tip="Connecting…"><b class="clock" id="clock">--:--</b><span class="live" id="live"></span><span class="sr" id="sub">Connecting…</span></div>
   </nav>
   <!-- the panel: your chats, found fast; folds away with Ctrl B -->
@@ -209,7 +208,6 @@ try {
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
       <div class="vtitle"><b id="chattitle">New chat</b><a class="projtag" id="chatproj" hidden></a><span id="chatmode"></span></div>
       <span class="chrome-pill" id="chatchrome" hidden data-tip="Chrome Extension connected · driving your active tab"><i class="chrome-dot" aria-hidden="true"></i><span>Chrome</span></span>
-      <button class="perm-pill" id="chatperm" data-do="cyclePerm" data-perm="auto" data-tip="Auto mode · Shift+Tab switches"><i class="perm-dot" aria-hidden="true"></i><span>Auto mode</span></button>
       <div class="hmenu">
         <button class="ibtn" id="chatmore" data-do="toggleChatMenu" aria-label="Chat actions" aria-haspopup="true" aria-expanded="false" aria-controls="chatmenu" data-tip="Chat actions" hidden><svg class="i"><use href="#i-more"/></svg></button>
         <div class="menu-pop down hpop" id="chatmenu" role="dialog" aria-label="Chat actions" hidden>
@@ -219,8 +217,8 @@ try {
           <button class="hm-item danger" data-do="chatDelete"><svg class="i"><use href="#i-trash"/></svg>Delete chat</button>
         </div>
       </div>
-      <button class="ibtn" data-do="newChat" aria-label="New chat" data-tip="New chat"><svg class="i"><use href="#i-pen"/></svg></button>
-      <button class="ibtn" data-do="toggleKeys" aria-label="Models and keys" data-tip="Models &amp; keys"><svg class="i"><use href="#i-key"/></svg></button>
+      <button class="ibtn vb-new" data-do="newChat" aria-label="New chat" data-tip="New chat"><svg class="i"><use href="#i-pen"/></svg></button>
+      <button class="ibtn vb-set" data-do="toggleKeys" aria-label="Settings" data-tip="Settings"><svg class="i"><use href="#i-sliders"/></svg></button>
     </header>
     <div class="chat is-empty" id="chat">
       <div class="chat-scroll" id="chatscroll">
@@ -234,21 +232,7 @@ try {
               <p class="deck-wx" id="hwx" hidden></p>
             </div>
           </div>
-          <div class="deck-live" id="decklive">
-            <div class="gauges" id="gauges" role="list" aria-label="This computer now"></div>
-            <div class="deck-cards">
-              <section class="dcard" id="hsound" aria-label="Sound"></section>
-              <a class="dcard" id="hcrew" href="#/crew"></a>
-              <a class="dcard" id="hphone" href="#/phone"></a>
-            </div>
-            <div class="qacts" role="toolbar" aria-label="Quick actions">
-              <button class="qa" data-do="qaLock"><svg class="i"><use href="#i-lock"/></svg><span>Lock</span></button>
-              <button class="qa" data-do="qaShot"><svg class="i"><use href="#i-camera"/></svg><span>Screenshot</span></button>
-              <button class="qa" data-do="qaCrew"><svg class="i"><use href="#i-pulse"/></svg><span>Run crew</span></button>
-              <button class="qa" data-do="qaSpace"><svg class="i"><use href="#i-broom"/></svg><span>Free space</span></button>
-              <button class="qa" data-do="newImage"><svg class="i"><use href="#i-wand"/></svg><span>Draw</span></button>
-            </div>
-          </div>
+          <a class="deck-stats" id="gauges" href="#/computer" title="Open Computer" hidden></a>
           <nav class="deck-recent" id="deckrecent" aria-label="Recent chats" hidden></nav>
         </div>
         <div class="wslog" id="wslog" aria-live="polite"></div>
@@ -292,9 +276,6 @@ try {
             <textarea id="wsq" rows="1" placeholder="Message AGX…"></textarea>
             <div class="c-tools">
               <button class="c-icon" data-do="pickImage" aria-label="Attach a file or image" data-tip="Attach · or drop a file" id="cattach"><svg class="i"><use href="#i-plus"/></svg></button>
-              <button class="c-icon mic" data-do="mic" aria-label="Talk" aria-pressed="false" data-tip="Talk (dictate)" id="cmic" hidden><svg class="i"><use href="#i-mic"/></svg></button>
-              <button class="c-icon" data-do="liveVoice" aria-label="Live Voice" aria-pressed="false" data-tip="AGX Live Voice · hands-free reply" id="clive" hidden><svg class="i i-orb"><use href="#i-orb"/></svg></button>
-              <button class="c-icon" data-do="speak" aria-label="Speak replies" aria-pressed="false" data-tip="Speak replies" id="cspeak"><svg class="i"><use href="#i-vol"/></svg></button>
               <div class="seg cseg" id="cmodeseg" role="radiogroup" aria-label="What to make">
                 <button role="radio" aria-checked="true" data-do="setMode" data-mode="chat" aria-label="Chat"><svg class="i"><use href="#i-chat2"/></svg><span>Chat</span></button>
                 <button role="radio" aria-checked="false" data-do="setMode" data-mode="image" aria-label="Image"><svg class="i"><use href="#i-image"/></svg><span>Image</span></button>
@@ -304,7 +285,12 @@ try {
               <button class="c-perm" id="cperm" data-do="cyclePerm" data-perm="auto" data-tip="Auto mode · Shift+Tab switches"><i class="perm-dot" aria-hidden="true"></i><span id="cperml">Auto</span></button>
               <span class="grow"></span>
               <span class="c-tok" id="tokline"></span>
-              <button class="c-send" data-do="wsSend" aria-label="Send"><svg class="i"><use href="#i-up"/></svg></button>
+              <div class="c-right">
+                <button class="c-icon mic" data-do="mic" aria-label="Talk" aria-pressed="false" data-tip="Talk (dictate)" id="cmic" hidden><svg class="i"><use href="#i-mic"/></svg></button>
+                <button class="c-icon" data-do="liveVoice" aria-label="Live Voice" aria-pressed="false" data-tip="Talk with AGX, hands-free" id="clive" hidden><svg class="i i-orb"><use href="#i-orb"/></svg></button>
+                <button class="c-icon" data-do="speak" aria-label="Speak replies" aria-pressed="false" data-tip="Read replies aloud" id="cspeak"><svg class="i"><use href="#i-vol"/></svg></button>
+                <button class="c-send" data-do="wsSend" aria-label="Send"><svg class="i"><use href="#i-up"/></svg></button>
+              </div>
             </div>
           </div>
           <div class="menu-pop" id="modemenu" role="dialog" aria-label="Pick a model" hidden>
@@ -572,7 +558,7 @@ try {
         <section class="pc-health" aria-label="Health">
           <div class="pc-meters" id="pcmeters" aria-live="off"></div>
           <div class="pc-procs" id="pcprocs"></div>
-          <section class="pc-card pc-hud" id="pchud" aria-label="AGX Tactical HUD"></section>
+          <section class="pc-card pc-hud" id="pchud" aria-label="Voice"></section>
           <section class="sp" id="pcspace" aria-labelledby="h-pcspace">
             <div class="sp-head"><h2 id="h-pcspace">Free up space</h2><span id="spsum"></span>
               <button class="btn sm" data-do="spScan" id="spscan"><svg class="i"><use href="#i-cycle"/></svg>Scan again</button></div>

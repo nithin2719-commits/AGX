@@ -131,3 +131,17 @@ Installed into `~/agent-team` with your approval (local branch `live/agx-4.2`; b
 | "cook the UI" (Alt+H) | Workers: the slow mode is a switch beside its explanation (the checkbox had been stretched across the row), a wrong repository is said under its field instead of as a page headline, and the empty page explains the three steps. Command Center: plain words instead of debug output (`Live`, `Local only · GPU 0.5 of 8 GB`, "Reads only / Edits files / Runs commands / Not run yet", "resting after errors, back in 30 s" instead of `circuit=open`), sentence-case buttons, idle agents no longer show a green dot. Sidebar headings in the text face. From Emil Kowalski's notes (the reference repo you gave): controls dip slightly when pressed, a stronger ease-out curve, dates instead of "40 d ago" after a week. Live voice button is a dotted sphere icon. |
 
 Tests: `tests/test_recent_chats.py` (8), `tests/test_web_recent.py` (3); the TUI orb tests became one test that keeps the chat screen free of it.
+
+### Then: "the dashboard still looks bloated"
+The home had grown to a clock, six dials, three cards (Sound, Crew, Phone), five action buttons, three chat cards and the chat box: eleven boxes before you could type. Now it has one focal point and the chat box is the only box:
+
+- the clock and greeting stay; under them one line, `Battery 87% · CPU 13% · Memory 43% · Disk 417 GB free · Wi-Fi 70% · Heat 88°` (tinted only when a reading needs you; it opens Computer)
+- the last three chats as a plain list (icon, what it was about, where and when)
+- gone from the home, still one click away: the dials and sound/screen controls (Computer), the crew (rail avatars, Crew), the phone (Phone), Lock/Screenshot/Free space/Draw (Ctrl+K)
+- top bar: no second "Auto mode" pill (the chat box has it), no New chat button on the home (one is open), Settings only on a phone (the rail has it)
+- rail: one Settings button instead of Look and Models & keys, which opened the same panel
+- chat box: attach, kind, model and mode on the left; dictate, talk, read aloud and Send together on the right (Send stays right when a phone wraps the row)
+- sidebar: ten chats in a row with one name fold into one row with a count; a search lists each
+- Computer: the voice block says "Voice: ready" and what it is looking at; the sandbox/uv/docker chips left (System tab territory)
+
+Tests: `tests/test_web_recent.py` (5), `tests/test_web_ui.py` arrival and no-rewrite checks moved from the dials to the line.

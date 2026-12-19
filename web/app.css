@@ -287,6 +287,7 @@ body.side-closed .menu{display:inline-grid}
 .composer[data-perm="auto"]::before{background:linear-gradient(135deg,rgba(56,189,248,.65),rgba(37,99,235,.35),rgba(255,255,255,.28))}
 .composer[data-perm="auto"]:focus-within{box-shadow:0 14px 42px -24px rgba(56,189,248,.28)}
 .c-tok{font:500 var(--fs-xs)/1 var(--code);color:var(--dim);white-space:nowrap}
+.c-right{display:flex;align-items:center;gap:6px;margin-left:auto}   /* the voice and Send stay at the right, even on a wrapped line */
 .c-send{width:36px;height:36px;min-height:36px;padding:0;border-radius:50%;border:0;background:var(--accent);color:var(--accent-ink)}
 .c-send .i{stroke-width:2.3}
 .c-send:disabled{background:var(--s3);color:var(--dim);opacity:1;cursor:default}
@@ -814,8 +815,6 @@ body.arrive .side,body.arrive .main{animation:appin .4s var(--ease-out) both}
 @keyframes appin{from{opacity:0}}
 @keyframes tilein-l{from{opacity:0;transform:translateX(-24px)}}
 @keyframes tilein{from{opacity:0;transform:translateY(12px) scale(.985)}}
-@keyframes deckin{from{opacity:0;transform:translateY(16px)}}
-@keyframes gaugein{from{--v:0}}
 @media (prefers-reduced-motion:reduce){
   .boot *,.boot *::before,.boot *::after,.boot::before{animation:none!important;opacity:1!important;transform:none!important;filter:none!important}
   .br-orbit{stroke-dashoffset:0}
@@ -1458,8 +1457,8 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:20px;padding:0 
 .pc-orb.thinking{background:#c084fc;box-shadow:0 0 12px rgba(192,132,252,.7)}
 .pc-orb.speaking{background:#34d399;box-shadow:0 0 14px rgba(52,211,153,.8)}
 .pc-orb.error{background:var(--bad)}
-.pc-hud-title{font:700 var(--fs-base)/1.2 var(--sign);letter-spacing:.01em;margin-right:auto}
-.pc-hud-title small{display:block;font:400 var(--fs-xs)/1.3 var(--code);color:var(--mute);margin-top:2px}
+.pc-hud-title{min-width:0;font:600 var(--fs-base)/1.2 var(--text);margin-right:auto}
+.pc-hud-title small{display:block;font:400 var(--fs-sm)/1.3 var(--text);color:var(--mute);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pc-hud-acts{display:flex;gap:6px}
 .pc-hud-chips{display:flex;flex-wrap:wrap;gap:6px}
 .pc-hud-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid var(--line);border-radius:999px;font:500 var(--fs-xs)/1.3 var(--code);color:var(--fg-2)}
@@ -1781,11 +1780,9 @@ html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{
 .pm-bar i.on{background:var(--acc);box-shadow:0 0 7px -1px color-mix(in srgb,var(--acc) 60%,transparent)}
 .av.agx{background:var(--acc);color:var(--acc-ink)}
 
-/* ================================================================ home: the deck
-   The empty chat as a command deck: a big clock, six gauges for this machine
-   (a 270° arc of 40 ticks, like a dial), what's playing, the crew, the phone
-   and one-tap actions, then the chat box. Numbers sweep up when they change. */
-@property --v{syntax:"<number>";inherits:true;initial-value:0}
+/* ================================================================ home
+   The empty chat: the clock and the greeting, a line about this machine, the
+   last chats, the chat box (the rest of this layer is near the end). */
 .chat.is-empty .chat-scroll{flex:0 1 auto;min-height:0;overflow-y:auto;padding-top:18px}
 .chat.is-empty .dock{padding-bottom:5vh}
 .chat.is-empty .dock>*{max-width:900px}
@@ -1803,109 +1800,7 @@ html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{
 .greet.deck .deck-hi p{font:500 var(--fs-sm)/1.35 var(--code);color:var(--dim);max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .deck-alerts{display:flex;flex-wrap:wrap;gap:8px}
 .deck-alerts:not(:has(> :not([hidden]))){display:none}
-.deck-live{display:grid;gap:12px}
 
-.gauges{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
-.gauge{--gc:var(--acc);display:grid;justify-items:center;gap:5px;min-width:0;padding:14px 8px 12px;border-radius:var(--r-lg);
-  background:var(--s1);border:1px solid var(--line);transition:--v 1s var(--ease-out),border-color var(--dur-4)}
-.gauge[data-st="warn"]{--gc:var(--warn)}
-.gauge[data-st="bad"]{--gc:var(--bad);border-color:rgb(248 113 113 / .35)}
-.g-ring{position:relative;width:78px;aspect-ratio:1;display:grid;place-items:center}
-.g-arc{position:absolute;inset:0;filter:drop-shadow(0 0 5px color-mix(in srgb,var(--gc) 55%,transparent))}
-.g-arc::before{content:"";position:absolute;inset:0;border-radius:50%;
-  background:conic-gradient(from -135deg,var(--gc) calc(var(--v) * .75%),rgb(255 255 255 / .11) 0 75%,transparent 0);
-  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 9px),#000 calc(100% - 8px)),
-    repeating-conic-gradient(from -135deg,#000 0 5deg,transparent 0 6.75deg);
-  -webkit-mask-composite:source-in;
-  mask:radial-gradient(farthest-side,transparent calc(100% - 9px),#000 calc(100% - 8px)) intersect,
-    repeating-conic-gradient(from -135deg,#000 0 5deg,transparent 0 6.75deg)}
-.g-ring b{position:relative;font:700 var(--fs-xl)/1 var(--sign);font-variant-numeric:tabular-nums;color:var(--fg)}
-.g-ring small{font:600 var(--fs-2xs)/1 var(--code);color:var(--mute);margin-left:1px}
-.g-l{display:flex;align-items:center;gap:6px;font:600 var(--fs-xs)/1 var(--sign);letter-spacing:.05em;color:var(--fg-2)}
-.g-l .i{width:13px;height:13px;color:var(--gc)}
-.gauge>*{max-width:100%}
-.g-s{width:100%;text-align:center;font:500 var(--fs-2xs)/1.2 var(--code);color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.gauge.charging .g-arc{animation:gpulse 2.4s ease-in-out infinite}
-@keyframes gpulse{50%{filter:drop-shadow(0 0 11px color-mix(in srgb,var(--gc) 80%,transparent))}}
-
-.deck-cards{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:10px}
-.dcard{display:flex;flex-direction:column;gap:9px;min-width:0;min-height:116px;padding:12px 14px;border-radius:var(--r-lg);
-  background:var(--s1);border:1px solid var(--line);color:var(--fg);text-decoration:none;transition:background var(--dur-2),border-color var(--dur-2)}
-@media (hover:hover){a.dcard:hover{background:var(--s2);border-color:var(--line-2)}}
-.dcard header{display:flex;align-items:center;gap:8px;font:600 var(--fs-xs)/1 var(--sign);letter-spacing:.05em}
-.dcard header .i{width:15px;height:15px;color:var(--acc)}
-.dcard header small{margin-left:auto;font:500 var(--fs-xs)/1 var(--code);letter-spacing:0;color:var(--dim)}
-.np{display:grid;gap:3px;min-width:0}
-.np b,.np span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.np b{font-weight:600}
-.np b.dim{color:var(--fg-2)}
-.np span{font-size:var(--fs-sm);color:var(--mute)}
-.sctl{display:flex;align-items:center;gap:2px;margin-top:auto}
-.sctl+.sctl{margin-top:0}
-.sctl-l{display:flex;align-items:center;gap:7px;font-size:var(--fs-sm);color:var(--mute)}
-.sctl-l .i{width:15px;height:15px}
-.sctl-sp{flex:none;width:30px}
-.sctl .ibtn{width:28px;height:28px;min-height:28px;border-radius:var(--r-md)}
-.sctl .ibtn .i{width:15px;height:15px}
-.sctl .pp{background:var(--acc);color:var(--acc-ink)}
-.vbar-m{flex:none;width:58px;height:4px;margin:0 4px 0 6px;border-radius:var(--r-xs);background:var(--s3);overflow:hidden}
-.vbar-m i{display:block;height:100%;background:var(--acc);transition:width var(--dur-4)}
-.vbar-m.muted i{background:var(--dim)}
-.vnum{min-width:22px;text-align:right;font:600 var(--fs-xs)/1 var(--code);color:var(--fg-2)}
-.hc-ags{display:grid;gap:7px}
-.hc-ag{display:flex;align-items:center;gap:9px;min-width:0}
-.hc-ag .av{width:26px;height:26px;border-radius:var(--r-md);font-size:var(--fs-xs)}
-.hc-ag.t-claude .av{color:var(--claude)} .hc-ag.t-agy .av{color:var(--agy)}
-.hc-ag>span{display:grid;min-width:0}
-.hc-ag b{font-size:var(--fs-sm);font-weight:600}
-.hc-ag small{font-size:var(--fs-xs);color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hc-ag.working small{color:var(--ok)}
-.hc-foot{margin-top:auto;font:500 var(--fs-2xs)/1.2 var(--code);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hp-rows{display:grid;gap:7px}
-.hp-rows p{display:flex;align-items:center;gap:9px;min-width:0;font-size:var(--fs-sm)}
-.hp-rows span{margin-left:auto;font:500 var(--fs-xs)/1 var(--code);color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hp-rows .lamp{flex:none;width:7px;height:7px;border-radius:50%;background:var(--dim)}
-.hp-rows .lamp.ok{background:var(--ok);box-shadow:0 0 8px rgb(74 222 128 / .6)}
-.hp-rows .lamp.warn{background:var(--warn)}
-
-.qacts{display:flex;flex-wrap:wrap;gap:8px}
-/* the home: your last chats, one tap from carrying on */
-.deck-recent{display:grid;gap:8px;margin-top:4px}
-.dr-h{margin:0;font:600 var(--fs-sm)/1.2 var(--text);color:var(--mute)}
-.dr-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.dr-item{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto auto;column-gap:10px;row-gap:3px;align-items:center;
-  padding:10px 12px;border-radius:var(--r-lg);border:1px solid var(--line);background:var(--s1);color:var(--fg);text-decoration:none;
-  transition:background var(--dur-2),border-color var(--dur-2),scale var(--dur-2) var(--ease-out)}
-.dr-item .i{grid-row:1 / 3;width:17px;height:17px;color:var(--acc)}
-.dr-t{font:600 var(--fs-sm)/1.3 var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dr-m{font:var(--fs-xs)/1.2 var(--text);color:var(--mute);font-variant-numeric:tabular-nums}
-@media (hover:hover){.dr-item:hover{background:var(--s2);border-color:var(--line-2)}}
-.chat:not(.is-empty) .deck-recent{display:none}
-@media (max-width:720px){.dr-list{grid-template-columns:1fr}.dr-item:nth-child(n+3){display:none}}
-.qa{flex:1 1 0;min-width:104px;min-height:42px;gap:8px;justify-content:center;border-radius:var(--r-lg);background:var(--s1);
-  border:1px solid var(--line);color:var(--fg-2);font:600 var(--fs-sm)/1 var(--text);transition:background var(--dur-2),color var(--dur-2),border-color var(--dur-2)}
-.qa .i{width:17px;height:17px;color:var(--acc);transition:color var(--dur-2)}
-@media (hover:hover){.qa:hover:not(:disabled){background:var(--acc);border-color:var(--acc);color:var(--acc-ink)}
-  .qa:hover:not(:disabled) .i{color:inherit}}
-
-.chat.is-empty .deck-top{animation:rise .55s var(--ease-out) both}
-.chat.is-empty .gauges{animation:rise .55s .06s var(--ease-out) both}
-.chat.is-empty .deck-cards{animation:rise .55s .12s var(--ease-out) both}
-.chat.is-empty .qacts{animation:rise .55s .18s var(--ease-out) both}
-.chat.is-empty .greet.deck{animation:none}
-/* shorter windows lose the cards, then the gauges, before the chat box suffers */
-@media (max-height:800px){.deck-cards{display:none}}
-@media (max-height:640px){.gauges{display:none}}
-@media (max-width:1100px){.deck-cards{grid-template-columns:1fr 1fr}.dcard:first-child{grid-column:1/-1;min-height:0}}
-@media (max-width:960px){
-  .gauges{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .deck-cards{grid-template-columns:1fr}
-  .dcard{min-height:0}
-  .deck-top{flex-direction:column;align-items:flex-start;gap:10px}
-  .qa{min-width:calc(33% - 8px)}
-  .qa span{font-size:var(--fs-xs)}
-  @media (max-height:800px){.deck-cards{display:none}}
-}
 
 /* ---------- files in the chat, the drop sheet, the mic ---------- */
 .files{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
@@ -1957,8 +1852,7 @@ html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{
 body.arrive .wall{animation:wallin 1.3s var(--ease-out) both}
 @keyframes wallin{from{transform:scale(1.09);filter:blur(18px) brightness(.3)}}
 @media (prefers-reduced-motion:reduce){
-  body.arrive .wall,.gauge.charging .g-arc,.c-icon.mic.on{animation:none}
-  .gauge{transition:none}
+  body.arrive .wall,.c-icon.mic.on{animation:none}
 }
 
 /* ================================================================ light and motion
@@ -1969,18 +1863,8 @@ body.arrive .wall{animation:wallin 1.3s var(--ease-out) both}
    touch deeper and leans away from the pointer. The rail's selection is one
    pill that slides between pages, a page arrives out of a soft focus, the
    clock's digits roll, and the gauges count. */
-/* the home deck reads as an instrument panel: the six gauges are one
-   cluster and the quick actions one dock, not eleven separate boxes */
-.gauges{gap:0;padding:16px 8px 14px;border-radius:var(--r-xl);background:var(--s1);border:1px solid var(--line)}
-.gauge{padding:2px 6px;background:none;border:0;border-radius:0}
-.gauge[data-st="bad"]{border-color:transparent}
-.g-ring{width:84px}
-.qacts{gap:2px;padding:5px;border-radius:var(--r-xl);background:var(--s1);border:1px solid var(--line)}
-.qa{min-height:40px;border:0;border-radius:var(--r-md);background:transparent}
-@media (hover:hover){.qa:hover:not(:disabled){background:var(--s2);color:var(--fg)}
-  .qa:hover:not(:disabled) .i{color:var(--acc)}}
-:is(.gauges,.dcard,.qacts,.acard,.stats,.card,.pcard,.api-card,.pjcard,.rcard,.ph-card,.rt-idea,.look-card,.cmp-ask){position:relative}
-:is(.gauges,.dcard,.qacts,.acard,.stats,.card,.pcard,.api-card,.pjcard,.rcard,.ph-card,.rt-idea,.look-card,.cmp-ask)::after{
+:is(.acard,.stats,.card,.pcard,.api-card,.pjcard,.rcard,.ph-card,.rt-idea,.look-card,.cmp-ask){position:relative}
+:is(.acard,.stats,.card,.pcard,.api-card,.pjcard,.rcard,.ph-card,.rt-idea,.look-card,.cmp-ask)::after{
   content:"";position:absolute;inset:-1px;border-radius:inherit;padding:1px;pointer-events:none;
   opacity:var(--go,0);transition:opacity var(--dur-4);
   background:radial-gradient(240px circle at var(--gx,50%) var(--gy,50%),color-mix(in srgb,var(--acc) 70%,transparent),transparent 70%);
@@ -1988,8 +1872,8 @@ body.arrive .wall{animation:wallin 1.3s var(--ease-out) both}
   -webkit-mask-clip:border-box,content-box,border-box;-webkit-mask-composite:source-over,xor;
   mask-image:linear-gradient(rgb(0 0 0 / .16) 0 0),linear-gradient(#000 0 0),linear-gradient(#000 0 0);
   mask-clip:border-box,content-box,border-box;mask-composite:add,exclude}
-:is(.btn,.qa,.chip,.ibtn,.c-icon,.c-send,.nav):active:not(:disabled){scale:.96;transition:scale var(--dur-1)}
-:is(.btn,.qa,.chip,.ibtn,.c-icon,.c-send,.nav){transition-property:background,color,border-color,box-shadow,transform,scale}
+:is(.btn,.chip,.ibtn,.c-icon,.c-send,.nav):active:not(:disabled){scale:.96;transition:scale var(--dur-1)}
+:is(.btn,.chip,.ibtn,.c-icon,.c-send,.nav){transition-property:background,color,border-color,box-shadow,transform,scale}
 
 /* the glass itself: grain, a lit edge, and the light it catches */
 html[data-look="glass"] .side{background-image:var(--grain)}
@@ -2028,27 +1912,8 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 @media (prefers-reduced-motion:reduce){
   .view.vin,.roll>i{animation:none}
   .rail-ind{transition:none}
-  :is(.gauge,.dcard,.qa):hover{transform:none}
 }
 
-/* the Sound card wears the playing track's cover: a blurred wash behind it,
-   the cover beside the title, and a little equaliser while it plays */
-#hsound{isolation:isolate}
-.np-bg{position:absolute;inset:0;z-index:-1;border-radius:inherit;overflow:hidden;pointer-events:none}
-.np-bg i{position:absolute;inset:-25%;background:center/cover no-repeat;filter:blur(26px) saturate(1.6) brightness(.5);
-  opacity:.85;animation:npin .8s ease both}
-@keyframes npin{from{opacity:0}}
-.np-row{display:flex;align-items:center;gap:12px;min-width:0}
-.np-art{flex:none;width:46px;height:46px;border-radius:var(--r-md);object-fit:cover;
-  box-shadow:0 8px 20px -8px rgb(0 0 0 / .9),0 0 0 1px rgb(255 255 255 / .12)}
-.np-row .np{flex:1}
-.eq{display:inline-flex;align-items:flex-end;gap:2px;height:10px;margin-right:7px;vertical-align:-1px}
-.eq i{width:2px;height:100%;border-radius:1px;background:var(--acc);transform-origin:bottom;animation:eq .9s ease-in-out infinite alternate}
-.eq i:nth-child(2){animation-duration:.7s;animation-delay:-.3s}
-.eq i:nth-child(3){animation-duration:1.1s;animation-delay:-.5s}
-.eq i:nth-child(4){animation-duration:.8s;animation-delay:-.2s}
-@keyframes eq{0%{transform:scaleY(.2)}100%{transform:scaleY(1)}}
-@media (prefers-reduced-motion:reduce){.eq i{animation:none;transform:scaleY(.6)}}
 
 /* ================================================================ the chat, as agx writes it
    Borrowed from agx in the terminal: what you sent is a band with a blue ›,
@@ -2125,29 +1990,6 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 }
 @media (max-height:740px){.rail-agents{display:none}}
 
-/* short windows (a laptop with the bar up): the deck gets compact instead
-   of dropping its cards: a smaller clock and dials, tighter gaps */
-@media (max-height:880px){
-  .chat.is-empty .chat-scroll{padding-top:4px}
-  .greet.deck{gap:10px;margin-bottom:12px}
-  .greet.deck .deck-clock{font-size:clamp(46px,5.4vw,72px)}
-  .gauges{padding:10px 8px 8px}
-  .g-ring{width:66px}
-  .g-ring b{font-size:var(--fs-lg)}
-  .gauge{gap:3px}
-  .dcard{min-height:0;padding:10px 12px;gap:6px}
-  .qa{min-height:36px}
-  .starters{margin-top:10px}
-}
-@media (max-height:800px){.deck-cards{display:grid}}
-@media (max-height:690px){.deck-cards{display:none}}
-@media (max-height:540px){
-  .gauges{display:none}
-  .qacts{display:none}
-  .greet.deck{gap:8px;margin-bottom:8px}
-  .greet.deck .deck-clock{font-size:clamp(34px,4.5vw,52px)}
-  .chat.is-empty .dock{padding-bottom:14px}
-}
 /* on the home deck the view's top bar floats at the right without blocking the deck */
 @media (min-width:961px){
   #view-chat.home .vbar{position:absolute;left:0;right:0;top:0;z-index:6;border:0;background:none;pointer-events:none}
@@ -2169,68 +2011,71 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
   body.side-closed.side-open .side{margin-left:0}
   body.side-closed .panel{visibility:visible}
 }
-@media (max-width:960px) and (min-width:700px){
-  body.side-closed .gauges{grid-template-columns:repeat(6,minmax(0,1fr))}
-  body.side-closed .g-ring{width:62px}
-  body.side-closed .g-ring b{font-size:var(--fs-lg)}
-}
 
 /* the opening, with more presence: a bigger ring on big screens and the
    check reading out close under it */
 .boot{--S:clamp(196px,36vmin,360px)}
 .boot-info{top:calc(50% + var(--S) / 2 + 24px);gap:24px}
 .boot-log{width:min(calc(var(--S) * 2.3),100%);gap:22px}
-@media (max-width:960px) and (min-width:700px){
-  body.side-closed .deck-cards{grid-template-columns:1.3fr 1fr 1fr}
-  body.side-closed .dcard{min-height:0}
-}
-@media (max-width:960px) and (min-width:700px){body.side-closed .dcard:first-child{grid-column:auto}}
 
 /* less on the home: the presets live in the model menu, the deck says what
    the alerts said, and an empty line takes no room */
 .starters{display:none}
 .greet.deck .deck-hi p:empty{display:none}
-.dcard{min-height:0}
 
-/* ================================================================ minimal
-   The home, pared back: one focal point (the clock), the rest quiet.
-   Research notes: cut what doesn't serve, one accent, colour only when it
-   means something, few type styles, space instead of boxes (NN/g's
-   aesthetic-and-minimalist heuristic; the Bento/Glance startpages).
-   - the dials are thin smooth arcs, free of any box, tinted only when a
-     reading needs you; their labels are plain text, no icons
-   - Sound, Crew and Phone are one row of three columns between hairlines
-   - the quick actions are quiet text buttons; the chat box is the one box */
-.gauges{background:none;border:0;border-radius:0;padding:8px 0 4px}
-.gauges::after,.qacts::after,.dcard::after{display:none}
-.gauge{--gc:var(--fg-2);gap:6px}
-.gauge[data-st="warn"]{--gc:var(--warn)}
-.gauge[data-st="bad"]{--gc:var(--bad)}
-.g-arc{filter:none}
-.g-arc::before{
-  background:conic-gradient(from -135deg,var(--gc) calc(var(--v) * .75%),rgb(255 255 255 / .09) 0 75%,transparent 0);
-  -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 3.5px),#000 calc(100% - 3px));
-  mask:radial-gradient(farthest-side,transparent calc(100% - 3.5px),#000 calc(100% - 3px))}
-.gauge.charging .g-arc{animation:none}
-.g-ring b{font-weight:600;font-size:var(--fs-xl)}
-.g-l{font:500 var(--fs-sm)/1 var(--text);letter-spacing:0;color:var(--fg-2)}
-.g-l .i{display:none}
-.g-s{color:var(--dim)}
-.deck-cards{gap:0;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
-.dcard{background:none;border:0;border-radius:0;padding:2px 22px;min-height:0;gap:8px}
-.dcard:first-child{padding-left:4px}
-.dcard+.dcard{border-left:1px solid var(--line)}
-@media (hover:hover){a.dcard:hover{background:none}a.dcard:hover header b{color:var(--acc)}}
-.dcard header{font:600 var(--fs-sm)/1 var(--text);letter-spacing:0}
-.dcard header .i{display:none}
-.qacts{background:none;border:0;border-radius:0;padding:0;gap:4px;justify-content:center}
-.qa{flex:none;min-width:0;min-height:34px;padding:0 14px;border-radius:999px;color:var(--mute);font-weight:500}
-.qa .i{color:inherit;width:15px;height:15px}
-@media (hover:hover){.qa:hover:not(:disabled){background:var(--s2);color:var(--fg)}.qa:hover:not(:disabled) .i{color:var(--acc)}}
-.greet.deck{gap:22px}
-@media (max-width:1100px){.dcard:first-child{grid-column:auto}.deck-cards{grid-template-columns:1.3fr 1fr 1fr}}
-@media (max-width:760px){.deck-cards{grid-template-columns:1fr;padding:6px 0}.dcard,.dcard:first-child{padding:12px 4px}
-  .dcard+.dcard{border-left:0;border-top:1px solid var(--line)}}
+/* ================================================================ the home, pared back
+   One focal point, the clock and the greeting; the chat box is the one box.
+   Under the greeting one quiet line about this machine (tinted only when a
+   reading needs you; it opens Computer, which has the detail and the sound
+   and screen controls), then the last chats as a plain list. The dials, the
+   Sound, Crew and Phone cards and the action row left: the rail, Computer and
+   Ctrl+K have all of them. */
+.greet.deck{max-width:780px;gap:26px}
+.chat.is-empty .dock>*{max-width:780px}           /* the width a running chat keeps: no jump on the first message */
+.deck-stats{display:flex;flex-wrap:wrap;gap:4px 22px;width:fit-content;max-width:100%;margin-top:-8px;color:var(--dim);
+  text-decoration:none;font:500 var(--fs-sm)/1.5 var(--text);font-variant-numeric:tabular-nums}
+.deck-stats .st{white-space:nowrap}
+.deck-stats .st b{font-weight:600;color:var(--fg-2)}
+.deck-stats .st[data-st="warn"] b{color:var(--warn)}
+.deck-stats .st[data-st="bad"] b{color:var(--bad)}
+@media (hover:hover){.deck-stats:hover .st>span{color:var(--mute)}.deck-stats:hover .st:not([data-st="warn"],[data-st="bad"]) b{color:var(--fg)}}
+.deck-stats:focus-visible{outline:2px solid var(--acc);outline-offset:5px;border-radius:var(--r-xs)}
+.deck-recent{display:grid;gap:6px}
+.dr-h{margin:0;font:600 var(--fs-sm)/1.2 var(--text);color:var(--mute)}
+.dr-list{display:grid;gap:2px;margin:0 -12px}
+.dr-item{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:40px;padding:0 12px;
+  border-radius:var(--r-md);color:var(--fg);text-decoration:none;transition:background var(--dur-2),scale var(--dur-2) var(--ease-out)}
+.dr-item .i{width:16px;height:16px;color:var(--mute);transition:color var(--dur-2)}
+.dr-t{font:500 var(--fs-md)/1.3 var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dr-m{font:var(--fs-sm)/1.2 var(--text);color:var(--dim);font-variant-numeric:tabular-nums;white-space:nowrap}
+@media (hover:hover){.dr-item:hover{background:var(--s2)}.dr-item:hover .i{color:var(--acc)}}
+.dr-item:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.chat:not(.is-empty) .deck-recent{display:none}
+@media (max-width:560px){
+  .dr-item{grid-template-columns:18px minmax(0,1fr);row-gap:2px;padding:8px 12px}
+  .dr-item .i{grid-row:1 / 3}
+  .dr-m{font-size:var(--fs-xs)}
+}
+@media (max-width:960px){.deck-top{flex-direction:column;align-items:flex-start;gap:10px}}
+/* shorter windows: a smaller clock first, then the line, then the list */
+@media (max-height:880px){
+  .chat.is-empty .chat-scroll{padding-top:4px}
+  .greet.deck{gap:20px;margin-bottom:12px}
+  .greet.deck .deck-clock{font-size:clamp(46px,5.4vw,72px)}
+}
+@media (max-height:620px){.dr-item:nth-child(n+3){display:none}}
+@media (max-height:540px){
+  .deck-stats,.deck-recent{display:none}
+  .greet.deck{gap:8px;margin-bottom:8px}
+  .greet.deck .deck-clock{font-size:clamp(34px,4.5vw,52px)}
+  .chat.is-empty .dock{padding-bottom:14px}
+}
+/* the top bar on the home: a new chat is already open, and the rail has Settings */
+#view-chat.home .vb-new{display:none}
+@media (min-width:700px){.vbar .vb-set{display:none}}
+/* a run of chats with one name, folded: the count says how many */
+.srow .nm-n{flex:none;min-width:20px;height:18px;padding:0 6px;border-radius:999px;background:var(--s3);color:var(--mute);
+  font:600 var(--fs-2xs)/18px var(--text);text-align:center;font-variant-numeric:tabular-nums}
 /* the rail's foot says nothing while all is well (the desktop bar and the
    deck have the time); a red dot shows only when the dashboard is lost */
 .rail-hud .clock{display:none}

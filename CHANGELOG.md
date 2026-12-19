@@ -20,6 +20,7 @@ Installed on this computer from `development/agx-4.2-integration`. Not tagged an
 ### Changed
 - The terminal chat screen is back to the 4.0 look: no picture floats over the conversation while a reply is written.
 - The Command Center and Workers pages use plain words instead of debug output; controls respond to a press; dates replace "N days ago" after a week.
+- **The web home, pared back**: the clock and the greeting, one line about the computer (it opens Computer), the last chats as a plain list, the chat box. The six dials, the Sound, Crew and Phone cards and the action row are gone from it; the Computer page, the rail and Ctrl+K have all of them. The top bar no longer repeats the mode shown in the chat box, the rail has one Settings button instead of two doors into the same panel, the voice buttons sit beside Send, and a run of chats with one name is one sidebar row with a count.
 
 ## [Unreleased]
 

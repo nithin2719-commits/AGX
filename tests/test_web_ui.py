@@ -102,7 +102,7 @@ class WebApp(DashboardCase):
         pg = self.page()
         pg.add_init_script("""window.__arrive = [];
           new MutationObserver(() => { if (document.body && document.body.classList.contains('arrive') && !window.__arrive.length)
-            window.__arrive.push(Array.from(document.querySelectorAll('.gauge, .deck-top, .dcard, .qacts'))
+            window.__arrive.push(Array.from(document.querySelectorAll('.deck-top, .deck-stats, .deck-recent, .st'))
               .map(e => getComputedStyle(e).animationName)); })
             .observe(document, {subtree: true, attributes: true, attributeFilter: ['class']});""")
         pg.goto(self.url, wait_until="domcontentloaded")
@@ -111,21 +111,20 @@ class WebApp(DashboardCase):
         self.assertTrue(seen, "the app's arrival was not observed")
         self.assertFalse({"deckin", "gaugein"} & {x for n in seen[0] for x in n.split(", ")},
                          f"home pieces play a second staged show after the opening: {seen[0]}")
-        first = pg.evaluate("[...document.querySelectorAll('#gauges .g-ring b span')].map(e => e.textContent)")
-        pg.wait_for_timeout(250)
-        nums = pg.evaluate("[...document.querySelectorAll('#gauges .g-ring b span')].map(e => +e.textContent)")
-        self.assertTrue(all(n > 0 for n in nums if first), f"gauge numbers are counting up from 0: {nums}")
+        pg.wait_for_selector("#gauges .st[data-k='mem'] b")
+        first = pg.evaluate("document.querySelector(\"#gauges .st[data-k='mem'] b\").textContent")
+        self.assertRegex(first, r"^[1-9]\d*%$", "the memory reading is counting up instead of showing its value")
 
     def test_a_refresh_that_changes_nothing_rewrites_nothing(self):
         """The 4-second refresh used to rewrite gauge attributes, crew buttons and hidden key-panel rows with the same
         values each time (flicker risk, wasted work)."""
         pg = self.page(still=True)
         self.opened(pg)
-        pg.wait_for_function("HUD.d && document.querySelectorAll('#gauges .gauge').length > 0", timeout=20000)
+        pg.wait_for_function("HUD.d && document.querySelectorAll('#gauges .st').length > 0", timeout=20000)
         n = pg.evaluate("""() => { hudRender(); renderCrew && 0; const box = document.querySelector('#gauges'); let n = 0;
             const o = new MutationObserver(m => { n += m.length; }); o.observe(box, {subtree: true, attributes: true, childList: true, characterData: true});
             hudRender(); hudRender(); const rec = o.takeRecords(); o.disconnect(); return n + rec.length; }""")
-        self.assertEqual(n, 0, "gauges were rewritten with identical data")
+        self.assertEqual(n, 0, "the computer line was rewritten with identical data")
 
     def test_the_computer_screen_does_not_jump_when_its_numbers_arrive(self):
         pg = self.page(still=True)
