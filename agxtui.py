@@ -503,6 +503,172 @@ class ChatView(UIControl):
         return None
 
 
+class VoiceMode:
+    """Talking to AGX in the terminal: listen (voice activity), transcribe, send it through the normal chat (so the
+    same models, tools and approvals apply), and speak the reply as it streams in.
+
+    The sphere follows real sound: the microphone's loudness while listening, and while speaking the loudness of
+    the very clip being played (its envelope, read from the audio before it plays). A clip that cannot be read
+    (not WAV) gives a steady pulse instead. One thing at a time: AGX does not listen while it speaks; space stops it.
+    `io` holds the pieces that touch hardware, so the loop can be tested without a microphone or speakers."""
+    EXIT_WORDS = ("exit", "quit", "stop voice", "goodbye", "leave voice")
+
+    def __init__(self, ui, io=None):
+        self.ui = ui
+        self.io = io or self.default_io()
+        self.state, self.you, self.said, self.note = "connecting", "", "", ""
+        self.mic, self.muted, self.active, self.pulse = 0.0, False, False, False
+        self.env = None                          # (start time, seconds a step, [levels]) of the clip playing
+        self.speaker = None
+        self.thread = None
+
+    @staticmethod
+    def default_io():
+        import voice
+        return {"status": voice.status, "record": voice.record_vad, "transcribe": voice.transcribe_file,
+                "speaker": lambda play: voice.StreamingSpeaker(play_fn=play), "play": voice.play_audio,
+                "stop": voice.stop_speaking}
+
+    # -- the sound level the sphere shows
+    def level(self, now=None):
+        now = time.time() if now is None else now
+        if self.state == "listening":
+            return self.mic
+        if self.state == "speaking":
+            if self.env:
+                t0, step, env = self.env
+                i = int((now - t0) / step)
+                return env[i] if 0 <= i < len(env) else 0.0
+            if self.pulse:
+                return .2 + .1 * math.sin(now * 5)
+        return 0.0
+
+    @staticmethod
+    def envelope(data, ext, step=.03):
+        """Loudness of a WAV clip every `step` seconds, 0..1 (its own peak is 1); None for anything else."""
+        if ext != "wav" or not data:
+            return None
+        import array, wave
+        try:
+            with wave.open(io.BytesIO(data)) as w:
+                if w.getsampwidth() != 2:
+                    return None
+                rate, ch = w.getframerate(), w.getnchannels()
+                pcm = array.array("h", w.readframes(w.getnframes()))
+        except (wave.Error, EOFError):
+            return None
+        n = max(1, int(rate * step) * ch)
+        out = []
+        for i in range(0, len(pcm), n):
+            part = pcm[i:i + n]
+            out.append(math.sqrt(sum(v * v for v in part) / len(part)) if part else 0.0)
+        top = max(out) if out else 0
+        return [min(1.0, v / top) for v in out] if top else None
+
+    def _on_mic(self, rms):
+        self.mic = min(1.0, rms / 2200.0)
+
+    def _play(self, data, ext="wav", epoch=None):
+        env = self.envelope(data, ext)
+        self.pulse = env is None
+        self.state = "speaking"
+        self.env = (time.time(), .03, env) if env else None
+        try:
+            return self.io["play"](data, ext=ext, epoch=epoch)
+        finally:
+            self.env, self.pulse = None, False
+
+    # -- the conversation
+    def start(self):
+        if self.active:
+            return
+        self.active = True
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+
+    def leave(self):
+        self.active = False
+        self.interrupt()
+
+    def toggle_mute(self):
+        self.muted = not self.muted
+
+    def interrupt(self):
+        """Stop AGX: the reply that is coming and the voice that is speaking."""
+        sp = self.speaker
+        if sp is not None:
+            try:
+                sp.abort()
+            except Exception:
+                pass
+        try:
+            self.io["stop"]()
+        except Exception:
+            pass
+        if self.ui.busy:
+            self.ui.stop_ev.set()
+
+    def loop(self):
+        import tempfile
+        try:
+            st = self.io["status"]()
+        except Exception as e:
+            st = {"recorder": None, "error": str(e)}
+        if not st.get("recorder"):
+            self.state, self.note = "error", "No microphone recorder found: install pipewire (pw-record) or alsa-utils (arecord)."
+            return
+        wav = os.path.join(tempfile.gettempdir(), f"agx-voice-{os.getpid()}.wav")
+        while self.active:
+            if self.muted:
+                self.state, self.mic = "muted", 0.0
+                time.sleep(.15)
+                continue
+            self.state, self.mic = "listening", 0.0        # a note ("didn't catch that") stays until the next words
+            try:
+                got = self.io["record"](wav, on_level=self._on_mic, stop=lambda: not self.active or self.muted)
+            except Exception as e:
+                self.state, self.note = "error", f"The microphone stopped: {e}"
+                return
+            if not self.active:
+                break
+            if not got:
+                continue
+            self.state, self.mic, self.note = "transcribing", 0.0, ""
+            try:
+                text = (self.io["transcribe"](got) or "").strip()
+            except Exception as e:
+                text, self.note = "", f"Could not turn that into text: {e}"
+            finally:
+                try:
+                    os.unlink(got)
+                except OSError:
+                    pass
+            if not text:
+                self.note = self.note or "I didn't catch that. Say it again."
+                continue
+            if text.lower().strip(" .!?,") in self.EXIT_WORDS:
+                self.active = False
+                break
+            self.you, self.said, self.state = text, "", "thinking"
+            self.speaker = self.io["speaker"](self._play)
+            self.ui.voice_turn(text)                     # the normal chat; blocks until the reply is in
+            sp, self.speaker = self.speaker, None
+            if sp is not None and self.active:
+                try:
+                    sp.finish()                          # until the last word has been spoken
+                except Exception:
+                    pass
+        self.state = "off"
+        self.ui.voice_left()
+
+    # -- what the reply streams in
+    def heard(self, text):
+        self.said = (self.said + text)[-600:]
+        sp = self.speaker
+        if sp is not None:
+            sp.feed(text)
+
+
 class TUI:
     def __init__(self, agx, be, s):
         self.agx, self.be, self.s = agx, be, s
@@ -519,6 +685,7 @@ class TUI:
         self.note_text = ""
         self.out_item = None                     # the Ansi item output is going into
         self.sphere, self.flow, self.flow_t, self.orb_lvl = agxui.DustSphere(), 0.0, 0.0, 0.0
+        self.voice, self.big_sphere, self.voice_lvl = None, None, 0.0
         self.rcon = Console(file=io.StringIO(), force_terminal=True, color_system="truecolor",
                             theme=Theme(agx.THEME), highlight=False, width=100)
         self.app = self._build()
@@ -545,12 +712,101 @@ class TUI:
             return "tool", .2
         return "thinking", 0.0
 
+    # -- voice: the conversation by voice, with a big sphere in the middle of the terminal
+    VOICE_WORDS = {"connecting": "Starting", "listening": "Listening", "transcribing": "Catching that", "thinking": "Thinking",
+                   "speaking": "Speaking", "muted": "Microphone off", "error": "Voice stopped", "off": "Voice off"}
+
+    def voicing(self):
+        return self.voice is not None and self.voice.active or (self.voice is not None and self.voice.state == "error")
+
+    def voice_start(self, io=None):
+        if self.voice is not None and self.voice.active:
+            return
+        self.voice = VoiceMode(self, io)
+        self.big_sphere = self.big_sphere or agxui.DustSphere(points=1600, dust=70)
+        self.voice.start()
+        self.refresh()
+
+    def voice_stop(self):
+        if self.voice is not None:
+            self.voice.leave()
+            if self.voice.state == "error":
+                self.voice = None
+        self.refresh()
+
+    def voice_left(self):
+        """The voice loop ended (by a spoken goodbye, or esc)."""
+        if self.voice is not None and self.voice.state != "error":
+            self.voice = None
+        self.refresh()
+
+    def voice_turn(self, text):
+        """Send what was said as a message, as if typed, and wait for the reply to finish."""
+        self.top = None
+        self.submit(text)
+        while self.busy:
+            time.sleep(.05)
+
+    def voice_fragments(self):
+        v = self.voice
+        if v is None:
+            return []
+        try:
+            size = get_app().output.get_size()
+            cols, rows = size.columns, size.rows
+        except Exception:
+            cols, rows = 100, 32
+        h = max(12, rows - 3)
+        sr = max(6, min(h - 9, 24))
+        sc = min(cols - 4, int(sr * 2.3))
+        want = v.level()
+        self.voice_lvl += (want - self.voice_lvl) * (.5 if want > self.voice_lvl else .12)
+        mode = {"connecting": "idle", "off": "idle"}.get(v.state, v.state)
+        art = self.big_sphere.frame(time.time(), self.voice_lvl, mode, sc, sr, scale=.3)
+        tone = "#%02x%02x%02x" % agxui.DustSphere.TONES.get(mode, agxui.DustSphere.TONES["idle"])
+        width = min(cols - 6, 72)
+
+        def wrap(text, n):
+            words, lines, cur = text.split(), [], ""
+            for w in words:
+                if cur and len(cur) + 1 + len(w) > width:
+                    lines.append(cur)
+                    cur = w
+                else:
+                    cur = (cur + " " + w).strip()
+            if cur:
+                lines.append(cur)
+            return lines[-n:]
+        below = []
+        if v.you and v.state in ("thinking", "speaking", "transcribing"):
+            below += [[("fg:" + MUTE, line)] for line in wrap("You: " + v.you, 1)]
+        if v.note:
+            below += [[("#fbbf24", line)] for line in wrap(v.note, 2)]
+        elif v.said and v.state in ("thinking", "speaking"):
+            below += [[("fg:" + FG + " bold", line)] for line in wrap(v.said.replace("\n", " "), 2)]
+        word = self.VOICE_WORDS.get(v.state, v.state)
+        below += [[("", "")], [("fg:" + tone, word)], [("", "")]]
+        keys = [("space", "stop"), ("m", "unmute" if v.muted else "mute"), ("esc", "leave voice")] if v.state != "error" else [("esc", "close")]
+        hint = []
+        for k, label in keys:
+            hint += [("class:key", k), ("class:hint", f" {label}   ")]
+        below.append(hint)
+        block = len(art) + 1 + len(below)
+        out = [("", "\n" * max(0, (h - block) // 2))]
+        for line in art:
+            out += [("", " " * max(0, (cols - sc) // 2))] + line + [("", "\n")]
+        out.append(("", "\n"))
+        for line in below:
+            n = sum(get_cwidth(t) for _, t in line)
+            out += [("", " " * max(0, (cols - n) // 2))] + line + [("", "\n")]
+        return out
+
     def orb_visible(self):
         try:
             size = get_app().output.get_size()
         except Exception:
             return False
-        return (self.orb() is not None and agxui.animate() and not self.ask_state
+        return (self.orb() is not None and agxui.animate() and not self.ask_state and not self.voicing()
                 and size.columns >= self.ORB_MIN_COLS and size.rows >= self.ORB_MIN_ROWS)
 
     def orb_fragments(self):
@@ -757,6 +1013,8 @@ class TUI:
             elif kind == "delta":
                 text += val
                 self.note_flow(len(val))
+                if self.voice is not None and self.voice.active:
+                    self.voice.heard(val)
                 sh.verb = "Writing"
                 with self.lock:
                     reply.write(val)
@@ -865,6 +1123,7 @@ class TUI:
     def _build(self):
         agx, s = self.agx, self.s
         asking = Condition(lambda: self.ask_state is not None)
+        voicing = Condition(self.voicing)
         empty = Condition(lambda: not self.ta.text)
         self.ta = TextArea(
             multiline=True, wrap_lines=True, completer=agx.make_completer(self.be), complete_while_typing=True,
@@ -956,6 +1215,21 @@ class TUI:
                 self.note_text = "press ctrl+c again to quit"
                 e.app.loop.call_later(2.1, self.refresh)
 
+        @kb.add("escape", filter=voicing & ~asking, eager=True)
+        def _(e):
+            self.voice_stop()
+
+        @kb.add(" ", filter=voicing & ~asking)
+        def _(e):
+            if self.voice is not None:
+                self.voice.interrupt()
+
+        @kb.add("m", filter=voicing & ~asking)
+        def _(e):
+            if self.voice is not None:
+                self.voice.toggle_mute()
+                self.refresh()
+
         @kb.add("c-d")
         def _(e):
             if not self.ta.text and not self.busy:
@@ -1041,6 +1315,8 @@ class TUI:
             return [("class:label", "  agx")] + proj + [("class:hint", f"  {n} message{'s' if n != 1 else ''} · {where}")]
 
         def hints_right():
+            if self.voicing():                   # the voice screen shows its own keys
+                return []
             pairs = ([("esc", "stop"), ("pgup", "scroll"), ("enter", "queue")] if self.busy else
                      [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("@", "file"), ("⇧tab", "mode"),
                       ("drag", "copy"), ("pgup", "scroll")])
@@ -1082,9 +1358,11 @@ class TUI:
         body = HSplit([
             ConditionalContainer(VSplit([fixed(header), Window(height=1), fixed(header_right)]),
                                  filter=Condition(lambda: not self.home_shown)),
-            Window(self.view, wrap_lines=False, always_hide_cursor=True),
+            ConditionalContainer(Window(self.view, wrap_lines=False, always_hide_cursor=True), filter=~voicing),
+            ConditionalContainer(Window(FormattedTextControl(self.voice_fragments), wrap_lines=False, always_hide_cursor=True),
+                                 filter=voicing),
             Window(FormattedTextControl(status_line), height=1),
-            ConditionalContainer(box, filter=~asking),
+            ConditionalContainer(box, filter=~asking & ~voicing),
             VSplit([fixed(hints_left), Window(height=1), fixed(hints_right), Window(width=1)], style="class:bar"),
         ])
         orb = ConditionalContainer(Window(FormattedTextControl(self.orb_fragments), width=self.ORB_COLS, height=self.ORB_ROWS,
@@ -1116,7 +1394,7 @@ class TUI:
         """Redraw for animation only while something moves."""
         was = True
         while not self.done:
-            moving = self.busy or self.status is not None or any(
+            moving = self.busy or self.status is not None or self.voicing() or any(
                 isinstance(it, Card) and (it.animating() or it.info.get("pending") or it.idle(self) is not None)
                 for it in self.items[:2])
             if moving or was:                    # and once more after it stops, to draw the still frame

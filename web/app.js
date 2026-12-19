@@ -4007,94 +4007,136 @@ function _lvDrawWave(rms) {
 
 
 // ---------------------------------------------------------------- the voice sphere
-// A globe of dust: points on a turning sphere that swell with the voice, and loose dust that drifts off it.
-// `level` is real: the microphone's loudness while listening, the speaker's output (a Web Audio analyser) while
-// speaking. When the output cannot be tapped (the browser's own speech), it shows a steady pulse and says nothing
-// about loudness. Thinking is its own motion: the globe twists and the dust is drawn inward.
+// A globe of glowing dust: points on a turning sphere whose surface swells in smooth lobes with the voice, dust that
+// drifts off it with short trails, and, while AGX thinks, a tilted ring of dust orbiting it.
+// `level` is real: the microphone's loudness while listening, the spoken reply's output (a Web Audio analyser) while
+// speaking. When the output cannot be tapped (the browser's own speech) it shows a steady pulse instead of a level.
 const VSPHERE = (() => {
-  const TONES = {idle: [108, 198, 255], listening: [0, 245, 212], speech_detected: [0, 245, 212], transcribing: [251, 191, 36],
-    thinking: [251, 191, 36], speaking: [56, 189, 248], interrupted: [244, 114, 182], recovering: [244, 114, 182], error: [248, 113, 113]};
+  const TONES = {idle: [150, 178, 255], connecting: [150, 178, 255], listening: [92, 224, 255], speech_detected: [92, 224, 255],
+    transcribing: [255, 194, 102], thinking: [255, 194, 102], speaking: [118, 178, 255], interrupted: [255, 138, 196],
+    recovering: [255, 138, 196], error: [255, 116, 116]};
+  const SECOND = {speaking: [160, 140, 255], thinking: [255, 150, 80], listening: [170, 255, 236], speech_detected: [170, 255, 236]};
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const S = {cv: null, cx: null, pts: [], dust: [], tone: TONES.idle.slice(), want: TONES.idle, mode: 'idle', lvl: 0, raw: 0,
-             spin: 0, t: 0, last: 0, raf: 0, size: 0, dpr: 1, pulse: false};
+  const S = {cv: null, cx: null, pts: [], ring: [], dust: [], tone: TONES.idle.slice(), tone2: TONES.idle.slice(), want: TONES.idle,
+             want2: TONES.idle, mode: 'idle', lvl: 0, raw: 0, spin: 0, t: 0, last: 0, raf: 0, size: 0, ringA: 0, pulse: false, acc: 0};
+  const sprites = new Map();
+  function sprite(r, g, b) {                        // a soft round dot in one colour, drawn once and reused
+    const k = (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3);
+    let c = sprites.get(k);
+    if (!c) {
+      if (sprites.size > 96) sprites.clear();
+      c = document.createElement('canvas'); c.width = c.height = 32;
+      const x = c.getContext('2d'), gr = x.createRadialGradient(16, 16, 0, 16, 16, 16);
+      gr.addColorStop(0, `rgba(${r},${g},${b},1)`); gr.addColorStop(.22, `rgba(${r},${g},${b},.6)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      x.fillStyle = gr; x.fillRect(0, 0, 32, 32); sprites.set(k, c);
+    }
+    return c;
+  }
   function build(n) {
     S.pts = [];
     const g = Math.PI * (3 - Math.sqrt(5));
     for (let i = 0; i < n; i++) {
-      const y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y), a = i * g;
-      S.pts.push({x: Math.cos(a) * r, y, z: Math.sin(a) * r, ph: Math.random() * 6.283, sz: .6 + Math.random() * .9});
+      const y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y), a = i * g, j = () => (Math.random() - .5) * .07;
+      let x = Math.cos(a) * r + j(), yy = y + j(), z = Math.sin(a) * r + j();          // a little out of line: dust, not a grid
+      const m = Math.hypot(x, yy, z) * (1 + (Math.random() - .5) * .035);
+      S.pts.push({x: x / m, y: yy / m, z: z / m, s: Math.random() < .7 ? .35 + Math.random() * .45 : .75 + Math.random() * .7, k: Math.random()});
     }
+    S.ring = [];
+    for (let i = 0; i < Math.round(n / 5); i++) S.ring.push({a: Math.random() * 6.283, r: 1.34 + Math.random() * .1, v: .55 + Math.random() * .25, y: (Math.random() - .5) * .025});
   }
   function size() {
     if (!S.cv) return;
     const r = S.cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2);
     const px = Math.max(40, Math.round(r.width * d));
-    if (S.cv.width !== px) { S.cv.width = S.cv.height = px; }
-    S.size = px; S.dpr = d;
-    const n = r.width < 90 ? 260 : r.width < 200 ? (innerWidth < 700 ? 520 : 900) : (innerWidth < 700 ? 900 : 1700);
+    if (S.cv.width !== px) S.cv.width = S.cv.height = px;
+    S.size = px;
+    const n = r.width < 100 ? 420 : r.width < 200 ? 900 : (innerWidth < 700 ? 1300 : 2400);
     if (S.pts.length !== n) build(n);
   }
-  function spawn(R, up) {
-    if (S.dust.length > 240) return;
-    const a = Math.random() * 6.283, b = Math.acos(2 * Math.random() - 1), sx = Math.sin(b) * Math.cos(a), sy = Math.cos(b), sz = Math.sin(b) * Math.sin(a);
-    const out = S.mode === 'thinking' ? -.18 : (.25 + up * .9);
-    S.dust.push({x: sx * (S.mode === 'thinking' ? 1.7 : 1.02), y: sy * (S.mode === 'thinking' ? 1.7 : 1.02), z: sz * (S.mode === 'thinking' ? 1.7 : 1.02),
-                 vx: sx * out + (Math.random() - .5) * .2, vy: sy * out + (Math.random() - .5) * .2, vz: sz * out + (Math.random() - .5) * .2,
-                 life: 0, max: 1.1 + Math.random() * 1.3});
+  function spawn(L) {
+    if (S.dust.length > 260) return;
+    const a = Math.random() * 6.283, b = Math.acos(2 * Math.random() - 1);
+    const nx = Math.sin(b) * Math.cos(a), ny = Math.cos(b), nz = Math.sin(b) * Math.sin(a), out = .22 + L * .95;
+    S.dust.push({x: nx * 1.03, y: ny * 1.03, z: nz * 1.03, vx: nx * out + (Math.random() - .5) * .15, vy: ny * out + (Math.random() - .5) * .15,
+                 vz: nz * out + (Math.random() - .5) * .15, life: 0, max: 1.2 + Math.random() * 1.4});
   }
   function frame(now) {
     S.raf = 0;
     if (!S.cv || !S.cv.isConnected || document.hidden || S.cv.closest('[hidden]')) return;
     const dt = Math.min(.05, (now - (S.last || now)) / 1000); S.last = now; S.t += dt;
-    for (let i = 0; i < 3; i++) S.tone[i] += (S.want[i] - S.tone[i]) * Math.min(1, dt * 6);
-    const target = S.pulse ? .22 + .12 * Math.sin(S.t * 5) : S.raw;
-    S.lvl += (target - S.lvl) * (target > S.lvl ? .5 : .1);
+    const e = Math.min(1, dt * 5);
+    for (let i = 0; i < 3; i++) { S.tone[i] += (S.want[i] - S.tone[i]) * e; S.tone2[i] += (S.want2[i] - S.tone2[i]) * e; }
+    const target = S.pulse ? .2 + .12 * Math.sin(S.t * 5) : S.raw;
+    S.lvl += (target - S.lvl) * (target > S.lvl ? .45 : .09);
+    S.ringA += ((S.mode === 'thinking' ? 1 : 0) - S.ringA) * Math.min(1, dt * 2.5);
     draw(dt);
     if (!reduced.matches) S.raf = requestAnimationFrame(frame);
   }
   function draw(dt) {
-    const c = S.cx, W = S.size, R = W * .31, U = Math.sqrt(W / 118), th = S.mode === 'thinking', L = S.lvl;
+    const c = S.cx, W = S.size, R = W * .27, L = S.lvl, t = S.t, th = S.mode === 'thinking', cxy = W / 2;
+    const base = 2.6 + W / 105;                      // dot size grows slowly with the canvas
     c.clearRect(0, 0, W, W);
-    const [r, g, b] = S.tone.map(Math.round), col = a => `rgba(${r},${g},${b},${a})`;
-    const halo = c.createRadialGradient(W / 2, W / 2, R * .2, W / 2, W / 2, W / 2);
-    halo.addColorStop(0, col(.16 + L * .28)); halo.addColorStop(1, col(0));
+    const [r, g, b] = S.tone.map(Math.round), [r2, g2, b2] = S.tone2.map(Math.round);
+    const halo = c.createRadialGradient(cxy, cxy, R * .35, cxy, cxy, cxy);
+    halo.addColorStop(0, `rgba(${r},${g},${b},${.1 + L * .2})`); halo.addColorStop(.5, `rgba(${r},${g},${b},${.035 + L * .07})`);
+    halo.addColorStop(1, `rgba(${r},${g},${b},0)`);
     c.fillStyle = halo; c.fillRect(0, 0, W, W);
-    S.spin += dt * (th ? 1.3 : .3 + L * .9);
-    const ay = S.spin, ax = .42, cy = Math.cos(ay), sy = Math.sin(ay), cxr = Math.cos(ax), sxr = Math.sin(ax);
+    S.spin += dt * (th ? .9 : .2 + L * .6);
+    const ay = S.spin, ax = .38 + .05 * Math.sin(t * .3), cy = Math.cos(ay), sy = Math.sin(ay), cxr = Math.cos(ax), sxr = Math.sin(ax);
+    const one = sprite(r, g, b), two = sprite(r2, g2, b2), amp = .02 + L * .2 + (th ? .03 : 0);
     c.globalCompositeOperation = 'lighter';
-    for (const p of S.pts) {
-      let x = p.x, y = p.y, z = p.z;
-      if (th) { const tw = Math.sin(S.t * 1.4) * y * 1.1; const ct = Math.cos(tw), st = Math.sin(tw); [x, z] = [x * ct - z * st, x * st + z * ct]; }
-      const swell = 1 + L * .42 * Math.sin(p.ph + S.t * (3 + L * 7)) * (.5 + .5 * Math.sin(p.ph * 3.1)) + .025 * Math.sin(S.t * 1.3 + p.ph) + (th ? .05 * Math.sin(S.t * 2 + p.ph) : 0);
-      x *= swell; y *= swell; z *= swell;
-      let X = x * cy + z * sy, Z = -x * sy + z * cy, Y = y * cxr - Z * sxr; Z = y * sxr + Z * cxr;
-      const k = 2.8 / (2.8 - Z), d = (Z + 1.4) / 2.8;
-      c.fillStyle = col(Math.min(1, (.14 + .95 * d * d) * (.8 + L * .3)));
-      const sz = p.sz * (.9 + 1.9 * d) * U;
-      c.fillRect(W / 2 + X * R * k - sz / 2, W / 2 + Y * R * k - sz / 2, sz, sz);
+    const put = (x, y, z, s, a, spr) => {
+      let X = x * cy + z * sy, Z = -x * sy + z * cy;
+      const Y = y * cxr - Z * sxr; Z = y * sxr + Z * cxr;
+      const k = 2.9 / (2.9 - Z), d = Math.max(0, Math.min(1, (Z + 1.3) / 2.6)), sz = s * (.55 + 1.1 * d) * base;
+      c.globalAlpha = Math.min(1, a * (.08 + .92 * d * d));
+      c.drawImage(spr, cxy + X * R * k - sz / 2, cxy + Y * R * k - sz / 2, sz, sz);
+      return Z;
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      for (const p of S.pts) {
+        let x = p.x, y = p.y, z = p.z;
+        if (th) { const tw = Math.sin(t * 1.3) * y * 1.05, ct = Math.cos(tw), st = Math.sin(tw); [x, z] = [x * ct - z * st, x * st + z * ct]; }
+        const n = Math.sin(x * 2.1 + t * 1.5) * Math.sin(y * 1.8 - t * 1.1) * Math.sin(z * 2.3 + t * .8) * 1.15 + .3 * Math.sin(x * 3.6 - y * 1.5 + z * 1.2 + t * 2.1);
+        const sw = 1 + amp * n + .015 * Math.sin(t * 1.1);
+        x *= sw; y *= sw; z *= sw;
+        const front = (y * sxr + (-x * sy + z * cy) * cxr) >= 0;
+        if (front !== (pass === 1)) continue;
+        put(x, y, z, p.s, .55 + .45 * L + .25, p.k > .62 ? two : one);
+      }
+      if (pass === 0) {                              // a light inside, between the back and the front of the globe
+        const core = c.createRadialGradient(cxy, cxy, 0, cxy, cxy, R * 1.05);
+        core.addColorStop(0, `rgba(${r2},${g2},${b2},${.07 + L * .22})`); core.addColorStop(1, `rgba(${r2},${g2},${b2},0)`);
+        c.globalAlpha = 1; c.fillStyle = core; c.fillRect(0, 0, W, W);
+      }
+    }
+    if (S.ringA > .01) {                             // thinking: a tilted ring of dust going round
+      const tilt = .55, ct = Math.cos(tilt), st = Math.sin(tilt);
+      for (const q of S.ring) {
+        const a = q.a + t * q.v, x = Math.cos(a) * q.r, z0 = Math.sin(a) * q.r;
+        put(x, q.y * ct - z0 * st, q.y * st + z0 * ct, .55, S.ringA * .85, two);
+      }
     }
     if (!reduced.matches) {
-      const want = th ? 1.4 : (S.mode === 'idle' ? .15 : L * 7 + (S.pulse ? 2 : 0));
-      S.spawnAcc = (S.spawnAcc || 0) + dt * want * 22;
-      while (S.spawnAcc >= 1) { S.spawnAcc--; spawn(R, L); }
+      const want = th ? .5 : (S.mode === 'idle' || S.mode === 'connecting' ? .12 : L * 7 + (S.pulse ? 1.5 : 0));
+      S.acc += dt * want * 22;
+      while (S.acc >= 1) { S.acc--; spawn(L); }
     }
     for (let i = S.dust.length - 1; i >= 0; i--) {
       const q = S.dust[i]; q.life += dt;
       if (q.life > q.max) { S.dust.splice(i, 1); continue; }
-      if (th) { q.vx -= q.x * dt * 1.2; q.vy -= q.y * dt * 1.2; q.vz -= q.z * dt * 1.2; }
       q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt;
-      const X = q.x * cy + q.z * sy, Z0 = -q.x * sy + q.z * cy, Y = q.y * cxr - Z0 * sxr, Z = q.y * sxr + Z0 * cxr, k = 2.8 / (2.8 - Z);
-      const a = Math.sin(Math.PI * q.life / q.max) * .75;
-      c.fillStyle = col(a);
-      const sz = (1.1 + (Z + 1.5) * .7) * U;
-      c.fillRect(W / 2 + X * R * k - sz / 2, W / 2 + Y * R * k - sz / 2, sz, sz);
+      const far = Math.hypot(q.x, q.y, q.z), a = Math.sin(Math.PI * q.life / q.max) * Math.max(0, Math.min(1, (1.8 - far) / .55));   // gone before the edge
+      if (a <= 0) { if (far > 1.8) S.dust.splice(i, 1); continue; }
+      for (let k = 2; k >= 0; k--)                   // the dot and a short fading trail behind it
+        put(q.x - q.vx * k * .045, q.y - q.vy * k * .045, q.z - q.vz * k * .045, .7 - k * .15, a * (1 - k * .32), one);
     }
-    c.globalCompositeOperation = 'source-over';
+    c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
   }
   function kick() { if (!S.raf && S.cv) { S.last = 0; S.raf = requestAnimationFrame(frame); } }
   reduced.addEventListener && reduced.addEventListener('change', kick);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
-  addEventListener('resize', () => { if (S.cv) { size(); kick(); } });
+  addEventListener('resize', () => { if (S.cv) { size(); kick(); if (reduced.matches) draw(0); } });
   return {
     mount(host) {                                   // put the canvas in `host` (once) and start drawing
       if (!host) return;
@@ -4107,15 +4149,15 @@ const VSPHERE = (() => {
     state(name) {
       const k = TONES[name] ? name : 'idle';
       S.mode = k === 'listening' || k === 'speech_detected' ? 'listening' : k === 'transcribing' ? 'thinking' : k;
-      S.want = TONES[k];
+      S.want = TONES[k]; S.want2 = SECOND[k] || TONES[k];
       if (k !== 'speaking') S.pulse = false;
       if (k !== 'listening' && k !== 'speech_detected' && k !== 'speaking') S.raw = 0;
-      if (reduced.matches && S.cv) { size(); S.tone = S.want.slice(); draw(0); } else kick();
+      if (reduced.matches && S.cv) { size(); S.tone = S.want.slice(); S.tone2 = S.want2.slice(); S.ringA = S.mode === 'thinking' ? 1 : 0; draw(0); } else kick();
     },
     level(v) { S.raw = Math.max(0, Math.min(1, v)); },
     pulse(on) { S.pulse = !!on; if (on) S.raw = 0; },
     refit() { if (S.cv) { size(); kick(); if (reduced.matches) draw(0); } },
-    read: () => ({mode: S.mode, level: S.lvl, dust: S.dust.length, points: S.pts.length, pulse: S.pulse, running: !!S.raf}),
+    read: () => ({mode: S.mode, level: S.lvl, dust: S.dust.length, points: S.pts.length, pulse: S.pulse, running: !!S.raf, ring: S.ringA}),
   };
 })();
 
@@ -4131,6 +4173,8 @@ function _tapSpeech(a) {
   } catch { return null; }
 }
 
+const LV_WORDS = {IDLE: 'Ready', CONNECTING: 'Connecting', LISTENING: 'Listening', SPEECH_DETECTED: 'Hearing you', TRANSCRIBING: 'Catching that',
+  THINKING: 'Thinking', SPEAKING: 'Speaking', INTERRUPTED: 'Stopped', RECOVERING: 'Reconnecting', ERROR: 'Voice stopped'};
 function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
   const stUpper = String(mode || VOICE.state || 'IDLE').toUpperCase();
   VOICE.state = stUpper;
@@ -4144,15 +4188,24 @@ function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
     orb.className = 'lv-orb' + (cls ? ' ' + cls : '');
     if (VOICE.live) { VSPHERE.mount(orb); VSPHERE.state(VOICE.paused || VOICE.muted ? 'idle' : cls); }
   }
-  if (badge) badge.textContent = VOICE.paused ? 'PAUSED' : (VOICE.muted ? 'MUTED' : stUpper);
+  if (bar) bar.dataset.state = VOICE.paused ? 'paused' : VOICE.muted ? 'muted' : cls;
+  if (badge) badge.textContent = VOICE.paused ? 'Paused' : VOICE.muted ? 'Microphone off' : (LV_WORDS[stUpper] || 'Ready');
   if (st && titleTxt != null) st.textContent = titleTxt;
-  if (cap && captionTxt != null) cap.textContent = captionTxt;
+  if (cap && captionTxt != null) {
+    cap.textContent = captionTxt;
+    const norm = x => String(x || '').toLowerCase().replace(/[^a-z]/g, '');
+    cap.toggleAttribute('data-same', norm(captionTxt) === norm(badge && badge.textContent) || norm(captionTxt) === norm(LV_WORDS[stUpper]));
+  }
   if (uel && userTxt !== undefined) {
     uel.textContent = userTxt ? ('You: ' + userTxt) : '';
     uel.hidden = !userTxt;
   }
   if (mel && metaTxt !== undefined) mel.textContent = metaTxt || '';
-  if (mBtn) { mBtn.textContent = VOICE.muted ? 'Unmute' : 'Mute'; mBtn.setAttribute('aria-pressed', String(VOICE.muted)); }
+  if (mBtn) {
+    const lbl = VOICE.muted ? 'Turn the microphone on' : 'Mute the microphone';
+    mBtn.setAttribute('aria-pressed', String(VOICE.muted)); mBtn.setAttribute('aria-label', lbl); mBtn.title = lbl;
+    mBtn.querySelector('use').setAttribute('href', VOICE.muted ? '#i-micoff' : '#i-mic');
+  }
   if (pBtn) { pBtn.textContent = VOICE.paused ? 'Resume' : 'Pause'; pBtn.setAttribute('aria-pressed', String(VOICE.paused)); }
 }
 
@@ -4520,7 +4573,7 @@ function _bargeStart(ep) {
         if (++hotFrames >= 4) {
           cleanup();
           VOICE.bargeStop = null;
-          _voiceAbortTurn('Interrupted — listening…');
+          _voiceAbortTurn('Stopped. Listening…');
           liveListenStart();
         }
       } else {
@@ -4896,7 +4949,7 @@ async function _lvRestoreSession() {
       VOICE.live = true;
       VOICE.paused = true;
       _lvPopulateControls();
-      _lvUI('RECOVERING', 'Session Restored', 'Tap orb or Resume to reconnect microphone');
+      _lvUI('RECOVERING', 'Session Restored', 'Tap the sphere to turn the microphone back on.');
     } else {
       _lvPersistFlag(false, '');
     }
@@ -4950,7 +5003,7 @@ DO.liveMute = async () => {
   if (!VOICE.live) return;
   VOICE.muted = !VOICE.muted;
   if (VOICE.muted && VOICE.captureStop) VOICE.captureStop(true);
-  if (VOICE.muted) _lvUI('IDLE', 'Muted', 'Microphone muted');
+  if (VOICE.muted) _lvUI('IDLE', 'Muted', 'Your microphone is off. Tap the mic to turn it on.');
   else _lvUI('LISTENING', 'AGX Voice', 'Listening…');
   await post({action: 'ws_voice_session', op: 'mute', session_id: VOICE.sessionId, muted: VOICE.muted}).catch(() => {});
   if (!VOICE.muted && !WS.busy && !VOICE.paused) liveListenStart();
@@ -4961,7 +5014,7 @@ DO.livePause = async () => {
   if (VOICE.paused) {
     if (VOICE.captureStop) VOICE.captureStop(true);
     _voiceAbortTurn('Paused');
-    _lvUI('IDLE', 'Paused', 'Session paused — click Resume or tap orb');
+    _lvUI('IDLE', 'Paused', 'Paused. Tap the sphere to carry on.');
     await post({action: 'ws_voice_session', op: 'pause', session_id: VOICE.sessionId}).catch(() => {});
   } else {
     _lvUI('LISTENING', 'AGX Voice', 'Listening…');
@@ -4971,7 +5024,7 @@ DO.livePause = async () => {
 };
 DO.liveInterrupt = () => {
   if (!VOICE.live) return;
-  _voiceAbortTurn('Interrupted — listening…');
+  _voiceAbortTurn('Stopped. Listening…');
   if (!VOICE.paused && !VOICE.muted) liveListenStart();
 };
 DO.liveStage = byHand => {                    // the same panel, filling the screen: the sphere large and centred
@@ -4981,18 +5034,32 @@ DO.liveStage = byHand => {                    // the same panel, filling the scr
   bar.classList.toggle('stage', on);
   if (byHand) STORE.set('agx.voice.stage', on);   // collapsed once, it stays collapsed next time
   document.body.classList.toggle('lv-staged', on);
-  const b = $('#lv-stage'); b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'Collapse' : 'Expand';
+  const b = $('#lv-stage'), lbl = on ? 'Shrink to the chat' : 'Fill the screen';
+  b.setAttribute('aria-pressed', String(on)); b.setAttribute('aria-label', lbl); b.title = lbl;
+  b.querySelector('use').setAttribute('href', on ? '#i-collapse' : '#i-expand');
   VSPHERE.refit();
-  if (on) (VOICE.live ? $('#lv-orb') : b).focus();
+  if (on) (VOICE.live ? $('#lv-mute') : b).focus({preventScroll: true, focusVisible: false});
 };
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && $('#livevoice') && $('#livevoice').classList.contains('stage')) { e.preventDefault(); DO.liveStage(true); }
+  if (e.key !== 'Escape' || !$('#livevoice')) return;
+  const pop = $('#lv-pop');
+  if (pop && !pop.hidden) { e.preventDefault(); pop.hidden = true; $('#lv-setbtn').setAttribute('aria-expanded', 'false'); $('#lv-setbtn').focus(); return; }
+  if ($('#livevoice').classList.contains('stage')) { e.preventDefault(); DO.liveStage(true); }
+});
+DO.liveSettings = btn => {
+  const pop = $('#lv-pop'), open = pop.hidden;
+  pop.hidden = !open; btn.setAttribute('aria-expanded', String(open));
+  if (open) { _lvPopulateControls(); const f = pop.querySelector('select'); if (f) f.focus(); }
+};
+document.addEventListener('click', e => {                 // a click outside the settings closes them
+  const pop = $('#lv-pop');
+  if (pop && !pop.hidden && !e.target.closest('.lv-set')) { pop.hidden = true; $('#lv-setbtn').setAttribute('aria-expanded', 'false'); }
 });
 DO.liveOrb = () => {
   if (!VOICE.live) { DO.liveVoice(); return; }
   if (VOICE.paused) { DO.livePause(); return; }
   if (VOICE.audio || VOICE.ttsPumping || VOICE.chunkPlaying || WS.busy) {
-    _voiceAbortTurn('Interrupted — listening…');
+    _voiceAbortTurn('Stopped. Listening…');
     liveListenStart();
     return;
   }

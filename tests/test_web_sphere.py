@@ -29,8 +29,9 @@ class Sphere(DashboardCase):
         pg = self.go()
         s = pg.evaluate(STATS)
         self.assertGreater(s["lit"], 300, s)                        # a globe, not an empty box
-        self.assertGreaterEqual(min(s["size"]), 120)
-        self.assertGreater(s["g"], s["r"] * 1.8, s)                 # listening is teal
+        self.assertTrue(60 <= min(s["size"]) <= 90, s["size"])      # small beside the chat
+        self.assertGreater(s["g"], s["r"] * 1.3, s)                 # listening is ice blue
+        self.assertGreater(s["b"], s["r"] * 1.3, s)
         pg.evaluate("_lvUI('THINKING', 'AGX Voice', 'x')")
         pg.wait_for_timeout(900)                                    # the colour eases over
         t = pg.evaluate(STATS)
@@ -39,7 +40,7 @@ class Sphere(DashboardCase):
         pg.evaluate("_lvUI('ERROR', 'AGX Voice', 'x')")
         pg.wait_for_timeout(900)
         e = pg.evaluate(STATS)
-        self.assertGreater(e["r"], e["g"] * 1.8, e)
+        self.assertGreater(e["r"], e["g"] * 1.5, e)
 
     def test_it_swells_and_sheds_dust_only_with_a_level(self):
         pg = self.go()
@@ -101,7 +102,7 @@ class Sphere(DashboardCase):
         box = pg.evaluate("(() => { const r = document.querySelector('#livevoice').getBoundingClientRect(); return [r.width, r.height, innerWidth, innerHeight]; })()")
         self.assertEqual(box, [box[2], box[3], box[2], box[3]])
         self.assertEqual(pg.get_attribute("#lv-stage", "aria-pressed"), "true")
-        self.assertTrue(pg.locator("#lv-pause").is_visible() and pg.locator("#lv-barge").is_visible())     # the controls stay
+        self.assertTrue(pg.locator("#lv-mute").is_visible() and pg.locator('#livevoice [data-do="liveVoice"]').is_visible())
         pg.keyboard.press("Escape")
         pg.wait_for_timeout(300)
         self.assertEqual(pg.get_attribute("#lv-stage", "aria-pressed"), "false")
@@ -112,6 +113,57 @@ class Sphere(DashboardCase):
         pg.click("#lv-stage")
         pg.evaluate("VOICE.live = false; _lvUI('IDLE', 'x', 'y')")
         self.assertFalse(pg.evaluate("document.body.classList.contains('lv-staged')"))
+
+    def test_stop_shows_only_while_agx_thinks_or_speaks(self):
+        pg = self.go()
+        self.assertFalse(pg.locator("#lv-barge").is_visible())
+        for state in ("THINKING", "SPEAKING"):
+            pg.evaluate(f"_lvUI('{state}', 'AGX Voice', 'x')")
+            self.assertTrue(pg.locator("#lv-barge").is_visible(), state)
+        pg.evaluate("_lvUI('LISTENING', 'AGX Voice', 'x')")
+        self.assertFalse(pg.locator("#lv-barge").is_visible())
+
+    def test_settings_open_in_a_popover_and_close_with_escape_or_a_click_outside(self):
+        pg = self.go()
+        self.assertFalse(pg.locator("#lv-pop").is_visible())
+        pg.click("#lv-setbtn")
+        self.assertTrue(pg.locator("#lv-pop").is_visible())
+        self.assertEqual(pg.get_attribute("#lv-setbtn", "aria-expanded"), "true")
+        self.assertGreater(pg.locator("#lv-mic option").count(), 0)          # never an empty box
+        self.assertGreater(pg.locator("#lv-voice option").count(), 0)
+        pg.keyboard.press("Escape")
+        self.assertFalse(pg.locator("#lv-pop").is_visible())
+        pg.click("#lv-setbtn")
+        pg.mouse.click(5, 5)
+        self.assertFalse(pg.locator("#lv-pop").is_visible())
+        self.assertEqual(pg.get_attribute("#lv-setbtn", "aria-expanded"), "false")
+
+    def test_mute_says_what_the_button_will_do_and_shows_the_mic_off(self):
+        pg = self.go()
+        pg.click("#lv-mute")
+        self.assertEqual(pg.get_attribute("#lv-mute", "aria-pressed"), "true")
+        self.assertEqual(pg.get_attribute("#lv-mute", "aria-label"), "Turn the microphone on")
+        self.assertEqual(pg.get_attribute("#lv-mute use", "href"), "#i-micoff")
+        self.assertEqual(pg.inner_text("#lv-badge"), "Microphone off")
+
+    def test_a_caption_that_only_repeats_the_state_is_not_shown_twice(self):
+        pg = self.go()
+        pg.evaluate("_lvUI('LISTENING', 'AGX Voice', 'Listening…')")
+        self.assertFalse(pg.locator("#lv-caption").is_visible())
+        pg.evaluate("_lvUI('SPEAKING', 'AGX Voice', 'Three meetings today.')")
+        self.assertTrue(pg.locator("#lv-caption").is_visible())
+        pg.click("#lv-stage")
+        pg.evaluate("_lvUI('LISTENING', 'AGX Voice', 'Listening…')")
+        self.assertFalse(pg.locator("#lv-caption").is_visible())
+
+    def test_every_control_has_a_name(self):
+        pg = self.go()
+        for staged in (False, True):
+            if staged:
+                pg.click("#lv-stage")
+            unnamed = pg.evaluate("""() => [...document.querySelectorAll('#livevoice button')].filter(b => b.getClientRects().length
+                && !(b.getAttribute('aria-label') || b.innerText.trim())).map(b => b.outerHTML.slice(0, 80))""")
+            self.assertEqual(unnamed, [], staged)
 
 
 @unittest.skipIf(NO_BROWSER, "needs Playwright and Chromium")

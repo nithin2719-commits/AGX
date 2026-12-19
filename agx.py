@@ -2538,7 +2538,11 @@ def handle(be, s, line):
     elif cmd == "/phone":
         cmd_phone(arg.split())
     elif cmd == "/voice":
-        cmd_voice(arg.split())
+        if TUI is not None and not arg.strip():          # in the full-screen agx: the voice screen with the sphere
+            TUI.voice_start()
+            con.print("[mute]voice on: talk, space stops AGX, m mutes, esc leaves voice[/mute]")
+        else:
+            cmd_voice(arg.split())
     elif cmd == "/crew":
         cmd_crew()
     elif cmd == "/web":

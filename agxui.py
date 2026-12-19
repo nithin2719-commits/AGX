@@ -977,8 +977,9 @@ class DustSphere:
     thinking (amber, twisting, dust drawn in), writing (blue-teal, swelling), tool (violet), error (red).
     `frame` gives lines of (style, text) fragments for prompt_toolkit. Nothing here reads the clock or a
     random source on its own, so the same arguments draw the same picture."""
-    TONES = {"thinking": (251, 191, 36), "writing": (56, 189, 248), "tool": (167, 139, 250), "error": (248, 113, 113),
-             "idle": (108, 198, 255)}
+    TONES = {"thinking": (255, 194, 102), "writing": (56, 189, 248), "tool": (167, 139, 250), "error": (248, 113, 113),
+             "idle": (150, 178, 255), "listening": (92, 224, 255), "speaking": (118, 178, 255), "muted": (120, 128, 150),
+             "transcribing": (255, 194, 102)}
     BITS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))      # braille dot for (row in cell, column in cell)
 
     def __init__(self, points=520, dust=60, seed=7):
@@ -992,13 +993,14 @@ class DustSphere:
             r = math.sqrt(1 - y * y)
             self.pts.append((math.cos(i * g) * r, y, math.sin(i * g) * r, rnd.random() * 6.283))
         self.dust = [(rnd.random() * 6.283, math.acos(2 * rnd.random() - 1), rnd.random()) for _ in range(dust)]
+        self.ring = [(rnd.random() * 6.283, 1.32 + rnd.random() * .12, .5 + rnd.random() * .3) for _ in range(max(40, points // 6))]
 
-    def frame(self, t, level=0.0, mode="writing", cols=22, rows=9):
+    def frame(self, t, level=0.0, mode="writing", cols=22, rows=9, scale=.36):
         m = self._m
         level = max(0.0, min(1.0, level))
         W, H = cols * 2, rows * 4
-        R = min(W, H) * .36
-        think = mode == "thinking"
+        R = min(W, H) * scale
+        think = mode in ("thinking", "transcribing")
         ay, ax = t * (1.3 if think else .3 + level * .9), .42
         cy, sy, cx_, sx = m.cos(ay), m.sin(ay), m.cos(ax), m.sin(ax)
         depth = [[-9.0] * W for _ in range(H)]
@@ -1013,18 +1015,26 @@ class DustSphere:
             if think:
                 tw = m.sin(t * 1.4) * y * 1.1
                 x, z = x * m.cos(tw) - z * m.sin(tw), x * m.sin(tw) + z * m.cos(tw)
-            sw = 1 + level * .4 * m.sin(ph + t * (3 + level * 7)) * (.5 + .5 * m.sin(ph * 3.1)) + .03 * m.sin(t * 1.3 + ph)
+            sw = 1 + level * .26 * m.sin(ph + t * (3 + level * 6)) * (.5 + .5 * m.sin(ph * 3.1)) + .025 * m.sin(t * 1.3 + ph)
             x, y, z = x * sw, y * sw, z * sw
             X, Z0 = x * cy + z * sy, -x * sy + z * cy
             plot(X, y * cx_ - Z0 * sx, y * sx + Z0 * cx_, 0.0)
         for a, b, seed in self.dust:                                   # loose dust: out from the surface (in, when thinking)
             life = (t * .55 + seed) % 1.0
-            rad = (1.9 - .9 * life) if think else (1.02 + life * (.25 + level * 1.1))
+            rad = (1.9 - .9 * life) if think else (1.02 + life * (.2 + level * .75))
             if not think and level < .08 and seed > .25:
                 continue
             x, y, z = m.sin(b) * m.cos(a + life * .6) * rad, m.cos(b) * rad, m.sin(b) * m.sin(a + life * .6) * rad
             X, Z0 = x * cy + z * sy, -x * sy + z * cy
             plot(X, y * cx_ - Z0 * sx, y * sx + Z0 * cx_, -.15)
+        if think:                                                       # a tilted ring of dust going round
+            ct, st = m.cos(.55), m.sin(.55)
+            for a0, rad, v in self.ring:
+                a = a0 + t * v
+                x, z0 = m.cos(a) * rad, m.sin(a) * rad
+                y, z = -z0 * st, z0 * ct
+                X, Z0 = x * cy + z * sy, -x * sy + z * cy
+                plot(X, y * cx_ - Z0 * sx, y * sx + Z0 * cx_, -.1)
         tone = self.TONES.get(mode, self.TONES["writing"])
         out = []
         for r in range(rows):

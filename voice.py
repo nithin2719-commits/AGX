@@ -1002,8 +1002,10 @@ def record_push_to_talk(out_path, wait_fn=input):
     return out_path
 
 
-def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=20.0, partial_text=""):
-    """Record 16 kHz mono raw s16le PCM from mic with adaptive RMS voice-activity detection."""
+def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=20.0, partial_text="", on_level=None, stop=None):
+    """Record 16 kHz mono raw s16le PCM from mic with adaptive RMS voice-activity detection.
+    `on_level(rms)` hears the loudness of every 100 ms read (for a meter); `stop()` returning true ends the
+    recording at the next read and returns "" (nothing is kept)."""
     if shutil.which("pw-record"):
         cmd = ["pw-record", "--rate", str(rate), "--channels", "1", "--format", "s16", "--container", "raw", "-"]
     elif shutil.which("arecord"):
@@ -1026,10 +1028,18 @@ def record_vad(out_path, rate=16000, threshold=260.0, silence_sec=1.0, max_sec=2
 
     try:
         for idx in range(max_chunks):
+            if stop is not None and stop():
+                heard_speech = False
+                break
             buf = proc.stdout.read(chunk_bytes)
             if not buf:
                 break
             level = pcm_rms(buf)
+            if on_level is not None:
+                try:
+                    on_level(level)
+                except Exception:
+                    pass
             if idx < 3 and not heard_speech:
                 noise_samples.append(level)
                 eff_threshold = max(min(float(threshold or 260.0), 220.0), (sum(noise_samples) / len(noise_samples)) * 2.4)

@@ -92,6 +92,9 @@ try {
   <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></symbol>
   <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 10-4 0v9.8a4 4 0 104 0z"/><path d="M12 9v7"/></symbol>
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0118 0M6 12.8a8.5 8.5 0 0112 0M9 16a4 4 0 016 0"/><circle cx="12" cy="19" r=".8" fill="currentColor"/></symbol>
+  <symbol id="i-micoff" viewBox="0 0 24 24"><path d="M9 9V6a3 3 0 016 0v5.5M15 14.5a3 3 0 01-6-.5M5.5 11a6.5 6.5 0 0010.9 4.8M18.5 11a6.4 6.4 0 01-.6 2.7M12 17.5V21M4 4l16 16"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M20 10h-6V4M4 14h6v6M14 10l6.5-6.5M10 14l-6.5 6.5"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21"/></symbol>
   <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 100 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.8 0-1 .8-1.7 1.8-1.7h2.1A3.9 3.9 0 0020.5 10C20.5 6.4 16.7 3.5 12 3.5z"/><circle cx="7.6" cy="11" r="1.1"/><circle cx="10.4" cy="7.4" r="1.1"/><circle cx="15" cy="7.6" r="1.1"/></symbol>
   <symbol id="i-broom" viewBox="0 0 24 24"><path d="M14.5 3.5l-3.2 7.2M7.8 11.6l6.6 2.9-1.9 6H6.3a2 2 0 01-1.9-2.6z"/><path d="M8.4 20.5l1.3-3.4M11.3 20.5l.6-2.2"/></symbol>
@@ -255,35 +258,29 @@ try {
           <span class="hint"></span>
           <button class="ibtn" data-do="unattach" aria-label="Remove image"><svg class="i"><use href="#i-x"/></svg></button>
         </div>
-        <div class="livevoice" id="livevoice" hidden>
-          <div class="lv-top">
-            <button class="lv-orb" id="lv-orb" data-do="liveOrb" aria-label="Tap to interrupt or speak"></button>
-            <div class="lv-info">
-              <div class="lv-head">
-                <span class="lv-badge" id="lv-badge">IDLE</span>
-                <b id="lv-state">AGX Voice</b>
-                <span class="lv-meta" id="lv-meta"></span>
-              </div>
-              <div class="lv-user" id="lv-user" hidden></div>
-              <div class="lv-caption" id="lv-caption" aria-live="polite">Starting microphone…</div>
-            </div>
-            <canvas class="lv-wave" id="lv-wave" width="96" height="28" aria-hidden="true"></canvas>
+        <div class="livevoice" id="livevoice" data-state="idle" role="region" aria-label="Live voice" hidden>
+          <button class="lv-orb" id="lv-orb" data-do="liveOrb" aria-label="Tap to talk, or to stop AGX and talk"></button>
+          <div class="lv-info">
+            <p class="lv-user" id="lv-user" hidden></p>
+            <p class="lv-caption" id="lv-caption" aria-live="polite">Starting the microphone…</p>
+            <p class="lv-head"><span class="lv-word" id="lv-badge">Ready</span><span class="lv-meta" id="lv-meta"></span><b class="sr" id="lv-state">AGX Voice</b></p>
           </div>
-          <div class="lv-bar">
-            <select class="os-sel lv-sel" id="lv-mic" aria-label="Microphone device" title="Microphone input"></select>
-            <select class="os-sel lv-sel" id="lv-voice" aria-label="Voice preset" title="Speech voice"></select>
-            <select class="os-sel lv-sel" id="lv-rate" aria-label="Speech rate" title="Speech rate">
-              <option value="0.85">0.85x</option>
-              <option value="1.0" selected>1.0x</option>
-              <option value="1.15">1.15x</option>
-              <option value="1.3">1.3x</option>
-            </select>
-            <span class="grow"></span>
-            <button class="btn sm" id="lv-mute" data-do="liveMute" aria-pressed="false">Mute</button>
-            <button class="btn sm" id="lv-pause" data-do="livePause" aria-pressed="false">Pause</button>
-            <button class="btn sm" id="lv-barge" data-do="liveInterrupt">Interrupt</button>
-            <button class="btn sm" id="lv-stage" data-do="liveStage" aria-pressed="false" aria-label="Fill the screen with the voice sphere">Expand</button>
-            <button class="btn sm" data-do="liveVoice">End</button>
+          <div class="lv-ctl">
+            <button class="lv-btn" id="lv-mute" data-do="liveMute" aria-pressed="false" aria-label="Mute the microphone" title="Mute the microphone"><svg class="i"><use href="#i-mic"/></svg></button>
+            <button class="lv-btn" id="lv-barge" data-do="liveInterrupt" aria-label="Stop AGX and listen" title="Stop AGX and listen"><svg class="i"><use href="#i-stop"/></svg></button>
+            <button class="lv-btn lv-end" data-do="liveVoice" aria-label="End voice" title="End voice"><svg class="i"><use href="#i-x"/></svg></button>
+          </div>
+          <button class="lv-btn lv-size" id="lv-stage" data-do="liveStage" aria-pressed="false" aria-label="Fill the screen" title="Fill the screen"><svg class="i"><use href="#i-expand"/></svg></button>
+          <div class="lv-set">
+            <button class="lv-btn" id="lv-setbtn" data-do="liveSettings" aria-expanded="false" aria-controls="lv-pop" aria-label="Voice settings" title="Voice settings"><svg class="i"><use href="#i-sliders"/></svg></button>
+            <div class="lv-pop" id="lv-pop" hidden>
+              <label class="lv-field">Microphone<select class="os-sel" id="lv-mic"><option value="">System default</option></select></label>
+              <label class="lv-field">Voice<select class="os-sel" id="lv-voice"><option value="">Default voice</option></select></label>
+              <label class="lv-field">Speed<select class="os-sel" id="lv-rate">
+                <option value="0.85">0.85×</option><option value="1.0" selected>1×</option><option value="1.15">1.15×</option><option value="1.3">1.3×</option>
+              </select></label>
+              <button class="btn sm" id="lv-pause" data-do="livePause" aria-pressed="false">Pause</button>
+            </div>
           </div>
         </div>
         <div class="cwrap">
