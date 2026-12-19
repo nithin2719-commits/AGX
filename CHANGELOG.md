@@ -15,7 +15,7 @@ Installed on this computer from `development/agx-4.2-integration`. Not tagged an
 - **Memory tab**: edit in place, two-press delete, import notes or chat logs from your home folder.
 - **Provider presets, skills packs, bundles** (move skills and tool servers between computers), **search in large tool output**.
 - **Voice**: a full-screen dust sphere on the web that follows the microphone and the spoken reply; `/voice` in the terminal with a dotted globe, space to stop, m to mute, esc to leave.
-- **Recent chats where you look first**: the terminal welcome card lists five, numbered for `/load`, and `/resume` reopens the last one; the web home shows the last three. Phone chats are named by the latest thing asked in them. The assistant is told about your newest chats.
+- **Your chats where you look first**: the terminal home lists them as the web app's sidebar does (Today, Yesterday, This week, Earlier), numbered for `/load`, with where and when in columns, as many as the window has room for; `/history` uses the same list and `/resume` reopens the last chat. The web home shows the last three. Phone chats are named by the latest thing asked in them, and a run of chats with one name is one line with a count. The assistant is told about your newest chats.
 
 ### Changed
 - The terminal chat screen is back to the 4.0 look: no picture floats over the conversation while a reply is written.

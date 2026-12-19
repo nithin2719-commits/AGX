@@ -70,28 +70,52 @@ class ListAndLabel(ChatStore):
 
 
 class WelcomeCard(unittest.TestCase):
-    def draw(self, recent, width=150):
+    """The terminal home lists your chats as the web app's sidebar does, and fills the room it has."""
+
+    def draw(self, recent, width=150, height=None):
         con = Console(width=width, record=True, file=io.StringIO(), color_system=None)
-        con.print(agxui.home({"model": "auto", "version": "4.2.0", "recent": recent}, width=width))
+        con.print(agxui.home({"model": "auto", "version": "4.2.0", "recent": recent}, width=width, height=height))
         return con.export_text()
 
-    def test_recent_chats_are_numbered_as_load_knows_them_with_where_and_when(self):
+    def test_chats_are_grouped_by_day_and_numbered_as_load_knows_them(self):
         recent = [dict(chat("a", "hi", "whatsapp", 300), last="send a hi to nabin", n=1),
                   dict(chat("b", "Plan the Munnar trip", "cli", 3 * 86400), n=3)]
         text = self.draw(recent)
-        self.assertIn("Pick up where you left off", text)
-        self.assertRegex(text, r"1 send a hi to nabin\s+WhatsApp · 5m ago")
-        self.assertRegex(text, r"3 Plan the Munnar trip\s+terminal · 3d ago")
+        self.assertIn("Your chats", text)
+        self.assertRegex(text, r"1 send a hi to nabin\s+WhatsApp\s+5m ago")
+        self.assertRegex(text, r"3 Plan the Munnar trip\s+terminal\s+3d ago")
+        self.assertIn(agxui._day(recent[0]["at"]), text)
+        self.assertIn("This week", text)
+        self.assertLess(text.index("send a hi"), text.index("This week"), "newest first, under its day")
         self.assertIn("/resume", text)
         self.assertIn("/load 1", text)
+
+    def test_the_list_fills_the_screen_without_pushing_the_logo_off(self):
+        recent = [dict(chat(f"c{i:02}", f"chat number {i}", "web", 9 * 86400 + i * 60), n=i) for i in range(1, 31)]
+        for height in (36, 50):
+            text = self.draw(recent, width=127, height=height)
+            self.assertLessEqual(len(text.rstrip("\n").split("\n")), height, f"the home is taller than {height} rows")
+        self.assertGreater(self.draw(recent, 127, 50).count("chat number"), self.draw(recent, 127, 36).count("chat number"))
+        short = self.draw(recent, width=110, height=24)
+        self.assertLessEqual(len(short.rstrip("\n").split("\n")), 24)
+        self.assertNotIn("█", short)                      # too short for the big logo: the small mark instead
+
+    def test_a_run_of_chats_with_one_name_is_one_line_with_a_count(self):
+        recent = [dict(chat(f"r{i}", "Reply in five words: system online.", "web", 9 * 86400 + i), n=i + 1) for i in range(10)]
+        text = self.draw(recent + [dict(chat("z", "Salam.", "web", 9 * 86400 + 99), n=11)])
+        self.assertEqual(text.count("Reply in five words"), 1)
+        self.assertRegex(text, r"1 Reply in five words: system online\.\s+×10")
+        self.assertRegex(text, r"11 Salam\.")
 
     def test_after_a_week_the_date_is_shown_instead_of_days_ago(self):
         at = now_ms() - 40 * 86400 * 1000
         self.assertEqual(agxui._ago(at), time.strftime("%d %b", time.localtime(at / 1000)).lstrip("0"))
         self.assertEqual(agxui._ago(now_ms() - 3 * 3600 * 1000), "3h ago")
 
-    def test_no_chats_no_section(self):
-        self.assertNotIn("Pick up where you left off", self.draw([]))
+    def test_no_chats_says_where_they_will_come_from(self):
+        text = self.draw([])
+        self.assertIn("Nothing yet", text)
+        self.assertNotIn("/resume", text)
 
 
 class ResumeCommand(ChatStore):
@@ -110,6 +134,14 @@ class ResumeCommand(ChatStore):
     def test_recent_chats_skip_the_open_one_and_keep_their_load_numbers(self):
         got = self.agx.recent_chats({"id": "chat-new"})
         self.assertEqual([(c["id"], c["n"]) for c in got], [("chat-old", 2)])
+
+    def test_history_groups_chats_by_day(self):
+        self.agx.handle(None, self.agx.new_chat(), "/history")
+        out = self.agx.con.file.getvalue()
+        self.assertRegex(out, r"1 Fix the parser\s+terminal")
+        self.assertRegex(out, r"2 Plan the Munnar trip\s+terminal")
+        self.assertIn(agxui._day(now_ms() - 60000), out)
+        self.assertIn("/load <number>", out)
 
     def test_resume_opens_the_newest_chat_that_is_not_this_one(self):
         s = self.agx.new_chat()

@@ -116,14 +116,23 @@ class Card(Item):
         return p if p < agxui.Logo.IDLE else None
 
     def lines(self, ui, width):
-        idle = self.idle(ui)
+        idle, height = self.idle(ui), home_rows()
         if self.animating() or idle is not None or self.info.get("pending"):
             t = self._t()
-            return ui.render(agxui.home(self.info, t if t < agxui.Logo.DURATION else None, idle, width), width)
-        return super().lines(ui, width)
+            return ui.render(agxui.home(self.info, t if t < agxui.Logo.DURATION else None, idle, width, height), width)
+        got = self.cache.get((width, height))          # the chat list fills the height, so both are the key
+        if got is None:
+            got = self.cache[(width, height)] = ui.render(agxui.home(self.info, width=width, height=height), width)
+        return got
 
-    def build(self, ui, width):
-        return ui.render(agxui.home(self.info, width=width), width)
+
+def home_rows():
+    """Rows the home may fill: the screen less the input box, the hint line under it and the gap after the card,
+    so the logo never scrolls off the top."""
+    try:
+        return get_app().output.get_size().rows - 6
+    except Exception:
+        return agxui.rows() - 6
 
 
 class User(Item):

@@ -1988,10 +1988,13 @@ def project_names(n=4):
         return []
 
 
-def recent_chats(s, n=5):
+LOAD_N = 30     # how many chats /history lists and /load reaches, newest first
+
+
+def recent_chats(s, n=LOAD_N):
     """The last chats other than this one, each with the number /load knows it by."""
     try:
-        chats = list_chats(20)
+        chats = list_chats(LOAD_N)
     except Exception:
         return []
     return [dict(c, n=i) for i, c in enumerate(chats, 1) if c.get("id") != s.get("id")][:n]
@@ -2316,17 +2319,18 @@ def handle(be, s, line):
                 f.write(f"### {who}\n\n{body}\n\n")
         con.print(f"[mute]saved[/mute] {os.path.abspath(path)}")
     elif cmd == "/history":
-        chats = _store().list_chats(20, project=s.get("project")) if s.get("project") else list_chats(20)
+        chats = _store().list_chats(LOAD_N, project=s.get("project")) if s.get("project") else list_chats(LOAD_N)
         if not chats:
             con.print("[mute]no saved chats yet[/mute]")
-        for i, c in enumerate(chats, 1):
-            when = time.strftime("%d %b %H:%M", time.localtime((c.get("at") or 0) / 1000))
-            con.print(f"  [acc]{i:>2}[/acc]  [fg]{(c.get('title') or '')[:64]}[/fg]  [dim]{when} · "
-                      f"{c.get('messages', 0)} messages · {c.get('source') or 'web'}[/dim]")
-        if chats:
-            con.print("[dim]  /load <number> to reopen one; chats from the web app are here too[/dim]")
+            return
+        if RICH:                                  # grouped by day as in the web app, numbered for /load
+            con.print(agxui.chat_list([dict(c, n=i) for i, c in enumerate(chats, 1)], hint=False))
+        else:
+            for i, c in enumerate(chats, 1):
+                con.print(f"  {i:>2}  {(c.get('title') or '')[:64]}  {c.get('source') or 'web'}")
+        con.print("[dim]/load <number> reopens one · chats from the web app and your phone are here too[/dim]")
     elif cmd in ("/load", "/resume"):
-        chats = _store().list_chats(20, project=s.get("project")) if s.get("project") else list_chats(20)
+        chats = _store().list_chats(LOAD_N, project=s.get("project")) if s.get("project") else list_chats(LOAD_N)
         if cmd == "/resume":                     # the newest chat that is not this one
             other = [i for i, c in enumerate(chats, 1) if c.get("id") != s.get("id")]
             if not other:

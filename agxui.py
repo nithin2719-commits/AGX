@@ -293,6 +293,64 @@ def recent_rows(recent, width, n=5):
     return rows
 
 
+def _day(at):
+    """The web app's sidebar groups: Today, Yesterday, This week, Earlier."""
+    d = time.localtime((at or 0) / 1000)
+    now = time.localtime()
+    days = (time.mktime(now[:3] + (0, 0, 0, 0, 0, -1)) - time.mktime(d[:3] + (0, 0, 0, 0, 0, -1))) // 86400
+    return "Today" if days <= 0 else "Yesterday" if days == 1 else "This week" if days < 7 else "Earlier"
+
+
+def fold(chats):
+    """A run of chats with one name on one day (a routine, a test run again and again) as one entry and
+    how many there are; the first of the run keeps its number."""
+    out = []
+    for c in chats:
+        key, day = _chat_label(c), _day(c.get("at"))
+        if out and out[-1][0] == key and out[-1][1] == day:
+            out[-1][3] += 1
+        else:
+            out.append([key, day, c, 1])
+    return [(c, n) for _, _, c, n in out]
+
+
+def chat_list(chats, rows=None, hint=True):
+    """Chats grouped as the web app's sidebar groups them, each with the number /load knows it by, what it
+    was about, where and when, the last two in columns that line up down the whole list. `rows` caps the
+    height (group names and the hint line included)."""
+    budget = (rows - (2 if hint else 0)) if rows else 10 ** 6
+    out, day, used, table = [], None, 0, None
+    for c, n in fold(chats):
+        d = _day(c.get("at"))
+        need = 1 + (d != day) * (1 + (day is not None))     # a group starts with a blank line and its name
+        if used + need > budget:
+            break
+        if d != day:
+            if day is not None:
+                out.append(Text(""))
+            out.append(Text(d, style=MUTE))
+            table = Table.grid(padding=(0, 1), expand=True)
+            table.add_column(width=2, justify="right", no_wrap=True)
+            table.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+            table.add_column(no_wrap=True)                 # ×10: never cut off with a long title
+            table.add_column(width=8, no_wrap=True)
+            table.add_column(width=8, justify="right", no_wrap=True)
+            out.append(table)
+            day = d
+        title = Text(_chat_label(c), style=FG2, no_wrap=True, overflow="ellipsis")
+        table.add_row(Text(str(c.get("n") or ""), style=f"bold {BLUE}"), title, Text(f"×{n}" if n > 1 else "", style=DIM),
+                      Text(SOURCE.get(c.get("source"), c.get("source") or "web"), style=DIM),
+                      Text(_ago(c.get("at")), style=DIM))
+        used += need
+    if hint and chats:
+        first = str(chats[0].get("n") or 1)
+        out.append(Text(""))
+        out.append(Text.assemble(("/resume", FG2), (" picks up the last one · ", DIM), (f"/load {first}", FG2),
+                                 (" any of these · ", DIM), ("/history", FG2), (" all", DIM),
+                                 overflow="ellipsis", no_wrap=True))
+    return Group(*out)
+
+
 def pack(names, width):
     """Names joined with " · " into lines of at most `width` cells, breaking
     only between names (Rich would also break inside "Hugging Face")."""
@@ -306,10 +364,23 @@ def pack(names, width):
     return "\n".join(lines + [cur] if cur else lines)
 
 
-def ready(info, width):
+def _capped(names, room, lines):
+    """pack(), but at most `lines` lines: what does not fit becomes "+N more"."""
+    if not lines:
+        return pack(names, room)
+    for k in range(len(names), 0, -1):
+        rest = len(names) - k
+        got = pack(names[:k] + ([f"+{rest} more"] if rest else []), room)
+        if got.count("\n") < lines:
+            return got
+    return pack(names[:1], room)
+
+
+def ready(info, width, lines=None):
     """What is ready, as label / value rows; `width` is the room for the
     whole block (the card's right column: width minus its borders, padding
-    and left column). A long value goes on under itself, not under its label."""
+    and left column). A long value goes on under itself, not under its label;
+    with `lines` a list stops there and says how many more there are."""
     if info.get("pending"):
         return Text("checking models and keys…", style=DIM)
     g = Table.grid(padding=(0, 2))
@@ -319,11 +390,11 @@ def ready(info, width):
     room = max(16, width - label - 2)
     prov = [NAMES.get(p, p) for p in info.get("providers") or []]
     if prov:
-        g.add_row("models", pack(prov, room))
+        g.add_row("models", _capped(prov, room, lines))
     else:
         g.add_row("models", Text("no keys yet · agx key or agx status", style="#f87171"))
     if info.get("engines"):
-        g.add_row("images", pack(info["engines"], room))
+        g.add_row("images", _capped(info["engines"], room, lines))
     if info.get("projects"):
         line = " · ".join(info["projects"][:4])
         g.add_row("projects", line if cell_len(line) <= room else line[:room - 1].rstrip(" ·") + "…")
@@ -371,9 +442,8 @@ def welcome_card(con, info, t=None, width=None):
     recent = info.get("recent") or []
     if recent:
         right.add_row(Text(""))
-        right.add_row(head("Pick up where you left off"))
-        for row in recent_rows(recent, width - 43 if width >= 84 else width - 6):
-            right.add_row(row)
+        right.add_row(head("Your chats"))
+        right.add_row(chat_list(recent, rows=12))
     title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
                           (f" {info['version']} " if info.get("version") else " ", MUTE))
     if width >= 84:
@@ -390,53 +460,68 @@ def welcome_card(con, info, t=None, width=None):
                  title=title, title_align="left")
 
 
-def home(info, t=None, idle=None, width=100):
-    """The full-screen home, as in the first agx: the bouncing logo at the top
-    left, a welcome line, then a full-width card with how to start, what is
-    ready and recent chats."""
+HOME_FIXED = 13      # the logo (8), the welcome line and a blank, the card's two edges, the line under it
+
+
+def _ready_rows(info, width, lines):
+    if info.get("pending"):
+        return 1
+    rows = 0
+    for key in ("providers", "engines"):
+        names = [NAMES.get(p, p) for p in info.get(key) or []] if key == "providers" else info.get(key) or []
+        rows += (_capped(names, max(16, width - 8), lines).count("\n") + 1) if names else key == "providers"
+    return rows + bool(info.get("projects"))
+
+
+def home(info, t=None, idle=None, width=100, height=None):
+    """The full-screen home, as in the first agx: the bouncing logo at the top left, a welcome line, then a
+    full-width card. Its left side is how to start and what is ready; its right side is your chats, grouped
+    as the web app's sidebar groups them, as many as `height` (the rows the home may fill) has room for."""
     if width < 40:
         return Group(small_mark(), Text(""))
     logo = Logo(headroom=1).render(t, idle, indent=1)
     tag = Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}"),
                         ("  ·  every free model, images and your crew in one terminal" if width >= 84
                          else "  ·  free models in one terminal", MUTE))
-    cw = width
+    cw, wide = width, width >= 84
+    head = lambda x: Text(x, style=f"bold {BLUE}")
     tips = Table.grid(padding=(0, 2))
     tips.add_column(style=FG2, no_wrap=True)
     tips.add_column(style=DIM)
     for k, v in TIPS + [("drop a file", "attach a picture"), ("esc", "stop a reply")]:
         tips.add_row(k, v)
-    right = Table.grid(padding=0)
-    right.add_column()
-    head = lambda x: Text(x, style=f"bold {BLUE}")
-    right.add_row(head("Ready"))
-    right.add_row(ready(info, cw - 47 if cw >= 84 else cw - 6))
+    rw = 38 if wide else cw - 6
+    left = [head("Start here"), tips, Text(""), head("Ready"), ready(info, rw, lines=2)]
     phone = info.get("phone")
     if phone:                                         # the phone links, so a dropped WhatsApp is seen at once
-        right.add_row(Text(""))
-        right.add_row(head("Phone"))
         bits = []
         for name, state in (("WhatsApp", phone.get("wa")), ("Telegram", phone.get("tg"))):
             if not state:
                 continue
             col = {"online": "#4ade80", "unlinked": "#f87171"}.get(state, "#fbbf24" if state != "off" else DIM)
             bits += [("● ", col), (name + " ", FG2), (state + ("  /phone link" if state == "unlinked" else ""), DIM), ("   ", "")]
-        right.add_row(Text.assemble(*bits[:-1], overflow="ellipsis", no_wrap=True))
+        left += [Text(""), head("Phone"), Text.assemble(*bits[:-1], overflow="ellipsis", no_wrap=True)]
     recent = info.get("recent") or []
-    if recent:
-        right.add_row(Text(""))
-        right.add_row(head("Pick up where you left off"))
-        for row in recent_rows(recent, cw - 47 if cw >= 84 else cw - 6):
-            right.add_row(row)
+    left_rows = 1 + len(TIPS) + 2 + 1 + 1 + _ready_rows(info, rw, 2) + (3 if phone else 0)
+    fixed = HOME_FIXED
+    if height and height < fixed + left_rows + (0 if wide else 8):
+        logo, fixed = Group(Text(""), small_mark()), HOME_FIXED - 6     # a short screen: the mark, not the big logo
+    inner = (height - fixed) if height else 0
+    if wide:
+        rows = max(8, inner - 1)                      # under the "Your chats" heading
+    else:
+        rows = max(6, inner - left_rows - 2)          # under the left side's rows, stacked
+    right = [head("Your chats"), chat_list(recent, rows=rows)] if recent else \
+        [head("Your chats"), Text("Nothing yet. What you ask here and in the web app shows up here.", style=DIM)]
     title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
                           (f" {info['version']} " if info.get("version") else " ", MUTE))
-    if cw >= 84:
+    if wide:
         body = Table(box=DIVIDER, show_header=False, show_edge=False, padding=(0, 1), expand=True, border_style=LINE)
-        body.add_column(width=38)
+        body.add_column(width=40)
         body.add_column(ratio=1)
-        body.add_row(Group(head("Start here"), tips), right)
+        body.add_row(Group(*left), Group(*right))
     else:
-        body = Group(head("Start here"), tips, Text(""), right)
+        body = Group(*left, Text(""), *right)
     card = Panel(body, box=rbox.ROUNDED, border_style=LINE, padding=(0, 1), width=cw, title=title, title_align="left")
     where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
     remote = info.get("where") not in (None, "this machine")

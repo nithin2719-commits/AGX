@@ -145,3 +145,7 @@ The home had grown to a clock, six dials, three cards (Sound, Crew, Phone), five
 - Computer: the voice block says "Voice: ready" and what it is looking at; the sandbox/uv/docker chips left (System tab territory)
 
 Tests: `tests/test_web_recent.py` (5), `tests/test_web_ui.py` arrival and no-rewrite checks moved from the dials to the line.
+
+### Then: "I can't see the chats, This week and all, in my terminal; there is more space"
+The terminal home showed five recent chats and left about twelve empty rows above the input box. Now the card's right side is "Your chats", grouped Today / Yesterday / This week / Earlier like the web sidebar, numbered as `/load` knows them (`/history`, `/load` and the home now reach 30 chats), with where and when in aligned columns, a blank line between days, and runs of one name folded to `×10`. The list fills the rows the window has (the home is told the screen height and never pushes the logo off; a short window gets the small mark instead of the big logo). "Start here" and "Ready" share the left side; the image engines stop after two lines with "+N more". `/history` prints the same grouped list.
+Tests: `tests/test_recent_chats.py` (grouping, filling 36 and 50 rows without overflow, the small mark at 24 rows, folding, `/history`).
