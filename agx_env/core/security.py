@@ -221,6 +221,7 @@ READ_ONLY_TOOLS = frozenset({
     "memory_recall",
     "project_summary",
     "read_spill_slice",
+    "search_spill",
     "todo",
     "use_skill",
     "delegate",

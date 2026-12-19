@@ -65,6 +65,7 @@ try {
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5l5 5"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 012-2h4l2 2.5h7a2 2 0 012 2v7.5a2 2 0 01-2 2h-13a2 2 0 01-2-2z"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-branch2" viewBox="0 0 24 24"><circle cx="6.5" cy="5.5" r="2"/><circle cx="6.5" cy="18.5" r="2"/><circle cx="17.5" cy="9.5" r="2"/><path d="M6.5 7.5v9M17.5 11.5c0 4-5 3-11 5"/></symbol>
   <symbol id="i-columns" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M15.5 4.5v15"/></symbol>
   <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M4.5 11V9.5a3 3 0 013-3h11.5M16 3.5l3 3-3 3M19.5 13v1.5a3 3 0 01-3 3H5M8 20.5l-3-3 3-3"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><path d="M6.5 3.5h11a2 2 0 012 2v9l-6 6h-7a2 2 0 01-2-2v-13a2 2 0 012-2z"/><path d="M19.5 14.5h-4a2 2 0 00-2 2v4M8.5 8.5h7M8.5 12h4"/></symbol>
@@ -158,6 +159,7 @@ try {
       <a class="nav" href="#/computer" data-nav="computer" aria-label="Computer" data-tip="Computer · Alt 7" aria-keyshortcuts="Alt+7"><svg class="i"><use href="#i-monitor"/></svg></a>
       <a class="nav" href="#/phone" data-nav="phone" aria-label="Phone" data-tip="Phone · Alt 8" aria-keyshortcuts="Alt+8"><svg class="i"><use href="#i-phone"/></svg><span class="nav-dot" id="phonedot" hidden></span></a>
       <a class="nav" href="#/remote" data-nav="remote" aria-label="Remote" data-tip="Remote · Alt 9" aria-keyshortcuts="Alt+9"><svg class="i"><use href="#i-term"/></svg><span class="nav-badge" id="rcbadge" hidden></span></a>
+      <a class="nav" href="#/workers" data-nav="workers" aria-label="Workers" data-tip="Workers"><svg class="i"><use href="#i-branch2"/></svg></a>
       <a class="nav" href="#/api" data-nav="api" aria-label="API &amp; terminal" data-tip="API &amp; terminal · Alt 0" aria-keyshortcuts="Alt+0"><svg class="i"><use href="#i-code"/></svg></a>
     </div>
     <span class="grow"></span>
@@ -280,6 +282,7 @@ try {
             <button class="btn sm" id="lv-mute" data-do="liveMute" aria-pressed="false">Mute</button>
             <button class="btn sm" id="lv-pause" data-do="livePause" aria-pressed="false">Pause</button>
             <button class="btn sm" id="lv-barge" data-do="liveInterrupt">Interrupt</button>
+            <button class="btn sm" id="lv-stage" data-do="liveStage" aria-pressed="false" aria-label="Fill the screen with the voice sphere">Expand</button>
             <button class="btn sm" data-do="liveVoice">End</button>
           </div>
         </div>
@@ -479,6 +482,46 @@ try {
   </section>
 
   <!-- Compare: the same prompt on several free models at once -->
+  <section class="view" id="view-workers" aria-label="Workers" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>Workers</b><span>Agents that each work in their own copy of a repository</span></div>
+    </header>
+    <div class="vscroll">
+      <div class="wk-wrap">
+        <div class="wk-new">
+          <label class="wk-l" for="wkrepo">Repository</label>
+          <input type="text" id="wkrepo" list="wkrepos" autocomplete="off" spellcheck="false" placeholder="~/projects/my-repo">
+          <datalist id="wkrepos"></datalist>
+          <label class="wk-l" for="wktasks">Tasks, one per line (up to 4 run at once)</label>
+          <textarea id="wktasks" rows="3" placeholder="Add input checks to signup&#10;Write tests for the parser"></textarea>
+          <div class="wk-row" id="wkagentrow" hidden>
+            <label class="wk-l" for="wkagent">Run with</label>
+            <select id="wkagent"><option value="">AGX models</option></select>
+          </div>
+          <label class="wk-check" for="wkultra"><input type="checkbox" id="wkultra"> Plan, prove each step, then verify <span class="hint">(slower, uses more of the model; AGX models only)</span></label>
+          <details class="wk-agents" id="wkagents">
+            <summary>Other command-line agents</summary>
+            <p class="hint">Register a program that does a task and exits, with <code>{task}</code> where the task goes, for example <code>claude -p {task}</code>. It runs in the worker's own copy, without a shell. AGX does not limit what that program does inside the copy.</p>
+            <div class="wk-row">
+              <input type="text" id="wkagname" placeholder="name" aria-label="Agent name" autocomplete="off" spellcheck="false" style="max-width:150px">
+              <input type="text" id="wkagcmd" class="grow" placeholder="claude -p {task}" aria-label="Command" autocomplete="off" spellcheck="false" list="wkagtpl">
+              <datalist id="wkagtpl"><option value="claude -p {task}"><option value="opencode run {task}"><option value="aider --yes --message {task}"><option value="codex exec {task}"></datalist>
+              <button class="btn sm" data-do="wkAgentAdd" aria-label="Add this agent">Add</button>
+            </div>
+            <div id="wkaglist"></div>
+          </details>
+          <div class="wk-row">
+            <p class="hint grow" id="wkhint">Each worker gets its own copy and branch. Nothing in your repository changes until you press Keep.</p>
+            <button class="btn primary" data-do="wkStart" id="wkgo"><svg class="i"><use href="#i-branch2"/></svg>Start workers</button>
+          </div>
+        </div>
+        <div id="wkjob" aria-live="polite"></div>
+        <div id="wklist"></div>
+      </div>
+    </div>
+  </section>
+
   <section class="view" id="view-compare" aria-label="Compare models" hidden>
     <header class="vbar">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>

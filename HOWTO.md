@@ -29,7 +29,7 @@ already running) and prints the links. Run it any time; it is safe to repeat.
 |---|---|---|
 | **Dashboard** | http://localhost:8765 | chat, image mode, gallery, API page, and the crew (plans, tasks, meetings, logs, buttons) |
 | **Pixel office** | click "Pixel Office" on the panel | Claude and agy as characters at desks |
-| **Graph memory** | http://localhost:7474 | facts and commits (neo4j / agentteam123) |
+| **Graph memory** | http://localhost:7474 | facts and commits (user neo4j; password in `state/neo4j.pass`) |
 
 Always open the pixel office from the **panel button** — the token changes on
 every restart, so a bookmarked URL goes stale.

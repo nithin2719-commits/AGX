@@ -1227,6 +1227,19 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:20px;padding:0 
   padding:7px 10px;overflow-wrap:anywhere}
 .ask-pre{font:500 var(--fs-sm)/1.5 var(--code);color:var(--fg-2);background:var(--bg);border:1px solid var(--line);border-radius:var(--r-md);
   padding:9px 11px;margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.wk-wrap{max-width:980px;margin:0 auto;padding:18px 22px 40px;display:grid;gap:14px}
+.wk-new,.wk-item,.wk-jobbox{background:var(--s1);border:1px solid var(--line);border-radius:var(--r-xl);padding:12px 14px;display:grid;gap:10px}
+.wk-l{font:600 var(--fs-sm)/1.2 var(--text);color:var(--fg-2)}
+.wk-new input,.wk-new textarea{width:100%;background:var(--bg);border:1px solid var(--line-2);border-radius:var(--r-md);color:var(--fg);padding:8px 10px;font:var(--fs-md)/1.45 var(--code)}
+.wk-new textarea{resize:vertical;min-height:84px;font-family:var(--text)}
+#wklist,#wkjob:not(:empty){display:grid;gap:14px}
+.wk-row,.wk-h{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.wk-row .hint{margin:0}
+.wk-h b{font:700 var(--fs-md)/1.3 var(--code);overflow-wrap:anywhere}
+.wk-files{margin:0;color:var(--mute);font:var(--fs-sm)/1.5 var(--code);overflow-wrap:anywhere}
+.wk-state{font-size:var(--fs-sm);color:var(--mute)} .wk-state.bad{color:var(--bad)} .wk-state.ok{color:var(--ok)}
+.wk-add{color:var(--ok)} .wk-del{color:var(--bad)} .wk-hunk{color:var(--info)}
+.wk-diff{max-height:420px}
 .ask-desktop{max-height:none}   /* desktop input is shown whole: nothing to approve below a fold */
 .ask-row{display:flex;gap:8px;flex-wrap:wrap}
 .ask-ans{display:flex;align-items:center;gap:7px;font-size:var(--fs-md);color:var(--mute)}
@@ -2293,3 +2306,28 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 #wslog>.wmsg,#wslog>.youwrap{content-visibility:auto;contain-intrinsic-size:auto 140px}
 /* a bright wallpaper: darker panels, so grey text keeps 4.5:1 (set by wallTone in app.js) */
 html[data-look="glass"][data-wall="bright"]{--glass:color-mix(in srgb,var(--tint) 14%,rgb(7 8 10 / .9));--side:rgb(9 10 12 / .86)}
+
+.wk-check{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font:var(--fs-sm)/1.3 var(--text);color:var(--fg-2)}
+.wk-agents summary{cursor:pointer;color:var(--fg-2);font:var(--fs-sm)/1.3 var(--text)}
+.wk-agents{margin:6px 0}
+
+/* voice sphere: the live-voice orb is a canvas of dust now */
+.livevoice{padding:12px 16px}
+.lv-orb{width:132px;height:132px;background:none!important;box-shadow:none!important;transform:none!important;animation:none!important;display:grid;place-items:center;border-radius:50%}
+.lv-orb:focus-visible{outline:2px solid var(--agy);outline-offset:2px}
+.lv-sphere{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.lv-top{gap:14px}
+.lv-caption{font-size:var(--fs-md,1rem);line-height:1.4}
+@media (max-width:560px){.lv-orb{width:84px;height:84px}}
+/* the stage: the same panel across the whole window */
+.livevoice.stage{position:fixed;inset:0;z-index:60;width:auto;margin:0;border-radius:0;border:0;padding:max(18px,env(safe-area-inset-top)) 20px max(18px,env(safe-area-inset-bottom));
+  background:radial-gradient(ellipse at 50% 38%,color-mix(in srgb,var(--s1) 78%,transparent),color-mix(in srgb,#000 88%,var(--s1)) 78%);backdrop-filter:blur(26px) saturate(1.2);
+  grid-template-rows:1fr auto;justify-items:center;align-content:stretch}
+.livevoice.stage .lv-top{flex-direction:column;justify-content:center;gap:20px;text-align:center;min-height:0}
+.livevoice.stage .lv-orb{width:min(64vmin,540px);height:min(64vmin,540px)}
+.livevoice.stage .lv-info{display:grid;gap:8px;justify-items:center;max-width:min(720px,92vw)}
+.livevoice.stage .lv-head{justify-content:center}
+.livevoice.stage .lv-caption{font-size:clamp(1.1rem,2.4vmin + .6rem,1.6rem);line-height:1.35;color:var(--fg)}
+.livevoice.stage .lv-wave{display:none}
+.livevoice.stage .lv-bar{justify-content:center;flex-wrap:wrap;width:min(760px,100%)}
+body.lv-staged{overflow:hidden}

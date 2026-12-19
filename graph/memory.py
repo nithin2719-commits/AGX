@@ -18,15 +18,19 @@ from datetime import datetime, timezone
 try:
     from neo4j import GraphDatabase
 except ImportError:
-    sys.exit("neo4j driver missing: use /home/nithin/agent-team/.venv/bin/python")
+    sys.exit("neo4j driver missing: run this with the AGX virtualenv's python (pip install neo4j)")
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from agx_env.core.credentials import neo4j_auth  # noqa: E402
 
 URI = os.environ.get("NEO4J_URI", "bolt://127.0.0.1:7687")
-USER = os.environ.get("NEO4J_USER", "neo4j")
-PASS = os.environ.get("NEO4J_PASS", "agentteam123")
 
 
 def driver():
-    return GraphDatabase.driver(URI, auth=(USER, PASS))
+    auth, why = neo4j_auth(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if auth is None:
+        sys.exit("graph memory is not configured: " + why)
+    return GraphDatabase.driver(URI, auth=auth)
 
 
 def now():

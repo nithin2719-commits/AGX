@@ -1924,6 +1924,45 @@ def _sync_custom_providers():
 _sync_custom_providers()
 
 
+# Endpoints people commonly add. Only the address and a sample model are filled in: no key is stored here, and
+# nothing is listed unless it speaks the OpenAI chat format (that is all a custom endpoint can be).
+PRESETS = [
+    {"id": "lmstudio", "label": "LM Studio (this computer)", "url": "http://127.0.0.1:1234/v1", "local": True, "models": []},
+    {"id": "llamacpp", "label": "llama.cpp server (this computer)", "url": "http://127.0.0.1:8080/v1", "local": True, "models": []},
+    {"id": "vllm", "label": "vLLM (this computer)", "url": "http://127.0.0.1:8000/v1", "local": True, "models": []},
+    {"id": "together", "label": "Together AI", "url": "https://api.together.xyz/v1", "local": False, "env": "TOGETHER_API_KEY",
+     "models": ["meta-llama/Llama-3.3-70B-Instruct-Turbo"]},
+    {"id": "fireworks", "label": "Fireworks AI", "url": "https://api.fireworks.ai/inference/v1", "local": False, "env": "FIREWORKS_API_KEY",
+     "models": ["accounts/fireworks/models/llama-v3p3-70b-instruct"]},
+    {"id": "deepseek", "label": "DeepSeek", "url": "https://api.deepseek.com/v1", "local": False, "env": "DEEPSEEK_API_KEY",
+     "models": ["deepseek-chat"]},
+    {"id": "xai", "label": "xAI", "url": "https://api.x.ai/v1", "local": False, "env": "XAI_API_KEY", "models": []},
+    {"id": "sambanova", "label": "SambaNova", "url": "https://api.sambanova.ai/v1", "local": False, "env": "SAMBANOVA_API_KEY",
+     "models": ["Meta-Llama-3.3-70B-Instruct"]},
+]
+
+
+def presets():
+    """The preset list, each marked with whether it is already set up and whether its key is in place."""
+    have = custom_providers()
+    out = []
+    for p in PRESETS:
+        row = dict(p)
+        row["added"] = p["id"] in have
+        row["key_ready"] = bool(p.get("local")) or bool(os.environ.get(p.get("env", ""), ""))
+        out.append(row)
+    return out
+
+
+def add_preset(preset_id, api_key=""):
+    """Register a preset as a custom endpoint, with the key if one was given."""
+    p = next((x for x in PRESETS if x["id"] == str(preset_id or "")), None)
+    if not p:
+        return {"ok": False, "error": "no such preset"}
+    return add_custom_provider(p["id"], p["label"], p["url"], env_name=p.get("env", ""), api_key=api_key,
+                               models_list=p.get("models"), local=p["local"])
+
+
 def custom_providers():
     """List user-registered custom OpenAI-compatible endpoints (without raw keys)."""
     rows = _load("custom-providers.json", {})
@@ -2005,7 +2044,7 @@ def set_agent_model(role, prov="", model="", profile=""):
     return {"ok": True, "role": key, "config": d.get(key)}
 
 
-def record_usage(prov, model, prompt_tokens=0, completion_tokens=0, cost_usd=None, latency_s=None, ok=True):
+def record_usage(prov, model, prompt_tokens=0, completion_tokens=0, cost_usd=None, latency_s=None, ok=True, estimated=True):
     """Record token/latency/cost stats cleanly (keeps zero cost when free/unknown)."""
     key = f"{prov}/{model}" if prov and model else (prov or "unknown")
     with _USAGE_LOCK:
@@ -2022,6 +2061,8 @@ def record_usage(prov, model, prompt_tokens=0, completion_tokens=0, cost_usd=Non
         tot["completion_tokens"] += ct
         bm["prompt_tokens"] += pt
         bm["completion_tokens"] += ct
+        if not estimated:                      # how many of these tokens the provider itself counted
+            bm["counted_tokens"] = int(bm.get("counted_tokens", 0)) + pt + ct
         if cost_usd is not None:
             tot["cost_usd"] = round(float(tot.get("cost_usd", 0.0)) + float(cost_usd), 6)
             bm["cost_usd"] = round(float(bm.get("cost_usd", 0.0)) + float(cost_usd), 6)

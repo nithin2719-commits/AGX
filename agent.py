@@ -219,6 +219,10 @@ TOOLS = {
                              "offset": {"type": "integer", "description": "character offset (default 0)"},
                              "limit": {"type": "integer", "description": "characters to read (default 8000, max 40000)"}},
                             ["path"]),
+    "search_spill": _fn("search_spill", "Search all the large tool outputs saved to disk (see read_spill_slice) for the passages "
+                        "that answer a question, instead of reading them in slices.",
+                        {"query": {"type": "string", "description": "words to look for"},
+                         "path": {"type": "string", "description": "limit the search to one spill file (optional)"}}, ["query"]),
     "crew_run": _fn("crew_run", "Run a sequential multi-specialist agent crew (Researcher -> Builder -> Reviewer, or custom roles) "
                     "passing structured handoffs cleanly to solve complex analysis/planning tasks.",
                     {"goal": {"type": "string", "description": "overall objective for the crew"},
@@ -228,10 +232,11 @@ TOOLS = {
 # Plan mode: look, never touch.
 PLAN_TOOLS = ("web_search", "read_url", "browser", "list_files", "read_file", "search_files", "find_files",
               "repo_map", "knowledge_search", "trend_watch", "todo", "use_skill", "search_chats", "delegate",
-              "project_summary", "read_spill_slice")
+              "project_summary", "read_spill_slice", "search_spill")
 # What a helper agent from delegate may use: read-only, and no helpers of its own.
 HELPER_TOOLS = ("web_search", "read_url", "list_files", "read_file", "search_files", "find_files", "repo_map",
-                "knowledge_search", "trend_watch", "search_chats", "use_skill", "project_summary", "read_spill_slice")
+                "knowledge_search", "trend_watch", "search_chats", "use_skill", "project_summary", "read_spill_slice",
+                "search_spill")
 HELPERS, HELPER_STEPS = 3, 10
 USER_SKILLS = os.path.expanduser("~/.agx/skills")
 PLAN_PROMPT = ("You are in PLAN MODE: do not change anything. Investigate with your read-only tools, then answer "
@@ -1692,7 +1697,71 @@ def tool_models(quick=False):
     return out
 
 
+WORKER_VRAM_MB = 8000      # a local model bigger than this is not tried first: it would spill to the CPU and crawl
+
+
+def local_tool_models(limit_mb=None):
+    """Installed local (Ollama) models that report the 'tools' capability, the ones that fit the GPU first.
+    Not part of tool_models(): ordinary chats keep their routing; workers use this as a fallback."""
+    try:
+        meta = providers.ollama_model_meta()
+    except Exception:
+        return []
+    limit = limit_mb or WORKER_VRAM_MB
+    rows = [(name, m) for name, m in meta.items() if "tools" in (m.get("caps") or [])]
+    def rank(r):                                    # fits the GPU, then coder models, then the bigger one, vision models last
+        name, size = r[0].lower(), r[1].get("size_mb") or 0
+        kind = 0 if "coder" in name else 2 if re.search(r"vision|[-:]vl|vl[-:]", name) else 1
+        return size > limit, kind, -size
+    rows.sort(key=rank)
+    return [("ollama", re.sub(r":latest$", "", name)) for name, _ in rows]
+
+
+def worker_models():
+    """The models a worker may use, best first. AGX_WORKER_MODELS=local keeps its work on this machine, =cloud
+    never uses local ones, anything else (auto) tries the cloud tool models and then the local ones;
+    AGX_WORKER_MODEL=provider/model puts one choice first."""
+    mode = os.environ.get("AGX_WORKER_MODELS", "auto").strip().lower()
+    cloud = [] if mode == "local" else tool_models()
+    local = [] if mode == "cloud" else local_tool_models()
+    out = cloud + [pm for pm in local if pm not in cloud]
+    want = os.environ.get("AGX_WORKER_MODEL", "").strip()
+    if "/" in want:
+        pm = tuple(want.split("/", 1))
+        out = [pm] + [x for x in out if x != pm]
+    return out
+
+
 def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18):
+    """_stream_tools_raw, and the call goes in the usage record whichever way it ends. Tokens are what the provider
+    reported when it did; otherwise an estimate (4 characters a token), which the Usage panel says."""
+    t0, out, calls_out, real, ok = time.time(), 0, 0, None, True
+    try:
+        for kind, val in _stream_tools_raw(prov, model, messages, tools, idle, first_token_timeout):
+            if kind == "usage":
+                real = val
+                continue
+            if kind == "delta":
+                out += len(val)
+            else:
+                calls_out = sum(len(c.get("name", "")) + len(c.get("arguments", "")) for c in val)
+            yield kind, val
+    except BaseException:                      # an error, or the caller stopped listening: both count as a call that did not finish
+        ok = False
+        raise
+    finally:
+        try:
+            if real:
+                p_toks, c_toks, est = int(real.get("prompt_tokens") or 0), int(real.get("completion_tokens") or 0), False
+            else:
+                p_toks, c_toks, est = len(json.dumps(messages, default=str)) // 4, (out + calls_out) // 4, True
+            providers.record_usage(prov, model, p_toks, c_toks, cost_usd=0.0 if providers._is_local_provider(prov) else None,
+                                   latency_s=time.time() - t0, ok=ok, estimated=est)
+        except Exception:
+            pass                               # a usage record must never break an answer
+
+
+def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout=18):
     """Stream one turn with tools. Yields ('delta', text) as the answer
     arrives and finally ('calls', [...]) if the model asked for tools."""
     if providers.is_offline() and not providers._is_local_provider(prov):
@@ -1733,6 +1802,8 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18)
                     continue
                 if chunk.get("error"):
                     raise ProviderError(f"in stream: {json.dumps(chunk['error'])[:200]}")
+                if isinstance(chunk.get("usage"), dict) and chunk["usage"].get("prompt_tokens") is not None:
+                    yield "usage", chunk["usage"]
                 for ch in chunk.get("choices") or []:
                     delta = ch.get("delta") or {}
                     if delta.get("content"):
@@ -2315,6 +2386,9 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
         if not target_root:
             return {"error": "project path must remain inside workspace"}
         return discover_project_intelligence(target_root)
+    if name == "search_spill":
+        from agx_env.agents import spill_index
+        return spill_index.search(arg_map.get("query", ""), arg_map.get("path", ""))
     if name == "read_spill_slice":
         from agx_env.agents.coding import read_spill_slice
         return read_spill_slice(arg_map.get("path", ""), int(arg_map.get("offset") or 0), int(arg_map.get("limit") or 8000))
@@ -2522,13 +2596,19 @@ def summary(name, args, result):
 MARKERS = ("<tool_call", "<function=")
 
 
-def shown_upto(text):
+def shown_upto(text, bare_json=False):
     """How much of streamed text can be shown: everything before a written
     tool call, and nothing that might turn out to be the start of one.
-    Returns (length, whether a tool call has started)."""
+    Returns (length, whether a tool call has started).
+    bare_json: a reply that is JSON from its first character may be a call written without the usual
+    <tool_call> tags (some local models do this), so it is held until the reply ends and then judged."""
     cut = min((text.find(m) for m in MARKERS if m in text), default=-1)
     if cut >= 0:
         return cut, True
+    if bare_json:
+        lead = text.lstrip()[:1]
+        if lead in ("{", "[", "`"):
+            return len(text) - len(text.lstrip()), True
     for k in range(min(len(text), max(map(len, MARKERS)) - 1), 0, -1):
         if any(m.startswith(text[-k:]) for m in MARKERS):
             return len(text) - k, False
@@ -2540,6 +2620,9 @@ def text_tool_calls(text, known=None):
     out = []
     for block in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.S) or [text]:
         block = block.strip()
+        fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", block, re.S)      # a call written in a code fence
+        if fenced:
+            block = fenced.group(1)
         m = re.search(r"<function=([\w.-]+)>(.*?)(?:</function>|$)", block, re.S)
         if m:
             args = {}
@@ -2552,14 +2635,19 @@ def text_tool_calls(text, known=None):
                 j = json.loads(block)
             except ValueError:
                 continue
-            if not isinstance(j, dict):
-                continue
-            name, args = j.get("name"), j.get("arguments") or j.get("parameters") or {}
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except ValueError:
-                    args = {}
+            for item in (j[:4] if isinstance(j, list) else [j]):                # one call, or a short list of them
+                if not isinstance(item, dict):
+                    continue
+                fn = item.get("function") if isinstance(item.get("function"), dict) else item
+                nm, ar = fn.get("name"), fn.get("arguments") or fn.get("parameters") or {}
+                if isinstance(ar, str):
+                    try:
+                        ar = json.loads(ar)
+                    except ValueError:
+                        ar = {}
+                if nm and (known is None or nm in known) and isinstance(ar, dict):
+                    out.append((nm, ar))
+            continue
         if name and (known is None or name in known) and isinstance(args, dict):
             out.append((name, args))
     return out
@@ -2638,7 +2726,7 @@ def classify_question(messages, mode=None):
     return "quick"
 
 
-def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=None):
+def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=None, models=None):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
     allowed). Yields ('model', name), ('tool', {...}) as tools start,
@@ -2677,7 +2765,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
               + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
         m for m in messages if m.get("role") in ("user", "assistant")]
     use_quick = (classify_question(messages, mode) == "quick") if quick is None else bool(quick)
-    candidates = tool_models(use_quick)
+    candidates = list(models) if models else tool_models(use_quick)       # a caller may name the models (workers do)
     if not candidates:
         yield "error", "no tool-capable model is ready (add an NVIDIA key, or check OVHcloud)"
         return
@@ -2701,7 +2789,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                         got_text = True
                         said += val
                         if not held:
-                            upto, held = shown_upto(said)
+                            upto, held = shown_upto(said, bare_json=step < max_steps - 1 and providers._is_local_provider(prov))
                             if upto > shown:
                                 yield "delta", said[shown:upto]
                                 shown = upto

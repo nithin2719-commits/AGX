@@ -305,6 +305,54 @@ def delete_memory(mem_id, db_path=None):
 
     return {"ok": _run_write(db_path, _write), "id": int(mem_id)}
 
+IMPORT_MAX = 50
+IMPORT_BYTES = 2_000_000
+
+
+def import_file(path, scope="note", db_path=None):
+    """Read a notes file into memory, one entry per paragraph (or per user message of a .jsonl chat log), at most
+    IMPORT_MAX. The file must be inside the home folder; secrets are scrubbed like any other memory."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    real = os.path.realpath(os.path.expanduser(str(path or "")))
+    if not str(path or "").strip() or os.path.commonpath([real, home]) != home:
+        return {"ok": False, "error": "choose a file inside your home folder"}
+    if not os.path.isfile(real):
+        return {"ok": False, "error": "that file does not exist"}
+    if os.path.getsize(real) > IMPORT_BYTES:
+        return {"ok": False, "error": "that file is larger than 2 MB"}
+    try:
+        with open(real, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        return {"ok": False, "error": "that file is not readable text"}
+    pieces = []
+    if real.endswith(".jsonl"):
+        for line in text.splitlines():
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            m = o.get("message") if isinstance(o.get("message"), dict) else o
+            c = m.get("content") if isinstance(m, dict) else None
+            if isinstance(c, list):
+                c = " ".join(str(b.get("text", "")) for b in c if isinstance(b, dict))
+            if isinstance(m, dict) and m.get("role") == "user" and isinstance(c, str) and len(c.strip()) >= 20:
+                pieces.append(c)
+    else:
+        pieces = [p for p in re.split(r"\n\s*\n", text) if len(p.strip()) >= 20]
+    subject = os.path.basename(real)[:60]
+    added = skipped = 0
+    for piece in pieces:
+        if added >= IMPORT_MAX:
+            break
+        r = add_memory(piece, scope=scope, subject=subject, resolve_conflicts=False, db_path=db_path)
+        if r.get("ok"):
+            added += 1
+        else:
+            skipped += 1
+    return {"ok": True, "added": added, "skipped": skipped, "found": len(pieces), "capped": len(pieces) > IMPORT_MAX and added >= IMPORT_MAX}
+
+
 
 def search_memory(query, scope=None, subject=None, limit=12, include_superseded=False, db_path=None):
     """Hybrid FTS5 + token overlap search across scoped memories."""

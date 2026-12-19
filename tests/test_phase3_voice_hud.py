@@ -163,7 +163,10 @@ class TestPipecatVoicePipeline(unittest.TestCase):
             yield "delta", "Battery is at 88 percent."
             yield "done", ""
 
+        # stream_fast only uses agent.run when a tool-capable model is ready, and otherwise falls through to
+        # whichever real provider is up: pin that check, or this test depends on what is running on the machine
         with mock.patch.object(agent, "run", side_effect=fake_run), \
+             mock.patch.object(agent, "tool_models", return_value=[("fake", "tool-model")]), \
              mock.patch.object(voice, "synthesize", return_value=(b"WAV", "audio/wav", "wav")):
             res = workspace.ACTIONS["ws_voice_turn"]({"text": "check battery", "speak": True})
 

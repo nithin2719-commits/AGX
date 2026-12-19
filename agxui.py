@@ -968,3 +968,87 @@ class InputBox:
         self.ta.text = ""
         self.last_cc = 0.0
         return self.app.run()
+
+
+# ---------------------------------------------------------------- the dust sphere
+class DustSphere:
+    """A globe of dust drawn with braille dots (2 x 4 to a character cell): points on a turning sphere that swell
+    with `level`, loose dust that drifts off it, and a mode that sets the colour and the motion:
+    thinking (amber, twisting, dust drawn in), writing (blue-teal, swelling), tool (violet), error (red).
+    `frame` gives lines of (style, text) fragments for prompt_toolkit. Nothing here reads the clock or a
+    random source on its own, so the same arguments draw the same picture."""
+    TONES = {"thinking": (251, 191, 36), "writing": (56, 189, 248), "tool": (167, 139, 250), "error": (248, 113, 113),
+             "idle": (108, 198, 255)}
+    BITS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))      # braille dot for (row in cell, column in cell)
+
+    def __init__(self, points=520, dust=60, seed=7):
+        import math, random
+        self._m = math
+        rnd = random.Random(seed)
+        g = math.pi * (3 - math.sqrt(5))
+        self.pts = []
+        for i in range(points):
+            y = 1 - 2 * (i + .5) / points
+            r = math.sqrt(1 - y * y)
+            self.pts.append((math.cos(i * g) * r, y, math.sin(i * g) * r, rnd.random() * 6.283))
+        self.dust = [(rnd.random() * 6.283, math.acos(2 * rnd.random() - 1), rnd.random()) for _ in range(dust)]
+
+    def frame(self, t, level=0.0, mode="writing", cols=22, rows=9):
+        m = self._m
+        level = max(0.0, min(1.0, level))
+        W, H = cols * 2, rows * 4
+        R = min(W, H) * .36
+        think = mode == "thinking"
+        ay, ax = t * (1.3 if think else .3 + level * .9), .42
+        cy, sy, cx_, sx = m.cos(ay), m.sin(ay), m.cos(ax), m.sin(ax)
+        depth = [[-9.0] * W for _ in range(H)]
+
+        def plot(x, y, z, bright):
+            k = 2.8 / (2.8 - z)
+            px, py = int(W / 2 + x * R * k * 1.0), int(H / 2 + y * R * k * .5 * 2)        # a cell is about twice as tall as wide
+            if 0 <= px < W and 0 <= py < H and z + bright > depth[py][px]:
+                depth[py][px] = z + bright
+
+        for x, y, z, ph in self.pts:
+            if think:
+                tw = m.sin(t * 1.4) * y * 1.1
+                x, z = x * m.cos(tw) - z * m.sin(tw), x * m.sin(tw) + z * m.cos(tw)
+            sw = 1 + level * .4 * m.sin(ph + t * (3 + level * 7)) * (.5 + .5 * m.sin(ph * 3.1)) + .03 * m.sin(t * 1.3 + ph)
+            x, y, z = x * sw, y * sw, z * sw
+            X, Z0 = x * cy + z * sy, -x * sy + z * cy
+            plot(X, y * cx_ - Z0 * sx, y * sx + Z0 * cx_, 0.0)
+        for a, b, seed in self.dust:                                   # loose dust: out from the surface (in, when thinking)
+            life = (t * .55 + seed) % 1.0
+            rad = (1.9 - .9 * life) if think else (1.02 + life * (.25 + level * 1.1))
+            if not think and level < .08 and seed > .25:
+                continue
+            x, y, z = m.sin(b) * m.cos(a + life * .6) * rad, m.cos(b) * rad, m.sin(b) * m.sin(a + life * .6) * rad
+            X, Z0 = x * cy + z * sy, -x * sy + z * cy
+            plot(X, y * cx_ - Z0 * sx, y * sx + Z0 * cx_, -.15)
+        tone = self.TONES.get(mode, self.TONES["writing"])
+        out = []
+        for r in range(rows):
+            line, run, style = [], "", None
+            for c in range(cols):
+                bits, d = 0, -9.0
+                for dr in range(4):
+                    for dc in range(2):
+                        v = depth[r * 4 + dr][c * 2 + dc]
+                        if v > -9:
+                            bits |= self.BITS[dr][dc]
+                            d = max(d, v)
+                ch = chr(0x2800 + bits) if bits else " "
+                if bits:
+                    k = max(.25, min(1.0, (d + 1.3) / 2.3))
+                    st = "fg:#%02x%02x%02x" % tuple(int(v * k + 12 * (1 - k)) for v in tone)
+                else:
+                    st = ""
+                if st != style and run:
+                    line.append((style or "", run))
+                    run = ""
+                style = st
+                run += ch
+            if run:
+                line.append((style or "", run))
+            out.append(line)
+        return out

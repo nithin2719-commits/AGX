@@ -365,6 +365,118 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
             box["ev"].set()
 
 
+# ---------------------------------------------------------------- workers: agents in their own copies of a repository
+def _wk_repo(body):
+    """The repository a request names: a git repository on this computer, inside the home folder."""
+    from agx_env.agents import worktrees as wt
+    raw = os.path.expanduser(str(body.get("repo") or "").strip())
+    if not raw:
+        raise wt.WorktreeError("choose a repository")
+    path = os.path.realpath(raw)
+    home = os.path.realpath(os.path.expanduser("~"))
+    if os.path.commonpath([path, home]) != home:
+        raise wt.WorktreeError("the repository must be inside your home folder")
+    if not os.path.isdir(path):
+        raise wt.WorktreeError("that folder does not exist")
+    return wt.repo_root(path)
+
+
+def _wk(fn):
+    def run(body):
+        from agx_env.agents import worktrees as wt
+        try:
+            return {"ok": True, **fn(body or {}, wt)}
+        except wt.WorktreeError as e:
+            return {"ok": False, "msg": str(e)}
+    return run
+
+
+def _wk_known(body, wt):
+    found, seen = [], set()
+    try:
+        import dashboard
+        paths = [p for p, _ in dashboard.all_projects()]
+    except Exception:
+        paths = []
+    for p in paths + [os.getcwd()]:
+        try:
+            root = wt.repo_root(p)
+        except wt.WorktreeError:
+            continue
+        if root not in seen:
+            seen.add(root)
+            found.append({"path": root, "name": os.path.basename(root)})
+    return {"repos": found}
+
+
+def _wk_list(body, wt):
+    repo = _wk_repo(body)
+    from agx_env.agents import cli_agents
+    return {"repo": repo, "branches": wt.branches(repo), "agents": cli_agents.listing(), "jobs": [
+        {k: j[k] for k in ("id", "tasks", "state", "results", "live", "started")} for j in wt.jobs(repo)]}
+
+
+def _wk_start(body, wt):
+    repo = _wk_repo(body)
+    tasks = body.get("tasks") if isinstance(body.get("tasks"), list) else []
+    agent = str(body.get("agent") or "")
+    command = None
+    if agent:
+        from agx_env.agents import cli_agents
+        try:
+            command = cli_agents.worker_command(agent)
+        except KeyError:
+            raise wt.WorktreeError(f"there is no agent called '{agent}'")
+    if body.get("ultrawork"):
+        if command is not None:
+            raise wt.WorktreeError("ultrawork uses AGX's own models; choose 'AGX models' to use it")
+        command = [sys.executable, wt.WORKER_MAIN, "--ultrawork"]
+    job = wt.start_job(repo, tasks, command=command)
+    return {"job": job["id"]}
+
+
+def _wk_agents(body, wt):
+    from agx_env.agents import cli_agents
+    op = str(body.get("op") or "list")
+    if op == "add":
+        r = cli_agents.add(body.get("name", ""), body.get("command", ""))
+        if not r["ok"]:
+            raise wt.WorktreeError(r["error"])
+    elif op == "remove":
+        r = cli_agents.remove(str(body.get("name") or ""))
+        if not r["ok"]:
+            raise wt.WorktreeError(r["error"])
+    return {"agents": cli_agents.listing(), "templates": cli_agents.TEMPLATES}
+
+
+def _wk_diff(body, wt):
+    return wt.branch_diff(_wk_repo(body), str(body.get("branch") or ""))
+
+
+def _wk_keep(body, wt):
+    r = wt.keep(_wk_repo(body), str(body.get("branch") or ""))
+    return {"msg": f"Merged {r['merged']} into {r['into']}", **r}
+
+
+def _wk_stop(body, wt):
+    _wk_repo(body)                                 # the same rules as every other worker action
+    r = wt.cancel_job(str(body.get("job") or ""))
+    return {"msg": "Stopping the workers" if r["state"] == "stopping" else "That run has already finished", **r}
+
+
+def _wk_remove(body, wt):
+    repo = _wk_repo(body)
+    w = wt._find(repo, str(body.get("branch") or ""))
+    wt.remove(repo, w["path"])
+    return {"msg": f"Removed {w['branch']}"}
+
+
+workers_repos, workers_list, workers_start = _wk(_wk_known), _wk(_wk_list), _wk(_wk_start)
+workers_diff, workers_keep, workers_remove = _wk(_wk_diff), _wk(_wk_keep), _wk(_wk_remove)
+workers_stop = _wk(_wk_stop)
+workers_agents = _wk(_wk_agents)
+
+
 def answer(body):
     """ws_answer: the page's Yes / Always / No to a browser step."""
     box = ASKS.get(str(body.get("aid") or ""))
@@ -2269,6 +2381,7 @@ def os_overview(body):
         "provider_health": providers.provider_health(),
         "usage": providers.usage_summary(),
         "custom_providers": providers.custom_providers(),
+        "provider_presets": providers.presets(),
         "mcp": mcpclient.inspect_servers(probe=bool(body.get("probe_mcp"))),
         "audit": security.audit_log(limit=40),
         "voice": voice.voice_config(),
@@ -2449,6 +2562,8 @@ def os_memory(body):
         return memory_os.delete_memory(body.get("id"))
     if op == "search":
         return {"ok": True, "items": memory_os.search_memory(body.get("query", ""), scope=body.get("scope"), subject=body.get("subject"), limit=int(body.get("limit") or 20))}
+    if op == "import":
+        return memory_os.import_file(body.get("path", ""), scope=str(body.get("scope") or "note"))
     if op == "summarize":
         return memory_os.summarize_memories(scope=body.get("scope"), subject=body.get("subject"))
     if op == "sync_project":
@@ -2473,6 +2588,22 @@ def os_proactive(body):
     return proactive.scan(personal_tasks=pers.get("tasks"))
 
 
+def os_bundle(body):
+    """ws_os_bundle: export your skills and MCP setup; preview and apply an imported bundle."""
+    from agx_env.core import bundle
+    op = str(body.get("op") or "export")
+    try:
+        if op == "export":
+            return {"ok": True, "bundle": bundle.export_bundle()}
+        if op == "preview":
+            return {"ok": True, **bundle.preview(body.get("bundle"))}
+        if op == "apply":
+            return bundle.apply(body.get("bundle"), replace=bool(body.get("replace")))
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": False, "error": "unknown operation"}
+
+
 def os_providers(body):
     import providers
     op = str(body.get("op") or "status").lower()
@@ -2484,6 +2615,10 @@ def os_providers(body):
             env_name=body.get("env", ""), api_key=body.get("api_key", ""),
             models_list=body.get("models") or [], local=bool(body.get("local")),
         )
+    if op == "presets":
+        return {"ok": True, "presets": providers.presets()}
+    if op == "add_preset":
+        return providers.add_preset(body.get("id", ""), api_key=str(body.get("api_key") or ""))
     if op == "remove_custom":
         return providers.remove_custom_provider(str(body.get("id") or ""))
     if op == "test":
@@ -2539,6 +2674,9 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_project_index": project_index, "ws_project_search": project_search,
            "ws_routines": routines_list, "ws_routine_parse": routine_parse, "ws_routine_save": routine_save,
            "ws_routine_toggle": routine_toggle, "ws_routine_delete": routine_delete, "ws_routine_run": routine_run,
+           "ws_workers_repos": workers_repos, "ws_workers_list": workers_list, "ws_workers_start": workers_start,
+           "ws_workers_diff": workers_diff, "ws_workers_keep": workers_keep, "ws_workers_remove": workers_remove,
+           "ws_workers_stop": workers_stop, "ws_workers_agents": workers_agents,
            "ws_routine_reports": routine_reports, "ws_routine_templates": routine_templates, "ws_answer": answer,
            "ws_phone": phone_state, "ws_phone_do": phone_do,
            "ws_computer": computer_state, "ws_computer_do": computer_do,
@@ -2551,7 +2689,7 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "ws_mcp_catalog": mcp_catalog, "ws_mcp_install": mcp_install, "ws_mcp_remove": mcp_remove,
            "ws_trends": trends_watch, "ws_crew_status": crew_status, "ws_goal": goal_run,
            "ws_os_overview": os_overview, "ws_os_supervisor": os_supervisor, "ws_os_agents": os_agents,
-           "ws_os_workflows": os_workflows, "ws_os_workspace": os_workspace, "ws_os_memory": os_memory,
+           "ws_os_workflows": os_workflows, "ws_os_workspace": os_workspace, "ws_os_memory": os_memory, "ws_os_bundle": os_bundle,
            "ws_os_proactive": os_proactive, "ws_os_providers": os_providers, "ws_os_mcp": os_mcp,
            "ws_os_voice": os_voice, "ws_os_audit": os_audit}
 

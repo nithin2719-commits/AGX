@@ -3290,6 +3290,50 @@ def main(argv=None):
         sys.stdout.write(r.get("stdout", ""))
         sys.stderr.write(r.get("stderr", ""))
         sys.exit(r.get("exit", 1))
+    if cmd == "bundle":
+        from agx_env.core import bundle
+        if len(sub) == 2 and sub[0] == "export":
+            with open(sub[1], "w", encoding="utf-8") as fh:
+                json.dump(bundle.export_bundle(), fh, indent=2)
+            b = bundle.export_bundle()
+            print(f"wrote {sub[1]}: {len(b['skills'])} skills, {len(b['mcp_servers'])} tool servers (secret values left out)")
+        elif len(sub) >= 2 and sub[0] == "import":
+            try:
+                with open(sub[1], encoding="utf-8") as fh:
+                    data = json.load(fh)
+                plan = bundle.preview(data)
+            except (OSError, ValueError) as e:
+                die(f"cannot read that bundle: {e}")
+            for it in plan["items"]:
+                print(f"{it['action']:8s} {it['kind']:6s} {it['name']:30s} {it.get('detail') or it.get('why', '')}")
+            if "--apply" in sub:
+                r = bundle.apply(data, replace="--replace" in sub)
+                print(f"applied {len(r['applied'])}, left {len(r['left'])}" + (" (add --replace to overwrite the ones that exist)" if r["left"] else ""))
+            else:
+                print("nothing changed. Add --apply to do this (and --replace to overwrite ones that already exist).")
+        else:
+            die("usage: agx bundle export FILE | agx bundle import FILE [--apply] [--replace]")
+        return
+    if cmd == "skills" and sub[:1] == ["pack"]:
+        from agx_env.agents import skillpack
+        words = sub[1:]
+        if len(words) >= 2 and words[0] == "list":
+            rows = skillpack.scan(words[1])
+            for r in rows:
+                print(f"{r['plugin'][:28]:28s} {r['name'][:40]:40s} {'' if r['ok'] else '(cannot install: bad name, no description or too large)'}")
+            print(f"{len(rows)} skills" if rows else "no skills found (expected <plugin>/skills/<name>/SKILL.md)")
+        elif len(words) >= 3 and words[0] == "install":
+            force = "--force" in words
+            r = skillpack.install(words[1], [w for w in words[2:] if w != "--force"], force=force)
+            if not r["ok"]:
+                die(r["error"])
+            print(f"installed {len(r['installed'])}: {', '.join(r['installed']) or '-'}"
+                  + (f"\nkept your existing: {', '.join(r['kept'])} (use --force to replace)" if r["kept"] else "")
+                  + (f"\nnot installed: {', '.join(r['refused'])}" if r["refused"] else "")
+                  + f"\nin {r['dest']}; licence kept in THIRD_PARTY_NOTICES.md")
+        else:
+            die("usage: agx skills pack list FOLDER | agx skills pack install FOLDER NAME... [--force]")
+        return
     if cmd in ("memory", "skills"):
         handle(None, new_chat(), "/" + cmd)
         return
@@ -3488,6 +3532,85 @@ def main(argv=None):
             print(json.dumps(workflows.delete_workflow(sub[1]), indent=2))
         else:
             print(json.dumps({"templates": workflows.list_templates(), "saved": workflows.list_workflows()}, indent=2))
+    elif cmd in ("workers", "wt"):
+        from agx_env.agents import worktrees as wt
+        words = list(sub)
+        repo = os.getcwd()
+        if "--repo" in words:
+            i = words.index("--repo")
+            repo = words[i + 1] if i + 1 < len(words) else die("--repo needs a folder")
+            del words[i:i + 2]
+        agent = ""
+        if "--agent" in words:
+            i = words.index("--agent")
+            agent = words[i + 1] if i + 1 < len(words) else die("--agent needs a name (agx workers agents)")
+            del words[i:i + 2]
+        op = words[0] if words else "list"
+        try:
+            if op == "agents":
+                from agx_env.agents import cli_agents
+                sub2 = words[1] if len(words) > 1 else "list"
+                if sub2 == "add" and len(words) == 4:
+                    r = cli_agents.add(words[2], words[3])
+                    print(f"added {words[2]}" + ("" if r["ok"] and r["found"] else " (that program was not found on this computer)") if r["ok"] else f"problem: {r['error']}")
+                elif sub2 == "remove" and len(words) == 3:
+                    r = cli_agents.remove(words[2])
+                    print("removed" if r["ok"] else f"problem: {r['error']}")
+                elif sub2 == "list":
+                    rows = cli_agents.listing()
+                    for a in rows:
+                        print(f"{a['name']:16s} {'ok ' if a['found'] else 'MISSING'}  {a['command']}")
+                    if not rows:
+                        print("no command-line agents registered. Example:\n  agx workers agents add claude-code 'claude -p {task}'")
+                else:
+                    die('usage: agx workers agents [list | add NAME "COMMAND WITH {task}" | remove NAME]')
+            elif op == "run":
+                if len(words) < 2:
+                    die('usage: agx workers run "task one" "task two" [--repo FOLDER]   (up to %d at once)' % wt.MAX_WORKERS)
+                command = None
+                if agent:
+                    from agx_env.agents import cli_agents
+                    try:
+                        command = cli_agents.worker_command(agent)
+                    except KeyError:
+                        die(f"no agent called {agent!r} (agx workers agents)")
+                if "--ultrawork" in words:
+                    words.remove("--ultrawork")
+                    if command is not None:
+                        die("--ultrawork uses AGX's own models, so it cannot be combined with --agent")
+                    command = [sys.executable, wt.WORKER_MAIN, "--ultrawork"]
+                results = wt.run_workers(repo, words[1:], command=command)
+                for r in results:
+                    print(f"\n== {r.get('branch', '(not started)')}: {r['task'][:80]}")
+                    if r.get("error"):
+                        print(f"   problem: {r['error']}")
+                    if r.get("stat"):
+                        print("   " + r["stat"].replace("\n", "\n   "))
+                    elif not r.get("error"):
+                        print("   no files changed")
+                    if r.get("answer"):
+                        print("   " + r["answer"][:400].replace("\n", "\n   "))
+                print("\nReview: agx workers diff <branch>   Keep: git merge <branch>   Discard: agx workers remove <branch>")
+            elif op == "list":
+                rows = wt.listing(repo)
+                for w in rows:
+                    print(f"{w['branch']:34s} {w['head']}  {w['path']}")
+                if not rows:
+                    print("no worker worktrees for this repository")
+            elif op in ("diff", "remove") and len(words) > 1:
+                match = [w for w in wt.listing(repo) if words[1] in (w["branch"], w["path"], w["branch"].replace(wt.BRANCH_PREFIX, ""))]
+                if not match:
+                    die(f"no worker branch {words[1]!r} (agx workers list)")
+                if op == "remove":
+                    wt.remove(repo, match[0]["path"])
+                    print(f"removed {match[0]['branch']}")
+                else:
+                    base = wt._git(match[0]["path"], "merge-base", "HEAD", wt._git(repo, "rev-parse", "HEAD").strip()).strip()
+                    print(wt.diff(repo, match[0]["path"], base)["patch"] or "no changes")
+            else:
+                die("usage: agx workers [run \"task\" ... | list | diff <branch> | remove <branch>] [--repo FOLDER]")
+        except wt.WorktreeError as e:
+            die(str(e))
     elif cmd == "workspace":
         import workspaces_os
         ws = (sub[0] if sub else "system").lower()

@@ -266,6 +266,8 @@ class WebChat(DashboardCase):
         pg.click("#toast .toast-act")
         pg.wait_for_selector(row)
         pg.wait_for_function("id => WS.id === id", arg=cid, timeout=5000)         # and open again
+        # the chat is selected at once and its messages arrive from the server a moment later
+        pg.wait_for_function("document.getElementById('wslog').innerText.includes('delete me later')", timeout=10000)
         self.assertIn("delete me later", pg.inner_text("#wslog"))
         self.menu(pg, "chatDelete")
         pg.clock.run_for(8600)

@@ -21,6 +21,8 @@ dashboard.py.bak
 
 # Generated at runtime: tokens, rest timers, model caches, opencode config
 state/
+*.pass
+graph/.env
 
 # WhatsApp bridge: installed Node deps, local npm overrides, device credentials
 wa/node_modules/

@@ -9,7 +9,11 @@ up() { curl -s -m 3 -o /dev/null "$1"; }
 
 # 1. graph memory
 if ! docker ps --filter name=agentteam-neo4j --format '{{.Names}}' 2>/dev/null | grep -q .; then
-  ( cd "$DIR/graph" && docker compose up -d >/dev/null 2>&1 ) && echo "started graph memory"
+  if [ -f "$DIR/state/neo4j.pass" ]; then
+    ( cd "$DIR/graph" && NEO4J_PASS="$(cat "$DIR/state/neo4j.pass")" docker compose up -d >/dev/null 2>&1 ) && echo "started graph memory"
+  else
+    echo "graph memory not started: no password yet (python3 scripts/neo4j_credential.py init)"
+  fi
 fi
 
 # 2. dashboard
@@ -42,6 +46,6 @@ if [ -n "$TOKEN" ]; then
 else
   echo "  Pixel office  : not running"
 fi
-echo "  Graph memory  : http://localhost:7474   (neo4j / agentteam123)"
+echo "  Graph memory  : http://localhost:7474   (user neo4j; password in state/neo4j.pass)"
 echo
 bash "$DIR/focus.sh"

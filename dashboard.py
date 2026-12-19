@@ -280,8 +280,12 @@ def graph_stats(name):
     try:
         sys.path.insert(0, os.path.join(BASE, "graph"))
         from neo4j import GraphDatabase
+        from agx_env.core.credentials import neo4j_auth
+        auth, _why = neo4j_auth(BASE)
+        if auth is None:                       # no password configured: the graph is simply off
+            return {"facts": 0, "commits": 0, "up": False}
         uri = os.environ.get("NEO4J_URI", "bolt://127.0.0.1:7687")
-        with GraphDatabase.driver(uri, auth=("neo4j", "agentteam123")) as d, d.session() as s:
+        with GraphDatabase.driver(uri, auth=auth) as d, d.session() as s:
             f = s.run("MATCH (f:Fact)-[:ABOUT]->(:Project {name:$n}) RETURN count(f) AS c",
                       n=name).single()["c"]
             c = s.run("MATCH (x:Commit)-[:IN]->(:Project {name:$n}) RETURN count(x) AS c",

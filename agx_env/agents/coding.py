@@ -130,7 +130,7 @@ def spill_large_output(
     head = raw[:preview_chars]
     notice = (
         f"\n... [Output spilled to {fpath} ({len(raw)} chars total); "
-        "inspect slices cleanly with read_spill_slice(path, offset, limit)]"
+        "search it with search_spill(query), or read slices with read_spill_slice(path, offset, limit)]"
     )
     return {"spilled": True, "text": head + notice, "total_chars": len(raw), "spill_path": fpath}
 

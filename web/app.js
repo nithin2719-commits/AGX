@@ -119,6 +119,7 @@ function route() {
   }
   else if (raw === '/routines') VIEW = 'routines';
   else if (raw === '/compare') VIEW = 'compare';
+  else if (raw === '/workers') VIEW = 'workers';
   else if (raw === '/remote') VIEW = 'remote';
   else if (raw === '/phone') VIEW = 'phone';
   else if (raw === '/computer') VIEW = 'computer';
@@ -130,7 +131,7 @@ function route() {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'remote', 'phone', 'computer', 'os'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'workers', 'remote', 'phone', 'computer', 'os'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
   const nav = VIEW === 'project' ? 'projects' : VIEW;
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
   closeMenu(); closeModal();
@@ -144,6 +145,7 @@ function route() {
   if (VIEW === 'remote') rcLoad();
   if (VIEW === 'phone') phLoad();
   if (VIEW === 'computer') pcLoad();
+  if (VIEW === 'workers') wkLoad();
   if (VIEW === 'compare') { wsRefresh(); renderComparePicked(); if (WIDE.matches) $('#cmpq').focus({preventScroll: true}); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
@@ -2361,6 +2363,83 @@ function kPick(i) {
   if (x.hash) go(x.hash); else x.go();
 }
 
+// ---------------------------------------------------------------- workers
+// Agents that each work in their own git worktree. Nothing reaches the repository until Keep.
+const WK = {repo: STORE.get('agx.wkRepo') || '', branches: [], jobs: [], open: '', diff: null, sure: '', msg: '', timer: 0, known: false, seq: 0};
+async function wkLoad() {
+  clearTimeout(WK.timer);
+  const mine = ++WK.seq;                       // a slow answer for an earlier request must not overwrite a newer one
+  if (!WK.known) {
+    WK.known = true;
+    const r = await post({action: 'ws_workers_repos'});
+    const list = (r.repos || []);
+    setHTML($('#wkrepos'), list.map(x => `<option value="${esc(x.path)}">${esc(x.name)}</option>`).join(''));
+    if (!WK.repo && list[0]) WK.repo = list[0].path;
+    if (mine !== WK.seq) return;
+  }
+  $('#wkrepo').value = WK.repo;
+  if (!WK.repo) { WK.msg = 'Choose a repository to begin.'; wkRender(); return; }
+  const asked = WK.repo;
+  const r = await post({action: 'ws_workers_list', repo: asked});
+  if (mine !== WK.seq || asked !== WK.repo) return;
+  if (!r.ok) { WK.msg = r.msg ? r.msg.charAt(0).toUpperCase() + r.msg.slice(1) + (/[.!?]$/.test(r.msg) ? '' : '.') : 'Could not read that repository.'; WK.branches = []; WK.jobs = []; wkRender(); return; }
+  WK.msg = ''; WK.branches = r.branches; WK.jobs = r.jobs; WK.agents = r.agents || [];
+  wkRender();
+  if (VIEW === 'workers' && WK.jobs.some(j => j.state === 'running' || j.state === 'stopping')) WK.timer = setTimeout(wkLoad, 2500);
+}
+function wkAgents() {                 // the "Run with" choice and the list of registered command-line agents
+  const sel = $('#wkagent'), keep = sel.value, list = WK.agents || [];
+  sel.innerHTML = '<option value="">AGX models</option>' + list.map(a => `<option value="${esc(a.name)}"${a.found ? '' : ' disabled'}>${esc(a.name)}${a.found ? '' : ' (not found on this computer)'}</option>`).join('');
+  sel.value = list.some(a => a.name === keep && a.found) ? keep : '';
+  $('#wkultra').disabled = !!sel.value; if (sel.value) $('#wkultra').checked = false;
+  $('#wkagentrow').hidden = !list.length;
+  setHTML($('#wkaglist'), list.map(a => `<div class="wk-row"><code class="grow">${esc(a.name)}: ${esc(a.command)}</code><button class="btn sm" data-do="wkAgentRemove" data-name="${esc(a.name)}" aria-label="Remove ${esc(a.name)}">Remove</button></div>`).join(''));
+}
+function wkRender() {
+  wkAgents();
+  const job = WK.jobs[0], running = !!job && (job.state === 'running' || job.state === 'stopping'), stopping = !!job && job.state === 'stopping';
+  $('#wkgo').disabled = running || !WK.repo;
+  $('#wkgo').title = running ? 'Workers are already running' : '';
+  setHTML($('#wkjob'), !job ? '' : `<div class="wk-jobbox"><div class="wk-h"><b>${stopping ? 'Stopping the workers…' : running ? 'Workers are running' : 'Last run'}</b>
+      <span class="wk-state">${job.tasks.length} task${job.tasks.length === 1 ? '' : 's'}</span><span class="grow"></span>
+      ${running ? `<button class="btn sm danger" data-do="wkStop" data-job="${esc(job.id)}"${stopping ? ' disabled' : ''}>${stopping ? 'Stopping…' : 'Stop'}</button>` : ''}</div>
+    ${job.tasks.map((t, i) => { const r = job.results[i], n = r ? (r.files || []).length : 0;
+      const label = r && r.status === 'cancelled' ? 'stopped' : r && r.status === 'timeout' ? 'ended at the time limit' : r && r.status === 'crashed' ? 'crashed' : '';
+      const st = !r ? `<span class="wk-state"><span class="xspin" aria-hidden="true"></span> ${stopping ? 'stopping…' : esc((job.live || [])[i] && !(job.live[i] || '').startsWith('pid=') ? job.live[i] : 'working…')}</span>`
+        : n ? `<span class="wk-state ${r.status === 'done' ? 'ok' : 'bad'}">${n} file${n === 1 ? '' : 's'} kept${label ? ' · ' + label : ''}${r.error && !label ? ' · ' + esc(r.error) : ''}</span>`
+        : `<span class="wk-state ${label === 'stopped' ? '' : 'bad'}">${label ? esc(label) + ' · nothing to keep' : esc(r.error || 'no files changed')}</span>`;
+      return `<div class="wk-h"><span>${esc(t)}</span>${st}</div>`; }).join('')}</div>`);
+  const none = WK.msg ? `<div class="gempty"><svg class="i"><use href="#i-branch2"/></svg><h2>${esc(WK.msg)}</h2></div>`
+    : !WK.branches.length ? `<div class="gempty"><svg class="i"><use href="#i-branch2"/></svg><h2>No worker copies yet</h2>
+        <p>Describe up to four tasks above. Each worker changes its own copy, and you review what it did here before anything is merged.</p></div>` : '';
+  setHTML($('#wklist'), none + WK.branches.map(b => {
+    const sure = WK.sure === b.name, open = WK.open === b.name;
+    return `<div class="wk-item" data-name="${esc(b.name)}"><div class="wk-h"><b>${esc(b.branch)}</b>
+      <span class="wk-state">${b.files.length} file${b.files.length === 1 ? '' : 's'} changed</span><span class="grow"></span>
+      <button class="btn sm" data-do="wkDiff" data-name="${esc(b.name)}" aria-expanded="${open}">${open ? 'Hide changes' : 'Review changes'}</button>
+      <button class="btn sm ${sure ? 'danger' : 'primary'}" data-do="wkKeep" data-name="${esc(b.name)}"${b.files.length ? '' : ' disabled title="Nothing to keep"'}>${sure ? 'Confirm merge' : 'Keep'}</button>
+      <button class="btn sm ghost" data-do="wkRemove" data-name="${esc(b.name)}">Discard</button></div>
+      <p class="wk-files">${esc(b.files.slice(0, 8).join(' · ') + (b.files.length > 8 ? ` · +${b.files.length - 8} more` : ''))}</p>
+      ${open && WK.diff ? `<pre class="ask-pre wk-diff" tabindex="0" aria-label="Changes made by ${esc(b.branch)}">${wkPatch(WK.diff.patch)}</pre>${WK.diff.truncated ? '<p class="hint">Only the start of a long change is shown.</p>' : ''}` : ''}
+      ${sure ? `<p class="hint" role="status">Merges ${esc(b.branch)} into the branch you have checked out, then removes the worker's copy.</p>` : ''}</div>`;
+  }).join(''));
+}
+function wkPatch(p) {
+  return (p || 'No changes.').split('\n').map(l => {
+    const c = l.startsWith('@@') ? 'wk-hunk' : l.startsWith('+') && !l.startsWith('+++') ? 'wk-add' : l.startsWith('-') && !l.startsWith('---') ? 'wk-del' : '';
+    return c ? `<span class="${c}">${esc(l)}</span>` : esc(l);
+  }).join('\n');
+}
+async function wkSetRepo() {
+  const v = $('#wkrepo').value.trim();
+  if (v === WK.repo) return;
+  WK.repo = v; WK.open = ''; WK.diff = null; WK.sure = '';
+  STORE.set('agx.wkRepo', v);
+  wkLoad();
+}
+$('#wkrepo').addEventListener('change', wkSetRepo);
+$('#wkrepo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); wkSetRepo(); } });
+
 // ---------------------------------------------------------------- compare models
 const CMP = {picks: [], cols: [], running: false, ctrl: null};
 function cmpModels() { return (WS.state && WS.state.models) || []; }
@@ -2906,6 +2985,57 @@ const DO = {
   goAgent(btn) {
     const n = agentNow(btn.dataset.agent);
     go(n.on.length === 1 ? '#/p/' + encodeURIComponent(n.on[0].name) : '#/crew');
+  },
+  async wkStart() {
+    const tasks = $('#wktasks').value.split('\n').map(x => x.trim()).filter(Boolean);
+    if (!tasks.length) { toast('Describe at least one task.', true); $('#wktasks').focus(); return; }
+    $('#wkgo').disabled = true;
+    const r = await post({action: 'ws_workers_start', repo: WK.repo, tasks, agent: $('#wkagent').value, ultrawork: $('#wkultra').checked && !$('#wkagent').value});
+    if (!r.ok) { toast(r.msg || 'Could not start the workers', true); wkRender(); return; }
+    $('#wktasks').value = '';
+    toast(tasks.length > 4 ? 'Started the first 4 tasks' : 'Workers started');
+    wkLoad();
+  },
+  async wkAgentAdd() {
+    const name = $('#wkagname').value.trim(), command = $('#wkagcmd').value.trim();
+    const r = await post({action: 'ws_workers_agents', op: 'add', name, command});
+    if (!r.ok) { toast(r.msg || 'Could not add it', true); return; }
+    $('#wkagname').value = $('#wkagcmd').value = '';
+    WK.agents = r.agents; wkAgents(); toast('Agent added');
+  },
+  async wkAgentRemove(t) {
+    const r = await post({action: 'ws_workers_agents', op: 'remove', name: t.dataset.name});
+    if (!r.ok) { toast(r.msg || 'Could not remove it', true); return; }
+    WK.agents = r.agents; wkAgents();
+  },
+  async wkStop(t) {
+    t.disabled = true;
+    const r = await post({action: 'ws_workers_stop', repo: WK.repo, job: t.dataset.job});
+    toast(r.msg || (r.ok ? 'Stopping' : 'Could not stop them'), !r.ok);
+    wkLoad();
+  },
+  async wkDiff(t) {
+    const name = t.dataset.name;
+    if (WK.open === name) { WK.open = ''; WK.diff = null; wkRender(); return; }
+    const r = await post({action: 'ws_workers_diff', repo: WK.repo, branch: name});
+    if (!r.ok) { toast(r.msg || 'Could not read the changes', true); return; }
+    WK.open = name; WK.diff = r; wkRender();
+  },
+  async wkKeep(t) {
+    const name = t.dataset.name;
+    if (WK.sure !== name) { WK.sure = name; wkRender(); setTimeout(() => { if (WK.sure === name) { WK.sure = ''; wkRender(); } }, 6000); return; }
+    WK.sure = '';
+    const r = await post({action: 'ws_workers_keep', repo: WK.repo, branch: name});
+    toast(r.msg || (r.ok ? 'Merged' : 'Could not merge'), !r.ok);
+    if (r.ok && WK.open === name) { WK.open = ''; WK.diff = null; }
+    wkLoad();
+  },
+  async wkRemove(t) {
+    const name = t.dataset.name;
+    const r = await post({action: 'ws_workers_remove', repo: WK.repo, branch: name});
+    toast(r.msg || (r.ok ? 'Removed' : 'Could not remove it'), !r.ok);
+    if (WK.open === name) { WK.open = ''; WK.diff = null; }
+    wkLoad();
   },
   openAdd() { openModal('m-add'); scanRepos(); },
   openModels() { openModal('m-models'); },
@@ -3875,6 +4005,132 @@ function _lvDrawWave(rms) {
   }
 }
 
+
+// ---------------------------------------------------------------- the voice sphere
+// A globe of dust: points on a turning sphere that swell with the voice, and loose dust that drifts off it.
+// `level` is real: the microphone's loudness while listening, the speaker's output (a Web Audio analyser) while
+// speaking. When the output cannot be tapped (the browser's own speech), it shows a steady pulse and says nothing
+// about loudness. Thinking is its own motion: the globe twists and the dust is drawn inward.
+const VSPHERE = (() => {
+  const TONES = {idle: [108, 198, 255], listening: [0, 245, 212], speech_detected: [0, 245, 212], transcribing: [251, 191, 36],
+    thinking: [251, 191, 36], speaking: [56, 189, 248], interrupted: [244, 114, 182], recovering: [244, 114, 182], error: [248, 113, 113]};
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const S = {cv: null, cx: null, pts: [], dust: [], tone: TONES.idle.slice(), want: TONES.idle, mode: 'idle', lvl: 0, raw: 0,
+             spin: 0, t: 0, last: 0, raf: 0, size: 0, dpr: 1, pulse: false};
+  function build(n) {
+    S.pts = [];
+    const g = Math.PI * (3 - Math.sqrt(5));
+    for (let i = 0; i < n; i++) {
+      const y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y), a = i * g;
+      S.pts.push({x: Math.cos(a) * r, y, z: Math.sin(a) * r, ph: Math.random() * 6.283, sz: .6 + Math.random() * .9});
+    }
+  }
+  function size() {
+    if (!S.cv) return;
+    const r = S.cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2);
+    const px = Math.max(40, Math.round(r.width * d));
+    if (S.cv.width !== px) { S.cv.width = S.cv.height = px; }
+    S.size = px; S.dpr = d;
+    const n = r.width < 90 ? 260 : r.width < 200 ? (innerWidth < 700 ? 520 : 900) : (innerWidth < 700 ? 900 : 1700);
+    if (S.pts.length !== n) build(n);
+  }
+  function spawn(R, up) {
+    if (S.dust.length > 240) return;
+    const a = Math.random() * 6.283, b = Math.acos(2 * Math.random() - 1), sx = Math.sin(b) * Math.cos(a), sy = Math.cos(b), sz = Math.sin(b) * Math.sin(a);
+    const out = S.mode === 'thinking' ? -.18 : (.25 + up * .9);
+    S.dust.push({x: sx * (S.mode === 'thinking' ? 1.7 : 1.02), y: sy * (S.mode === 'thinking' ? 1.7 : 1.02), z: sz * (S.mode === 'thinking' ? 1.7 : 1.02),
+                 vx: sx * out + (Math.random() - .5) * .2, vy: sy * out + (Math.random() - .5) * .2, vz: sz * out + (Math.random() - .5) * .2,
+                 life: 0, max: 1.1 + Math.random() * 1.3});
+  }
+  function frame(now) {
+    S.raf = 0;
+    if (!S.cv || !S.cv.isConnected || document.hidden || S.cv.closest('[hidden]')) return;
+    const dt = Math.min(.05, (now - (S.last || now)) / 1000); S.last = now; S.t += dt;
+    for (let i = 0; i < 3; i++) S.tone[i] += (S.want[i] - S.tone[i]) * Math.min(1, dt * 6);
+    const target = S.pulse ? .22 + .12 * Math.sin(S.t * 5) : S.raw;
+    S.lvl += (target - S.lvl) * (target > S.lvl ? .5 : .1);
+    draw(dt);
+    if (!reduced.matches) S.raf = requestAnimationFrame(frame);
+  }
+  function draw(dt) {
+    const c = S.cx, W = S.size, R = W * .31, U = Math.sqrt(W / 118), th = S.mode === 'thinking', L = S.lvl;
+    c.clearRect(0, 0, W, W);
+    const [r, g, b] = S.tone.map(Math.round), col = a => `rgba(${r},${g},${b},${a})`;
+    const halo = c.createRadialGradient(W / 2, W / 2, R * .2, W / 2, W / 2, W / 2);
+    halo.addColorStop(0, col(.16 + L * .28)); halo.addColorStop(1, col(0));
+    c.fillStyle = halo; c.fillRect(0, 0, W, W);
+    S.spin += dt * (th ? 1.3 : .3 + L * .9);
+    const ay = S.spin, ax = .42, cy = Math.cos(ay), sy = Math.sin(ay), cxr = Math.cos(ax), sxr = Math.sin(ax);
+    c.globalCompositeOperation = 'lighter';
+    for (const p of S.pts) {
+      let x = p.x, y = p.y, z = p.z;
+      if (th) { const tw = Math.sin(S.t * 1.4) * y * 1.1; const ct = Math.cos(tw), st = Math.sin(tw); [x, z] = [x * ct - z * st, x * st + z * ct]; }
+      const swell = 1 + L * .42 * Math.sin(p.ph + S.t * (3 + L * 7)) * (.5 + .5 * Math.sin(p.ph * 3.1)) + .025 * Math.sin(S.t * 1.3 + p.ph) + (th ? .05 * Math.sin(S.t * 2 + p.ph) : 0);
+      x *= swell; y *= swell; z *= swell;
+      let X = x * cy + z * sy, Z = -x * sy + z * cy, Y = y * cxr - Z * sxr; Z = y * sxr + Z * cxr;
+      const k = 2.8 / (2.8 - Z), d = (Z + 1.4) / 2.8;
+      c.fillStyle = col(Math.min(1, (.14 + .95 * d * d) * (.8 + L * .3)));
+      const sz = p.sz * (.9 + 1.9 * d) * U;
+      c.fillRect(W / 2 + X * R * k - sz / 2, W / 2 + Y * R * k - sz / 2, sz, sz);
+    }
+    if (!reduced.matches) {
+      const want = th ? 1.4 : (S.mode === 'idle' ? .15 : L * 7 + (S.pulse ? 2 : 0));
+      S.spawnAcc = (S.spawnAcc || 0) + dt * want * 22;
+      while (S.spawnAcc >= 1) { S.spawnAcc--; spawn(R, L); }
+    }
+    for (let i = S.dust.length - 1; i >= 0; i--) {
+      const q = S.dust[i]; q.life += dt;
+      if (q.life > q.max) { S.dust.splice(i, 1); continue; }
+      if (th) { q.vx -= q.x * dt * 1.2; q.vy -= q.y * dt * 1.2; q.vz -= q.z * dt * 1.2; }
+      q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt;
+      const X = q.x * cy + q.z * sy, Z0 = -q.x * sy + q.z * cy, Y = q.y * cxr - Z0 * sxr, Z = q.y * sxr + Z0 * cxr, k = 2.8 / (2.8 - Z);
+      const a = Math.sin(Math.PI * q.life / q.max) * .75;
+      c.fillStyle = col(a);
+      const sz = (1.1 + (Z + 1.5) * .7) * U;
+      c.fillRect(W / 2 + X * R * k - sz / 2, W / 2 + Y * R * k - sz / 2, sz, sz);
+    }
+    c.globalCompositeOperation = 'source-over';
+  }
+  function kick() { if (!S.raf && S.cv) { S.last = 0; S.raf = requestAnimationFrame(frame); } }
+  reduced.addEventListener && reduced.addEventListener('change', kick);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
+  addEventListener('resize', () => { if (S.cv) { size(); kick(); } });
+  return {
+    mount(host) {                                   // put the canvas in `host` (once) and start drawing
+      if (!host) return;
+      if (!S.cv || S.cv.parentNode !== host) {
+        S.cv = document.createElement('canvas'); S.cv.className = 'lv-sphere'; S.cv.setAttribute('aria-hidden', 'true');
+        host.prepend(S.cv); S.cx = S.cv.getContext('2d');
+      }
+      size(); kick();
+    },
+    state(name) {
+      const k = TONES[name] ? name : 'idle';
+      S.mode = k === 'listening' || k === 'speech_detected' ? 'listening' : k === 'transcribing' ? 'thinking' : k;
+      S.want = TONES[k];
+      if (k !== 'speaking') S.pulse = false;
+      if (k !== 'listening' && k !== 'speech_detected' && k !== 'speaking') S.raw = 0;
+      if (reduced.matches && S.cv) { size(); S.tone = S.want.slice(); draw(0); } else kick();
+    },
+    level(v) { S.raw = Math.max(0, Math.min(1, v)); },
+    pulse(on) { S.pulse = !!on; if (on) S.raw = 0; },
+    refit() { if (S.cv) { size(); kick(); if (reduced.matches) draw(0); } },
+    read: () => ({mode: S.mode, level: S.lvl, dust: S.dust.length, points: S.pts.length, pulse: S.pulse, running: !!S.raf}),
+  };
+})();
+
+// Output loudness of the spoken reply, from a Web Audio analyser on the audio element. Null when it cannot be tapped.
+function _tapSpeech(a) {
+  try {
+    const ctx = VOICE.outCtx || (VOICE.outCtx = new AC());
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const src = ctx.createMediaElementSource(a), an = ctx.createAnalyser();
+    an.fftSize = 512; src.connect(an); an.connect(ctx.destination);
+    const buf = new Uint8Array(an.fftSize);
+    return () => { an.getByteTimeDomainData(buf); let m = 0; for (const v of buf) m += (v - 128) * (v - 128); return Math.min(1, Math.sqrt(m / buf.length) / 128 * 5); };
+  } catch { return null; }
+}
+
 function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
   const stUpper = String(mode || VOICE.state || 'IDLE').toUpperCase();
   VOICE.state = stUpper;
@@ -3882,11 +4138,11 @@ function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
   const bar = $('#livevoice'), orb = $('#lv-orb'), st = $('#lv-state'), cap = $('#lv-caption');
   const badge = $('#lv-badge'), uel = $('#lv-user'), mel = $('#lv-meta'), lb = $('#clive');
   const mBtn = $('#lv-mute'), pBtn = $('#lv-pause');
-  if (bar) bar.hidden = !VOICE.live;
+  if (bar) { bar.hidden = !VOICE.live; if (!VOICE.live && bar.classList.contains('stage')) DO.liveStage(); }
   if (lb) { lb.classList.toggle('on', VOICE.live); lb.setAttribute('aria-pressed', String(VOICE.live)); }
   if (orb) {
     orb.className = 'lv-orb' + (cls ? ' ' + cls : '');
-    if (cls !== 'listening' && cls !== 'speech_detected') orb.style.setProperty('--lv', '0');
+    if (VOICE.live) { VSPHERE.mount(orb); VSPHERE.state(VOICE.paused || VOICE.muted ? 'idle' : cls); }
   }
   if (badge) badge.textContent = VOICE.paused ? 'PAUSED' : (VOICE.muted ? 'MUTED' : stUpper);
   if (st && titleTxt != null) st.textContent = titleTxt;
@@ -4079,6 +4335,11 @@ function _playB64Audio(b64, mime, ep) {
     };
     VOICE.audio = a;
     VOICE.audioDone = done;
+    const loud = _tapSpeech(a);
+    if (loud) {
+      const tick = () => { if (VOICE.audio !== a) { VSPHERE.level(0); return; } VSPHERE.level(loud()); requestAnimationFrame(tick); };
+      a.addEventListener('playing', () => { VSPHERE.pulse(false); tick(); }, {once: true});
+    } else VSPHERE.pulse(true);
     if (VOICE.live && !VOICE.bargeStop && !VOICE.muted && !VOICE.paused) _bargeStart(ep);
     a.onended = done;
     a.onerror = done;
@@ -4090,8 +4351,9 @@ function _playBrowserSpeech(text, ep) {
     if (ep !== VOICE.ttsEpoch || !window.speechSynthesis) { resolve(); return; }
     const u = new SpeechSynthesisUtterance(text.slice(0, 600));
     u.rate = VOICE.speed || 1.0;
-    u.onend = resolve;
-    u.onerror = resolve;
+    VSPHERE.pulse(true);                           // the browser's own voice cannot be measured
+    u.onend = () => { VSPHERE.pulse(false); resolve(); };
+    u.onerror = () => { VSPHERE.pulse(false); resolve(); };
     window.speechSynthesis.speak(u);
   });
 }
@@ -4490,7 +4752,7 @@ async function _captureSpeechTurn(liveMode) {
 
     if (liveMode) {
       const orb = $('#lv-orb');
-      if (orb) orb.style.setProperty('--lv', Math.min(1, rms * 18).toFixed(3));
+      if (orb) VSPHERE.level(Math.min(1, rms * 18));
       _lvDrawWave(rms);
     }
 
@@ -4677,6 +4939,7 @@ DO.liveVoice = async () => {
   VOICE.paused = false;
   VOICE.muted = false;
   _lvUI('CONNECTING', 'AGX Voice', 'Starting session…', '');
+  if (STORE.get('agx.voice.stage', true) && !$('#livevoice').classList.contains('stage')) DO.liveStage();
   const sRes = await post({action: 'ws_voice_session', op: 'start', mode: 'continuous', warmup: true}).catch(() => null);
   if (sRes && sRes.ok && sRes.session) VOICE.sessionId = sRes.session.session_id || '';
   _lvPersistFlag(true, VOICE.sessionId);
@@ -4711,6 +4974,20 @@ DO.liveInterrupt = () => {
   _voiceAbortTurn('Interrupted — listening…');
   if (!VOICE.paused && !VOICE.muted) liveListenStart();
 };
+DO.liveStage = byHand => {                    // the same panel, filling the screen: the sphere large and centred
+  const bar = $('#livevoice'), on = !bar.classList.contains('stage');
+  if (on) { bar._home = {parent: bar.parentNode, next: bar.nextSibling}; document.body.appendChild(bar); }   // out from under any
+  else if (bar._home) { bar._home.parent.insertBefore(bar, bar._home.next); bar._home = null; }              // ancestor that clips fixed boxes
+  bar.classList.toggle('stage', on);
+  if (byHand) STORE.set('agx.voice.stage', on);   // collapsed once, it stays collapsed next time
+  document.body.classList.toggle('lv-staged', on);
+  const b = $('#lv-stage'); b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'Collapse' : 'Expand';
+  VSPHERE.refit();
+  if (on) (VOICE.live ? $('#lv-orb') : b).focus();
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && $('#livevoice') && $('#livevoice').classList.contains('stage')) { e.preventDefault(); DO.liveStage(true); }
+});
 DO.liveOrb = () => {
   if (!VOICE.live) { DO.liveVoice(); return; }
   if (VOICE.paused) { DO.livePause(); return; }
@@ -5471,7 +5748,13 @@ function osRender() {
           <button class="btn sm" data-os="memSearch">Search</button>
           <button class="btn primary sm" data-os="memAdd">Save</button>
         </div>
-        ${mems.map(m => `<div class="os-item"><div class="os-item-main"><b><span class="os-pill">${esc(m.scope)}${m.subject ? ':' + esc(m.subject) : ''}</span> ${esc(m.content)}</b><small>hits: ${m.access_count || 0}</small></div><button class="btn sm" data-os="memDel" data-id="${m.id}">Delete</button></div>`).join('') || '<p class="hint">No memories match.</p>'}
+        <div class="os-row">
+          <input class="os-in" id="os-mem-file" placeholder="Import a notes file or chat log (.md, .txt, .jsonl) from your home folder" aria-label="File to import">
+          <button class="btn sm" data-os="memImport">Import</button>
+        </div>
+        ${mems.map(m => OS.memEdit === m.id
+          ? `<div class="os-item"><div class="os-item-main"><textarea class="os-in" id="os-mem-edit" rows="3" aria-label="Edit memory">${esc(m.content)}</textarea></div><div class="os-row"><button class="btn primary sm" data-os="memSave" data-id="${m.id}">Save</button><button class="btn sm" data-os="memCancel">Cancel</button></div></div>`
+          : `<div class="os-item"><div class="os-item-main"><b><span class="os-pill">${esc(m.scope)}${m.subject ? ':' + esc(m.subject) : ''}</span> ${esc(m.content)}</b><small>${m.pinned ? 'pinned · ' : ''}${m.updated_at ? 'saved ' + new Date(m.updated_at * 1000).toLocaleDateString([], {month: 'short', day: 'numeric', year: 'numeric'}) + ' · ' : ''}used ${m.access_count || 0}×</small></div><div class="os-row"><button class="btn sm" data-os="memEdit" data-id="${m.id}">Edit</button><button class="btn sm" data-os="memDel" data-id="${m.id}">Delete</button></div></div>`).join('') || '<p class="hint">No memories match.</p>'}
       </section>
       ${ctxs.length ? `<section class="os-card"><h3>Cross-Session Task Contexts (${ctxs.length})</h3>${ctxs.map(c => `<div class="os-item"><div class="os-item-main"><b>${esc(c.goal || c.session_id)}</b><small>${esc(c.project || 'agx')} · ${(c.next_steps || []).length ? 'next: ' + esc(c.next_steps.join('; ')) : esc((c.summary || '').slice(0, 90))}</small></div></div>`).join('')}</section>` : ''}`);
     return;
@@ -5481,6 +5764,11 @@ function osRender() {
   const phealth = Object.values(d.provider_health || {});
   const usage = (d.usage && d.usage.totals) || {};
   const mcpRows = (d.mcp && d.mcp.servers) || [];
+  const byModel = Object.entries((d.usage && d.usage.by_model) || {}).sort((a, b) => (b[1].last_at || 0) - (a[1].last_at || 0));
+  const kTok = n => n >= 10000 ? Math.round(n / 1000) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n || 0);
+  const counted = byModel.reduce((n, [, m]) => n + (m.counted_tokens || 0), 0);
+  const allTok = byModel.reduce((n, [, m]) => n + (m.prompt_tokens || 0) + (m.completion_tokens || 0), 0);
+  const usageRows = byModel.length ? `<div class="os-stream" aria-label="Usage by model">${byModel.map(([k, m]) => `<div class="os-ev ${m.errors && m.errors === m.requests ? 'error' : ''}"><b>${esc(k)}</b><span>${m.requests} call${m.requests === 1 ? '' : 's'}${m.errors ? ` (${m.errors} failed)` : ''} · ${kTok(m.prompt_tokens)} in / ${kTok(m.completion_tokens)} out${m.last_latency_s != null ? ` · last ${m.last_latency_s}s` : ''}${m.last_at ? ` · ${new Date(m.last_at * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})}` : ''}</span></div>`).join('')}<p class="hint">${counted >= allTok && allTok ? 'Token counts come from the providers.' : counted ? `The providers counted ${kTok(counted)} of ${kTok(allTok)} tokens; the rest are estimates (4 characters a token).` : 'Token counts are estimates (4 characters a token); no provider reported its own.'} Cost is shown only where it is known: local models are free, the others are not priced here.</p></div>` : '<p class="hint">No model calls recorded yet.</p>';
   const vc = d.voice || {};
   const vlists = d.voices || {};
   const vopts = [].concat(vlists.kokoro || [], vlists['edge-tts'] || [], vlists.groq || []);
@@ -5496,13 +5784,31 @@ function osRender() {
         <span class="os-pill">Errors: ${usage.errors || 0}</span>
         <span class="os-pill">Tracked cost: $${Number(usage.cost_usd || 0).toFixed(4)}</span>
       </div>
+      ${usageRows}
       <div class="os-stream">${phealth.filter(h => h.ready || h.requests > 0 || h.circuit !== 'closed').map(h => `<div class="os-ev ${h.circuit === 'open' ? 'error' : ''}"><b>${esc(h.label || h.provider)}</b><span>ready=${h.ready} · circuit=${esc(h.circuit)}${h.cooling_s ? ` · cool ${h.cooling_s}s` : ''} · req=${h.requests} · err=${h.errors}${h.avg_last_latency_s != null ? ` · lat=${h.avg_last_latency_s}s` : ''}</span></div>`).join('') || '<p class="hint">No ready providers recorded.</p>'}</div>
+      <div class="os-row">
+        <select class="os-sel" id="os-cp-preset" aria-label="Provider preset">${(d.provider_presets || []).filter(p => !p.added).map(p => `<option value="${esc(p.id)}" data-local="${p.local ? 1 : 0}">${esc(p.label)}</option>`).join('') || '<option value="">All presets added</option>'}</select>
+        <input class="os-in" id="os-cp-key" type="password" autocomplete="off" placeholder="API key (not needed for this computer)" aria-label="API key for the preset">
+        <button class="btn sm" data-os="cpPreset">Add preset</button>
+      </div>
       <div class="os-row">
         <input class="os-in" id="os-cp-id" placeholder="id (e.g. vllm)" style="max-width:130px">
         <input class="os-in" id="os-cp-url" placeholder="http://127.0.0.1:8000/v1">
         <input class="os-in" id="os-cp-mod" placeholder="model id">
         <button class="btn sm" data-os="cpAdd">Add endpoint</button>
       </div>
+    </section>
+    <section class="os-card" id="os-bundle">
+      <h3>Move your skills and tool servers
+        <div class="os-row"><button class="btn sm" data-os="bundleExport">Export file</button>
+          <label class="btn sm" for="os-bundle-file">Import file…</label><input type="file" id="os-bundle-file" accept=".json,application/json" hidden></div>
+      </h3>
+      <p class="hint">Export writes your own skills and tool-server setup to one file. Secret values are left out, so set them again on the other computer. An import shows what it would do first and changes nothing until you press Apply.</p>
+      ${OS.bundle ? `<div class="os-stream" aria-label="What the import would do">${OS.bundle.items.map(i => `<div class="os-ev ${i.action === 'skip' ? 'warn' : ''}"><b>${esc(i.action)} ${esc(i.kind === 'mcp' ? 'tool server' : 'skill')} ${esc(i.name)}</b><span>${esc(i.detail || i.why || '')}${i.env && i.env.length ? ' · needs ' + esc(i.env.join(', ')) : ''}</span></div>`).join('') || '<p class="hint">The file has nothing in it.</p>'}</div>
+        <p class="hint">${OS.bundle.items.some(i => i.kind === 'mcp') ? 'A tool server is a program that will run on this computer. Read the commands above before you apply; none of them is marked trusted. ' : ''}</p>
+        <div class="os-row">${OS.bundle.items.some(i => i.action === 'replace') ? '<label><input type="checkbox" id="os-bundle-replace"> Replace the ones that already exist</label>' : ''}
+          <button class="btn primary sm" data-os="bundleApply"${OS.bundle.items.some(i => i.action !== 'skip') ? '' : ' disabled'}>Apply</button>
+          <button class="btn sm" data-os="bundleCancel">Cancel</button></div>` : ''}
     </section>
     <section class="os-card">
       <h3>Voice (Faster-Whisper + Kokoro-82M)
@@ -5684,10 +5990,50 @@ $('#osbody').addEventListener('click', async e => {
     const content = $('#os-mem-q').value.trim(); if (!content) return;
     await post({action: 'ws_os_memory', op: 'add', content, scope: $('#os-mem-sc').value}); osLoad(); return;
   }
-  if (act === 'memDel') { await post({action: 'ws_os_memory', op: 'delete', id: Number(b.dataset.id)}); osLoad(); return; }
+  if (act === 'memDel') {
+    if (b.dataset.sure !== '1') {                              // a second press confirms
+      b.dataset.sure = '1'; b.textContent = 'Sure?';
+      setTimeout(() => { if (b.isConnected) { b.dataset.sure = ''; b.textContent = 'Delete'; } }, 4000); return;
+    }
+    await post({action: 'ws_os_memory', op: 'delete', id: Number(b.dataset.id)}); osLoad(); return;
+  }
+  if (act === 'memEdit') { OS.memEdit = Number(b.dataset.id); osRender(); const t = $('#os-mem-edit'); if (t) t.focus(); return; }
+  if (act === 'memCancel') { OS.memEdit = null; osRender(); return; }
+  if (act === 'memSave') {
+    const content = $('#os-mem-edit').value.trim(); if (!content) { toast('A memory cannot be empty', true); return; }
+    const j = await post({action: 'ws_os_memory', op: 'edit', id: Number(b.dataset.id), content});
+    if (!j.ok) { toast(j.error || 'Could not save', true); return; }
+    OS.memEdit = null; osLoad(true); return;
+  }
+  if (act === 'memImport') {
+    const path = $('#os-mem-file').value.trim(); if (!path) { toast('Type the path of a file to import', true); return; }
+    const j = await post({action: 'ws_os_memory', op: 'import', path});
+    toast(j.ok ? `Added ${j.added} memor${j.added === 1 ? 'y' : 'ies'}${j.capped ? ' (stopped at the limit of 50)' : ''}` : (j.error || 'Import failed'), !j.ok);
+    if (j.ok) osLoad(true); return;
+  }
   if (act === 'toggleOffline') {
     const on = !(OS.d && OS.d.providers && OS.d.providers.offline_mode);
     await post({action: 'ws_os_providers', op: 'offline', on}); osLoad(); return;
+  }
+  if (act === 'bundleExport') {
+    const j = await post({action: 'ws_os_bundle', op: 'export'});
+    if (!j.ok) { toast(j.error || 'Could not export', true); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(j.bundle, null, 2)], {type: 'application/json'}));
+    a.download = 'agx-bundle.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast(`Exported ${j.bundle.skills.length} skills and ${Object.keys(j.bundle.mcp_servers).length} tool servers`); return;
+  }
+  if (act === 'bundleCancel') { OS.bundle = OS.bundleData = null; osRender(); return; }
+  if (act === 'bundleApply') {
+    const j = await post({action: 'ws_os_bundle', op: 'apply', bundle: OS.bundleData, replace: !!($('#os-bundle-replace') || {}).checked});
+    OS.bundle = OS.bundleData = null;
+    toast(j.ok ? `Applied ${j.applied.length}${j.left.length ? `, left ${j.left.length} that already exist or are not valid` : ''}` : (j.error || 'Could not apply'), !j.ok);
+    osLoad(true); return;
+  }
+  if (act === 'cpPreset') {
+    const id = $('#os-cp-preset').value; if (!id) return;
+    const j = await post({action: 'ws_os_providers', op: 'add_preset', id, api_key: $('#os-cp-key').value.trim()});
+    toast(j.ok ? 'Endpoint added' : (j.error || 'Failed'), !j.ok); osLoad(true); return;
   }
   if (act === 'cpAdd') {
     const id = $('#os-cp-id').value.trim(), url = $('#os-cp-url').value.trim(), mod = $('#os-cp-mod').value.trim();
@@ -5755,3 +6101,15 @@ addEventListener('beforeunload', () => {
   setInterval(tick, 4000);
 })();
 
+
+
+document.addEventListener('change', async e => {            // a bundle file chosen on the Command Center
+  if (!e.target || e.target.id !== 'os-bundle-file' || !e.target.files[0]) return;
+  const f = e.target.files[0];
+  if (f.size > 2_000_000) { toast('That file is too large to be a bundle', true); return; }
+  let data;
+  try { data = JSON.parse(await f.text()); } catch { toast('That file is not valid JSON', true); return; }
+  const j = await post({action: 'ws_os_bundle', op: 'preview', bundle: data});
+  if (!j.ok) { toast(j.error || 'Not a bundle', true); return; }
+  OS.bundle = j; OS.bundleData = data; osRender();
+});

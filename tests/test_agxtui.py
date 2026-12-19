@@ -428,3 +428,110 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(tuple(v._word(0, 8)), ((0, 7), (0, 9)))      # agx
         self.assertEqual(tuple(v._word(0, 13)), ((0, 11), (0, 18)))   # --inline, dashes included
 
+
+
+class DustSphereTests(unittest.TestCase):
+    """The braille dust sphere: deterministic, inside its box, and honest about level and mode."""
+
+    @staticmethod
+    def flat(frame):
+        return "\n".join("".join(t for _, t in line) for line in frame)
+
+    def test_same_arguments_draw_the_same_picture_and_it_fits_its_box(self):
+        a = agxui.DustSphere().frame(2.0, .5, "writing", 22, 9)
+        b = agxui.DustSphere().frame(2.0, .5, "writing", 22, 9)
+        self.assertEqual(a, b)
+        self.assertEqual(len(a), 9)
+        for line in a:
+            self.assertEqual(sum(len(t) for _, t in line), 22)
+
+    def test_it_is_a_round_cluster_of_dots_and_turns_with_time(self):
+        s = agxui.DustSphere()
+        one, two = self.flat(s.frame(0.0, 0, "writing")), self.flat(s.frame(1.7, 0, "writing"))
+        self.assertGreater(sum(1 for ch in one if "\u2801" <= ch <= "\u28ff"), 70)
+        self.assertNotEqual(one, two)
+        rows = one.split("\n")
+        self.assertTrue(rows[0].strip(" \u2800") == "" or len(rows[0].strip()) < 8)      # the top and bottom are narrower than the middle
+        self.assertGreater(len(rows[4].strip()), len(rows[0].strip()))
+
+    def test_a_louder_level_reaches_farther_and_sheds_more_dust(self):
+        s = agxui.DustSphere()
+
+        def reach(level):
+            rows = self.flat(s.frame(3.1, level, "writing", 30, 12)).split("\n")
+            cols = [i for r in rows for i, ch in enumerate(r) if "\u2801" <= ch <= "\u28ff"]
+            dots = sum(bin(ord(ch) - 0x2800).count("1") for r in rows for ch in r if "\u2801" <= ch <= "\u28ff")
+            return max(cols) - min(cols), dots
+        quiet, loud = reach(0.0), reach(1.0)
+        self.assertGreater(loud[0], quiet[0])
+        self.assertGreater(loud[1], quiet[1])
+
+    def test_modes_have_their_own_colour(self):
+        s = agxui.DustSphere()
+
+        def tone(mode):
+            frags = [st for line in s.frame(1.0, .3, mode) for st, t in line if st.startswith("fg:#")]
+            hexes = [f[4:] for f in frags]
+            r = sum(int(h[0:2], 16) for h in hexes) / len(hexes)
+            g = sum(int(h[2:4], 16) for h in hexes) / len(hexes)
+            b = sum(int(h[4:6], 16) for h in hexes) / len(hexes)
+            return r, g, b
+        r, g, b = tone("thinking")
+        self.assertGreater(r, b * 2)                       # amber
+        r, g, b = tone("writing")
+        self.assertGreater(b, r * 2)                       # blue
+        r, g, b = tone("error")
+        self.assertGreater(r, g * 2)                       # red
+
+    def test_the_level_is_clamped_and_odd_sizes_do_not_crash(self):
+        s = agxui.DustSphere()
+        self.assertEqual(s.frame(1, 5, "writing"), s.frame(1, 1, "writing"))
+        self.assertEqual(s.frame(1, -3, "writing"), s.frame(1, 0, "writing"))
+        self.assertEqual(len(s.frame(1, .5, "tool", 3, 2)), 2)
+        self.assertEqual(len(s.frame(1, .5, "nonsense", 40, 14)), 14)
+
+
+class SphereStateTests(unittest.TestCase):
+    """What the TUI tells the sphere: from what is really happening, never from a made-up wave."""
+
+    def ui(self, verb=None, busy=True):
+        class Agx:
+            TOOL_VERB = {"web_search": "Searching", "read_file": "Reading"}
+
+        class Status:
+            pass
+        t = agxtui.TUI.__new__(agxtui.TUI)
+        t.agx, t.busy, t.status = Agx(), busy, Status()
+        t.status.verb = verb
+        t.flow, t.flow_t, t.orb_lvl, t.sphere = 0.0, 0.0, 0.0, agxui.DustSphere()
+        return t
+
+    def test_nothing_going_on_shows_nothing(self):
+        self.assertIsNone(self.ui(busy=False).orb())
+        t = self.ui()
+        t.status = None
+        self.assertIsNone(t.orb())
+
+    def test_before_the_first_word_it_is_thinking_and_while_a_tool_runs_it_is_tool(self):
+        self.assertEqual(self.ui(None).orb(), ("thinking", 0.0))
+        self.assertEqual(self.ui("Searching").orb()[0], "tool")
+
+    def test_while_writing_the_level_follows_how_fast_text_arrives_and_fades_when_it_stops(self):
+        t = self.ui("Writing")
+        import time as _t
+        t.note_flow(400)
+        fast = t.orb()
+        self.assertEqual(fast[0], "writing")
+        self.assertGreater(fast[1], .5)
+        t.flow_t = _t.time() - 5                          # nothing arrived for five seconds
+        self.assertLess(t.orb()[1], .02)
+        idle = self.ui("Writing")
+        self.assertEqual(idle.orb(), ("writing", 0.0))    # no text yet, no swell
+
+    def test_the_fragments_are_a_nine_row_picture_prompt_toolkit_can_draw(self):
+        t = self.ui("Writing")
+        t.note_flow(300)
+        frags = t.orb_fragments()
+        self.assertEqual(sum(text.count("\n") for _, text in frags), agxtui.TUI.ORB_ROWS - 1)
+        self.assertTrue(any(style.startswith("fg:#") for style, _ in frags))
+        self.assertEqual(self.ui(busy=False).orb_fragments(), [])
