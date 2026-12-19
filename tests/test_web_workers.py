@@ -131,7 +131,8 @@ class WorkersPage(WorkersBase):
         pg = self.go()
         pg.fill("#wkrepo", "/etc")
         pg.press("#wkrepo", "Enter")
-        pg.wait_for_selector("#wklist :text('home folder')")
+        pg.wait_for_selector("#wkrepoerr:not([hidden]) :text('home folder')")      # said under the field it is about
+        self.assertEqual(pg.get_attribute("#wkrepo", "aria-invalid"), "true")
         self.assertEqual(pg.locator(".wk-item").count(), 0)
 
     def test_the_page_fits_a_phone_and_every_control_has_a_name(self):

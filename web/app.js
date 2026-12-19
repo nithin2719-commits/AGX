@@ -53,7 +53,8 @@ function ago(s) {
   if (m < 1) return 'just now';
   if (m < 60) return `${m} min ago`;
   if (m < 48 * 60) return `${Math.round(m / 60)} h ago`;
-  return `${Math.round(m / 1440)} d ago`;
+  if (m < 7 * 1440) return `${Math.round(m / 1440)} d ago`;
+  return t.toLocaleDateString([], {day: 'numeric', month: 'short'});      // "340 d ago" reads worse than a date
 }
 
 async function post(body) {
@@ -1505,11 +1506,29 @@ function dayLabel(t) {
 // Pinned chats (this browser only) sit above the rest; the panel's search box
 // narrows both to titles that contain what you type.
 const PINS = new Set(STORE.get('agx.pins', []));
+// A phone chat runs on for weeks under its first message ("hi"): the latest thing asked in it says more.
+function chatLabel(c) {
+  const title = (c.title || '').trim(), last = (c.last || '').trim();
+  if (last && (c.source === 'whatsapp' || c.source === 'telegram' || title.length <= 4)) return last;
+  return title || last || 'Untitled';
+}
+const CHAT_FROM = {cli: 'Terminal', telegram: 'Telegram', whatsapp: 'WhatsApp', web: 'Web'};
+// The home screen: the last few chats, one tap from carrying on.
+function renderDeckRecent() {
+  const box = $('#deckrecent');
+  if (!box) return;
+  const list = CHATS.filter(c => c.id !== WS.id && !DELQ.has(c.id)).slice(0, 3);
+  box.hidden = !list.length;
+  setHTML(box, list.length ? `<p class="dr-h">Pick up where you left off</p><div class="dr-list">${list.map(c => {
+    const icon = c.project ? 'folder' : c.source === 'cli' ? 'term' : c.source === 'telegram' ? 'send' : c.source === 'whatsapp' ? 'phone' : 'chat';
+    return `<a class="dr-item" href="#/c/${encodeURIComponent(c.id)}">${ic(icon)}<span class="dr-t">${esc(chatLabel(c))}</span>
+      <span class="dr-m">${esc(CHAT_FROM[c.source] || 'Web')} · ${esc(rel(c.at))}</span></a>`; }).join('')}</div>` : '');
+}
 function chatRow(c) {
   const pinned = PINS.has(c.id);
   return `<div class="chatrow${pinned ? ' pinned' : ''}">
       <a class="srow${VIEW === 'chat' && WS.id === c.id ? ' on' : ''}" href="#/c/${encodeURIComponent(c.id)}" title="${esc(c.title)}">
-        ${c.project ? `<span class="chat-ic" title="In ${esc(projName(c.project))}">${ic('folder')}</span>` : c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : c.source === 'telegram' ? `<span class="chat-ic" title="From Telegram">${ic('send')}</span>` : c.source === 'whatsapp' ? `<span class="chat-ic" title="From WhatsApp">${ic('phone')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : `<span class="chat-ic">${ic('chat')}</span>`}<span class="nm">${esc(c.title)}</span></a>
+        ${c.project ? `<span class="chat-ic" title="In ${esc(projName(c.project))}">${ic('folder')}</span>` : c.source === 'cli' ? `<span class="chat-ic" title="From the terminal">${ic('term')}</span>` : c.source === 'telegram' ? `<span class="chat-ic" title="From Telegram">${ic('send')}</span>` : c.source === 'whatsapp' ? `<span class="chat-ic" title="From WhatsApp">${ic('phone')}</span>` : (c.log || []).some(m => m.kind === 'gen') ? `<span class="chat-ic">${ic('image')}</span>` : `<span class="chat-ic">${ic('chat')}</span>`}<span class="nm">${esc(chatLabel(c))}</span></a>
       <button class="ibtn pin" data-do="pinChat" data-id="${esc(c.id)}" aria-pressed="${pinned}" aria-label="${pinned ? 'Unpin' : 'Pin'} chat ${esc(c.title)}">${ic('pin')}</button>
       <button class="ibtn x" data-do="delChat" data-id="${esc(c.id)}" aria-label="Delete chat ${esc(c.title)}">${ic('x')}</button></div>`;
 }
@@ -1534,7 +1553,7 @@ function chatSearch() {
 function renderSideChats() {
   const q = ($('#chatq') ? $('#chatq').value : '').trim().toLowerCase();
   const inside = CHATQ.q === q ? CHATQ.ids : new Map();
-  const hit = c => !q || (c.title || '').toLowerCase().includes(q) || inside.has(c.id);
+  const hit = c => !q || (c.title || '').toLowerCase().includes(q) || (c.last || '').toLowerCase().includes(q) || inside.has(c.id);
   const pins = CHATS.filter(c => PINS.has(c.id) && hit(c));
   $('#pinsec').hidden = !pins.length;
   setHTML($('#sidepins'), pins.map(chatRow).join(''));
@@ -1548,6 +1567,7 @@ function renderSideChats() {
     group = g;
     return head + chatRow(c);
   }).join('') : `<p class="side-empty">${q ? `No chats mention “${esc(q)}”.` : 'Your chats show up here.'}</p>`);
+  renderDeckRecent();
 }
 // A deleted chat leaves the list at once but stays on the server for a few seconds, so Undo is a real undo.
 const DELQ = new Map();
@@ -2040,6 +2060,7 @@ function rel(t) {
   if (!t) return '';
   const d = asMs(t) - Date.now(), m = Math.round(Math.abs(d) / 60000);
   if (m < 1) return d > 0 ? 'in a moment' : 'just now';
+  if (d < 0 && m >= 7 * 1440) return new Date(asMs(t)).toLocaleDateString([], {day: 'numeric', month: 'short'});
   const s = m < 60 ? `${m} min` : m < 36 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
   return d > 0 ? `in ${s}` : `${s} ago`;
 }
@@ -2378,7 +2399,7 @@ async function wkLoad() {
     if (mine !== WK.seq) return;
   }
   $('#wkrepo').value = WK.repo;
-  if (!WK.repo) { WK.msg = 'Choose a repository to begin.'; wkRender(); return; }
+  if (!WK.repo) { WK.msg = ''; WK.branches = []; WK.jobs = []; wkRender(); return; }
   const asked = WK.repo;
   const r = await post({action: 'ws_workers_list', repo: asked});
   if (mine !== WK.seq || asked !== WK.repo) return;
@@ -2409,9 +2430,15 @@ function wkRender() {
         : n ? `<span class="wk-state ${r.status === 'done' ? 'ok' : 'bad'}">${n} file${n === 1 ? '' : 's'} kept${label ? ' · ' + label : ''}${r.error && !label ? ' · ' + esc(r.error) : ''}</span>`
         : `<span class="wk-state ${label === 'stopped' ? '' : 'bad'}">${label ? esc(label) + ' · nothing to keep' : esc(r.error || 'no files changed')}</span>`;
       return `<div class="wk-h"><span>${esc(t)}</span>${st}</div>`; }).join('')}</div>`);
-  const none = WK.msg ? `<div class="gempty"><svg class="i"><use href="#i-branch2"/></svg><h2>${esc(WK.msg)}</h2></div>`
-    : !WK.branches.length ? `<div class="gempty"><svg class="i"><use href="#i-branch2"/></svg><h2>No worker copies yet</h2>
-        <p>Describe up to four tasks above. Each worker changes its own copy, and you review what it did here before anything is merged.</p></div>` : '';
+  const err = $('#wkrepoerr');                   // a bad path is the field's problem, said under the field
+  err.hidden = !WK.msg; setHTML(err, WK.msg ? ic('alert') + `<span>${esc(WK.msg)}</span>` : '');
+  $('#wkrepo').setAttribute('aria-invalid', String(!!WK.msg));
+  const none = WK.msg || job ? ''
+    : !WK.repo ? `<div class="wk-empty"><p><b>Pick a repository to start.</b> Any git repository inside your home folder works.</p></div>`
+    : !WK.branches.length ? `<div class="wk-empty"><ol class="wk-how">
+        <li><b>Write the tasks</b><span>One per line. Up to four run at the same time.</span></li>
+        <li><b>Each worker gets its own copy</b><span>A branch and a folder of its own, so they never step on each other or on you.</span></li>
+        <li><b>Review, then keep</b><span>Read each change here. Nothing reaches your repository until you press Keep.</span></li></ol></div>` : '';
   setHTML($('#wklist'), none + WK.branches.map(b => {
     const sure = WK.sure === b.name, open = WK.open === b.name;
     return `<div class="wk-item" data-name="${esc(b.name)}"><div class="wk-h"><b>${esc(b.branch)}</b>
@@ -5534,7 +5561,7 @@ function osConnectStream() {
     es.onopen = () => {
       OS.sseErrs = 0;
       const b = $('#oslive');
-      if (b) { b.hidden = false; b.textContent = 'STREAM LIVE'; b.dataset.state = 'live'; }
+      if (b) { b.hidden = false; b.textContent = 'Live'; b.dataset.state = 'live'; b.title = 'Events arrive as they happen'; }
     };
     es.addEventListener('snapshot', e => {
       try {
@@ -5561,7 +5588,7 @@ function osConnectStream() {
     es.onerror = () => {
       OS.sseErrs = (OS.sseErrs || 0) + 1;
       const b = $('#oslive');
-      if (b) { b.hidden = false; b.textContent = OS.sseErrs > 4 ? 'DISCONNECTED' : 'RECONNECTING'; b.dataset.state = 'trouble'; }
+      if (b) { b.hidden = false; b.textContent = OS.sseErrs > 4 ? 'Not connected' : 'Reconnecting…'; b.dataset.state = 'trouble'; b.title = 'Live events stopped; Refresh still works'; }
       if (VIEW !== 'os') osCloseStream();
     };
   } catch {}
@@ -5617,28 +5644,31 @@ function _inspectRunHtml(r) {
   const msgs = r.messages || [];
   const sm = r.summary_meta || {};
   return `<div class="os-card" style="margin-top:8px">
-    <h3>Execution Inspector · ${esc(r.run_id || '')}
+    <h3>Run details <small class="os-path">${esc(r.run_id || '')}</small>
       <div class="os-row">
         <span class="os-pill ${r.status === 'completed' ? 'ok' : (r.status === 'failed' ? 'bad' : 'warn')}">${esc(r.status || '')}</span>
-        ${r.status === 'awaiting_approval' ? `<button class="btn primary sm" data-os="supApprove" data-id="${esc(r.run_id)}" data-step="${esc(r.pending_approval || '')}">Approve &amp; Resume</button>` : ''}
+        ${r.status === 'awaiting_approval' ? `<button class="btn primary sm" data-os="supApprove" data-id="${esc(r.run_id)}" data-step="${esc(r.pending_approval || '')}">Approve and resume</button>` : ''}
         ${r.status === 'running' || r.status === 'paused' || r.status === 'awaiting_approval' ? `<button class="btn sm" data-os="supCancel" data-id="${esc(r.run_id)}">Cancel</button>` : ''}
       </div>
     </h3>
     <div class="os-pills">
-      ${sm.duration_ms ? `<span class="os-pill">Duration: ${sm.duration_ms}ms</span>` : ''}
+      ${sm.duration_ms ? `<span class="os-pill">Took ${secs(sm.duration_ms)}</span>` : ''}
       ${(sm.models_used || []).length ? `<span class="os-pill">Models: ${esc(sm.models_used.join(', '))}</span>` : ''}
       ${(sm.tools_used || []).length ? `<span class="os-pill">Tools: ${esc(sm.tools_used.join(', '))}</span>` : ''}
-      ${gaps.length ? `<span class="os-pill warn">${gaps.length} gap(s) detected</span>` : ''}
-      ${adap.length ? `<span class="os-pill ok">${adap.length} adaptive replan(s)</span>` : ''}
-      ${conf.length ? `<span class="os-pill bad">${conf.length} conflict(s)</span>` : ''}
+      ${gaps.length ? `<span class="os-pill warn">${plural(gaps.length, 'gap')} found</span>` : ''}
+      ${adap.length ? `<span class="os-pill ok">Replanned ${adap.length === 1 ? 'once' : adap.length + ' times'}</span>` : ''}
+      ${conf.length ? `<span class="os-pill bad">${plural(conf.length, 'conflict')}</span>` : ''}
     </div>
     ${_dagHtml({nodes: (r.steps || []).map((s, i) => ({...s, col: i}))})}
-    ${tl.length ? `<b>Timeline</b><div class="os-stream">${tl.map(t => `<div class="os-ev ${t.ok ? '' : 'error'}"><b>${esc(t.step_id)} (${esc(t.agent)})</b><span>${t.duration_ms}ms · ${esc(t.model || 'n/a')}${(t.tools && t.tools.length) ? ` · tools:[${esc(t.tools.join(','))}]` : ''}${t.error ? ' · ERR: ' + esc(t.error) : ''}</span></div>`).join('')}</div>` : ''}
-    ${msgs.length ? `<b>Agent Comms (${msgs.length})</b><div class="os-stream">${msgs.slice(-15).map(m => `<div class="os-ev"><b>${esc(m.from)} → ${esc(m.to)}</b><span>[${esc(m.kind || 'msg')}] ${esc(m.subject)}</span></div>`).join('')}</div>` : ''}
+    ${tl.length ? `<b>Timeline</b><div class="os-stream">${tl.map(t => `<div class="os-ev ${t.ok ? '' : 'error'}"><b>${esc(t.step_id)} (${esc(t.agent)})</b><span>${secs(t.duration_ms)} · ${esc(t.model || 'no model')}${(t.tools && t.tools.length) ? ` · tools:[${esc(t.tools.join(','))}]` : ''}${t.error ? ' · failed: ' + esc(t.error) : ''}</span></div>`).join('')}</div>` : ''}
+    ${msgs.length ? `<b>Messages between agents (${msgs.length})</b><div class="os-stream">${msgs.slice(-15).map(m => `<div class="os-ev"><b>${esc(m.from)} → ${esc(m.to)}</b><span>[${esc(m.kind || 'msg')}] ${esc(m.subject)}</span></div>`).join('')}</div>` : ''}
     ${r.answer || r.error ? `<pre class="os-pre">${esc(r.answer || r.error)}</pre>` : ''}
   </div>`;
 }
 
+// Plain words for an agent's state, and a duration a person reads at a glance.
+const OS_STATE = {idle: 'Idle', running: 'Working', retrying: 'Trying again', error: 'Last run failed', paused: 'Paused', waiting: 'Waiting'};
+function secs(ms) { ms = Number(ms) || 0; return ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(ms < 10000 ? 1 : 0) + ' s' : Math.round(ms / 60000) + ' min'; }
 function osRender() {
   const d = OS.d;
   const body = $('#osbody');
@@ -5648,8 +5678,9 @@ function osRender() {
   const vramEl = $('#osvram');
   if (vramEl) {
     vramEl.hidden = false;
-    vramEl.textContent = (d.providers && d.providers.offline_mode ? 'OFFLINE · ' : '')
-      + (gpu ? `${gpu.vram_used_mb}/${gpu.vram_total_mb} MiB VRAM · ${gpu.temp_c}°C` : 'CPU mode');
+    const gb = mb => (mb / 1024).toFixed(mb < 10240 ? 1 : 0);
+    vramEl.textContent = (d.providers && d.providers.offline_mode ? 'Local only · ' : '')
+      + (gpu ? `GPU ${gb(gpu.vram_used_mb)} of ${gb(gpu.vram_total_mb)} GB · ${gpu.temp_c}°C` : 'No GPU');
     vramEl.title = vramEl.textContent;           // the chip shortens on narrow screens
   }
 
@@ -5662,7 +5693,7 @@ function osRender() {
     const activeInspect = OS.inspectRun || OS.supRes;
     setHTML(body, `
       <section class="os-card">
-        <h3>Supervisor <button class="btn sm" data-os="supRecover" title="Pick up runs that stopped when AGX did">Recover interrupted</button></h3>
+        <h3>Supervisor <button class="btn sm" data-os="supRecover" title="Pick up runs that stopped when AGX did">Resume stopped runs</button></h3>
         <div class="os-row">
           <input class="os-in" id="os-sup-goal" aria-label="Goal for the supervisor" placeholder="Describe a goal: it is planned as steps, run across agents and checked">
           <button class="btn sm" data-os="supPlan" title="Show the plan without running it">Plan only</button>
@@ -5671,7 +5702,7 @@ function osRender() {
         ${planHtml}${_inspectRunHtml(activeInspect)}
       </section>
       <section class="os-card">
-        <h3>Live events <small class="os-count">${evs.length}</small></h3>
+        <h3>What is happening <small class="os-count">${evs.length}</small></h3>
         <div class="os-stream" id="os-stream-box">${evs.map(_evRowHtml).join('') || '<p class="os-empty">Nothing yet. Plans, steps, approvals and results show up here as they happen.</p>'}</div>
       </section>
       <section class="os-card">
@@ -5682,21 +5713,16 @@ function osRender() {
           <button class="btn sm" data-os="agCreate">Create agent</button>
         </div>
         <div class="os-grid">${ags.map(a => `
-          <div class="os-ag">
-            <div class="os-ag-top"><span>${esc(a.title)}</span><span class="os-dot ${esc(a.state || 'idle')}" title="${esc(a.state || 'idle')}"></span></div>
-            <small class="hint">${esc(a.description)}</small>
-            <div class="os-pills">
-              <span class="os-pill">${esc(a.state || 'idle')}${a.active_tasks ? ` (${a.active_tasks})` : ''}</span>
-              <span class="os-pill">${a.allow_write ? 'write' : 'ro'}</span>
-              ${a.allow_exec ? '<span class="os-pill warn">exec</span>' : ''}
-              <span class="os-pill">${a.runs || 0} runs${a.avg_ms ? ` · ${Math.round(a.avg_ms)}ms` : ''}</span>
-            </div>
-            ${a.last_error ? `<small class="os-pill bad">${esc(a.last_error.slice(0, 80))}</small>` : ''}
+          <div class="os-ag" data-state="${esc(a.state || 'idle')}">
+            <div class="os-ag-top"><span>${esc(a.title)}</span><span class="os-dot ${esc(a.state || 'idle')}" title="${esc(OS_STATE[a.state] || a.state || 'Idle')}"></span></div>
+            <small class="os-ag-d">${esc(a.description)}</small>
+            <p class="os-ag-m"><span>${a.allow_write ? 'Edits files' : 'Reads only'}</span>${a.allow_exec ? '<span class="warn">Runs commands</span>' : ''}<span>${a.state && a.state !== 'idle' ? esc(OS_STATE[a.state] || a.state) + (a.active_tasks ? ` · ${a.active_tasks}` : '') : a.runs ? `${a.runs} run${a.runs === 1 ? '' : 's'}${a.avg_ms ? ` · ${secs(a.avg_ms)} avg` : ''}` : 'Not run yet'}</span></p>
+            ${a.last_error ? `<small class="os-ag-err">${esc(a.last_error.slice(0, 80))}</small>` : ''}
           </div>`).join('')}
         </div>
       </section>
       ${runs.length ? `<section class="os-card"><h3>Runs <small class="os-count">${runs.length}</small></h3>${runs.map(r => `<div class="os-item"><div class="os-item-main"><b>${esc(r.goal || r.run_id)}</b><small>${esc(r.status)} · ${r.completed_steps}/${r.total_steps} steps${r.pending_approval ? ` · awaiting: ${esc(r.pending_approval)}` : ''}</small></div><div class="os-row"><button class="btn sm" data-os="supInspect" data-id="${esc(r.run_id)}">Inspect</button>${r.status === 'awaiting_approval' ? `<button class="btn primary sm" data-os="supApprove" data-id="${esc(r.run_id)}" data-step="${esc(r.pending_approval || '')}">Approve</button>` : ''}${['paused', 'interrupted', 'failed'].includes(r.status) ? `<button class="btn sm" data-os="supResume" data-id="${esc(r.run_id)}" title="${r.status === 'failed' ? 'Run the steps that failed again; finished steps are kept' : 'Carry on from the last saved step'}">${r.status === 'failed' ? 'Retry' : 'Resume'}</button>` : ''}${r.status === 'running' ? `<button class="btn sm" data-os="supPause" data-id="${esc(r.run_id)}" ${r.pause_requested ? 'disabled' : ''} title="Stops before the next step; the step running now finishes">${r.pause_requested ? 'Pausing…' : 'Pause'}</button>` : ''}${['running', 'paused', 'awaiting_approval'].includes(r.status) ? `<button class="btn sm" data-os="supCancel" data-id="${esc(r.run_id)}">Cancel</button>` : ''}</div></div>`).join('')}</section>` : ''}
-      ${ahist.length ? `<section class="os-card"><h3>Recent agent runs <small class="os-count">${ahist.length}</small></h3><div class="os-stream">${ahist.slice(0, 20).map(h => `<div class="os-ev ${h.ok ? '' : 'error'}"><b>${esc(h.agent)}</b><span>${esc(h.task || h.run_id)} · ${h.duration_ms}ms · ${esc(h.model || 'local/default')}${h.error ? ' · ' + esc(h.error) : ''}</span></div>`).join('')}</div></section>` : ''}`);
+      ${ahist.length ? `<section class="os-card"><h3>Recent agent runs <small class="os-count">${ahist.length}</small></h3><div class="os-stream">${ahist.slice(0, 20).map(h => `<div class="os-ev ${h.ok ? '' : 'error'}"><b>${esc(h.agent)}</b><span>${esc(h.task || h.run_id)} · ${secs(h.duration_ms)} · ${esc(h.model || 'local model')}${h.error ? ' · ' + esc(h.error) : ''}</span></div>`).join('')}</div></section>` : ''}`);
     return;
   }
 
@@ -5726,34 +5752,34 @@ function osRender() {
       </section>`;
     } else if (OS.ws === 'research') {
       inner = `<section class="os-card">
-        <h3>Research (${resNotes.length} notes)</h3>
+        <h3>Research <small class="os-count">${plural(resNotes.length, 'note')}</small></h3>
         <div class="os-row">
           <input class="os-in" id="os-res-url" placeholder="https://github.com/... or https://arxiv.org/... or topic title">
-          <button class="btn sm" data-os="resFetch">Inspect URL</button>
-          <button class="btn sm" data-os="resAdd">Save Note</button>
-          <button class="btn sm" data-os="resReport">Generate Report</button>
+          <button class="btn sm" data-os="resFetch">Read the link</button>
+          <button class="btn sm" data-os="resAdd">Save note</button>
+          <button class="btn sm" data-os="resReport">Write a report</button>
         </div>
         ${OS.resOut ? `<pre class="os-pre">${esc(OS.resOut)}</pre>` : ''}
-        ${resNotes.slice(0, 12).map(n => `<div class="os-item"><div class="os-item-main"><b>${esc(n.title)}</b><small>${esc(n.url || n.summary)}</small></div><button class="btn sm" data-os="resDel" data-id="${esc(n.id)}">Del</button></div>`).join('') || '<p class="hint">No research notes yet.</p>'}
+        ${resNotes.slice(0, 12).map(n => `<div class="os-item"><div class="os-item-main"><b>${esc(n.title)}</b><small>${esc(n.url || n.summary)}</small></div><button class="btn sm" data-os="resDel" data-id="${esc(n.id)}">Delete</button></div>`).join('') || '<p class="hint">No research notes yet.</p>'}
       </section>`;
     } else if (OS.ws === 'cyber') {
       inner = `<section class="os-card">
         <h3>Cyber &amp; forensics <small class="os-count">authorised scope only</small></h3>
         <div class="os-row">
           <input class="os-in" id="os-cy-val" placeholder="Paste string, hash, base64, hex, JWT, or local artifact path">
-          <select class="os-sel" id="os-cy-op"><option value="b64d">Base64 Decode</option><option value="b64e">Base64 Encode</option><option value="hexd">Hex Decode</option><option value="hexe">Hex Encode</option><option value="urld">URL Decode</option><option value="rot13">ROT13</option><option value="jwt">JWT Decode</option></select>
-          <button class="btn sm" data-os="cyHash">Hash / ID</button>
-          <button class="btn sm" data-os="cyEncode">Transform</button>
-          <button class="btn sm" data-os="cyInspect">Inspect File/PCAP</button>
-          <button class="btn sm" data-os="cyLogs">Analyze Logs</button>
+          <select class="os-sel" id="os-cy-op"><option value="b64d">Base64 decode</option><option value="b64e">Base64 encode</option><option value="hexd">Hex decode</option><option value="hexe">Hex encode</option><option value="urld">URL decode</option><option value="rot13">ROT13</option><option value="jwt">JWT decode</option></select>
+          <button class="btn sm" data-os="cyHash">Identify hash</button>
+          <button class="btn sm" data-os="cyEncode">Convert</button>
+          <button class="btn sm" data-os="cyInspect">Inspect file</button>
+          <button class="btn sm" data-os="cyLogs">Read logs</button>
         </div>
         ${OS.cyberOut ? `<pre class="os-pre">${esc(OS.cyberOut)}</pre>` : ''}
         <div class="os-row">
           <input class="os-in" id="os-ctf-name" placeholder="Add CTF challenge / case name">
           <select class="os-sel" id="os-ctf-cat"><option>web</option><option>pwn</option><option>rev</option><option>crypto</option><option>forensics</option><option>osint</option><option>misc</option></select>
-          <button class="btn sm" data-os="ctfAdd">Add Case</button>
+          <button class="btn sm" data-os="ctfAdd">Add case</button>
         </div>
-        ${chals.map(c => `<div class="os-item"><div class="os-item-main"><b>[${esc(c.category)}] ${esc(c.name)}</b><small>${esc(c.status)}${c.notes ? ' · ' + esc(c.notes) : ''}</small></div><button class="btn sm" data-os="ctfSolve" data-id="${esc(c.id)}" data-st="${c.status === 'solved' ? 'open' : 'solved'}">${c.status === 'solved' ? 'Reopen' : 'Mark Solved'}</button></div>`).join('') || '<p class="hint">No CTF or forensics cases yet.</p>'}
+        ${chals.map(c => `<div class="os-item"><div class="os-item-main"><b>[${esc(c.category)}] ${esc(c.name)}</b><small>${esc(c.status)}${c.notes ? ' · ' + esc(c.notes) : ''}</small></div><button class="btn sm" data-os="ctfSolve" data-id="${esc(c.id)}" data-st="${c.status === 'solved' ? 'open' : 'solved'}">${c.status === 'solved' ? 'Reopen' : 'Mark solved'}</button></div>`).join('') || '<p class="hint">No CTF or forensics cases yet.</p>'}
       </section>`;
     } else {
       const tasks = pers.tasks || [];
@@ -5761,9 +5787,9 @@ function osRender() {
         <h3>Personal <small class="os-count">${tasks.length} tasks</small></h3>
         <div class="os-row">
           <input class="os-in" id="os-per-task" placeholder="Add a personal task or reminder…">
-          <button class="btn primary sm" data-os="perAdd">Add Task</button>
+          <button class="btn primary sm" data-os="perAdd">Add task</button>
         </div>
-        ${tasks.map(t => `<div class="os-item"><div class="os-item-main"><b>${t.status === 'done' ? '✓ ' : ''}${esc(t.title)}</b><small>${esc(t.status)}</small></div><div class="os-row"><button class="btn sm" data-os="perToggle" data-id="${esc(t.id)}">${t.status === 'done' ? 'Undo' : 'Done'}</button><button class="btn sm" data-os="perDel" data-id="${esc(t.id)}">Del</button></div></div>`).join('') || '<p class="hint">No personal tasks yet.</p>'}
+        ${tasks.map(t => `<div class="os-item"><div class="os-item-main"><b>${t.status === 'done' ? '✓ ' : ''}${esc(t.title)}</b><small>${esc(t.status)}</small></div><div class="os-row"><button class="btn sm" data-os="perToggle" data-id="${esc(t.id)}">${t.status === 'done' ? 'Undo' : 'Done'}</button><button class="btn sm" data-os="perDel" data-id="${esc(t.id)}">Delete</button></div></div>`).join('') || '<p class="hint">No personal tasks yet.</p>'}
       </section>`;
     }
     setHTML(body, `<div class="os-row">${subTabs}</div>${inner}`);
@@ -5782,7 +5808,7 @@ function osRender() {
         <div class="os-row">
           <input class="os-in" id="os-wf-in" placeholder="e.g. Map codebase and run tests then write release notes">
           <button class="btn sm" data-os="wfPlan">Draft it</button>
-          ${nl ? '<button class="btn sm" data-os="wfSave">Save Template</button><button class="btn sm" data-os="wfApproveNl">Approve Gate</button><button class="btn primary sm" data-os="wfRunNl">Run Workflow</button>' : ''}
+          ${nl ? '<button class="btn sm" data-os="wfSave">Save as template</button><button class="btn sm" data-os="wfApproveNl">Approve</button><button class="btn primary sm" data-os="wfRunNl">Run it</button>' : ''}
         </div>
         ${nl ? `<p class="hint">${esc(nl.description || '')}</p>
           ${insp ? `<div class="os-pills"><span class="os-pill">v${insp.version || 1}</span><span class="os-pill ${insp.approved ? 'ok' : 'warn'}">${insp.approved ? 'approved' : 'unapproved'}</span><span class="os-pill">${insp.layers} layers</span>${(insp.write_nodes || []).length ? `<span class="os-pill warn">writes: ${esc(insp.write_nodes.join(','))}</span>` : ''}${(insp.exec_nodes || []).length ? `<span class="os-pill warn">exec: ${esc(insp.exec_nodes.join(','))}</span>` : ''}</div>` : ''}
@@ -5791,9 +5817,9 @@ function osRender() {
       <section class="os-card">
         <h3>Templates and saved workflows</h3>
         ${tpls.map(t => `<div class="os-item"><div class="os-item-main"><b>${esc(t.name)}</b><small>${esc(t.description)} · trigger: ${esc(t.trigger)}</small></div><button class="btn sm" data-os="wfRunId" data-id="${esc(t.id)}">Run</button></div>`).join('')}
-        ${saved.map(w => `<div class="os-item"><div class="os-item-main"><b>${esc(w.name)} (v${w.version || 1})</b><small>${(w.nodes || []).length} nodes · ${w.approved ? 'approved' : 'unapproved'}${w.schedule ? ` · ${esc(w.schedule)}` : ''}</small></div><div class="os-row">${!w.approved ? `<button class="btn sm" data-os="wfApprove" data-id="${esc(w.id)}">Approve</button>` : ''}<button class="btn sm" data-os="wfRunId" data-id="${esc(w.id)}">Run</button><button class="btn sm" data-os="wfDel" data-id="${esc(w.id)}">Del</button></div></div>`).join('')}
+        ${saved.map(w => `<div class="os-item"><div class="os-item-main"><b>${esc(w.name)} (v${w.version || 1})</b><small>${(w.nodes || []).length} nodes · ${w.approved ? 'approved' : 'unapproved'}${w.schedule ? ` · ${esc(w.schedule)}` : ''}</small></div><div class="os-row">${!w.approved ? `<button class="btn sm" data-os="wfApprove" data-id="${esc(w.id)}">Approve</button>` : ''}<button class="btn sm" data-os="wfRunId" data-id="${esc(w.id)}">Run</button><button class="btn sm" data-os="wfDel" data-id="${esc(w.id)}">Delete</button></div></div>`).join('')}
       </section>
-      ${whist.length ? `<section class="os-card"><h3>Workflow Execution History (${whist.length})</h3><div class="os-stream">${whist.map(h => `<div class="os-ev ${h.ok ? '' : 'error'}"><b>${esc(h.workflow_name || h.workflow_id || '')} v${h.version || 1}</b><span>${esc(h.status || '')} · ${h.duration_ms || 0}ms${(h.skipped_nodes && h.skipped_nodes.length) ? ` · skipped: ${esc(h.skipped_nodes.join(','))}` : ''}</span></div>`).join('')}</div></section>` : ''}`);
+      ${whist.length ? `<section class="os-card"><h3>Past workflow runs <small class="os-count">${whist.length}</small></h3><div class="os-stream">${whist.map(h => `<div class="os-ev ${h.ok ? '' : 'error'}"><b>${esc(h.workflow_name || h.workflow_id || '')} v${h.version || 1}</b><span>${esc(h.status || '')} · ${secs(h.duration_ms || 0)}${(h.skipped_nodes && h.skipped_nodes.length) ? ` · skipped: ${esc(h.skipped_nodes.join(','))}` : ''}</span></div>`).join('')}</div></section>` : ''}`);
     return;
   }
 
@@ -5823,7 +5849,7 @@ function osRender() {
           ? `<div class="os-item"><div class="os-item-main"><textarea class="os-in" id="os-mem-edit" rows="3" aria-label="Edit memory">${esc(m.content)}</textarea></div><div class="os-row"><button class="btn primary sm" data-os="memSave" data-id="${m.id}">Save</button><button class="btn sm" data-os="memCancel">Cancel</button></div></div>`
           : `<div class="os-item"><div class="os-item-main"><b><span class="os-pill">${esc(m.scope)}${m.subject ? ':' + esc(m.subject) : ''}</span> ${esc(m.content)}</b><small>${m.pinned ? 'pinned · ' : ''}${m.updated_at ? 'saved ' + new Date(m.updated_at * 1000).toLocaleDateString([], {month: 'short', day: 'numeric', year: 'numeric'}) + ' · ' : ''}used ${m.access_count || 0}×</small></div><div class="os-row"><button class="btn sm" data-os="memEdit" data-id="${m.id}">Edit</button><button class="btn sm" data-os="memDel" data-id="${m.id}">Delete</button></div></div>`).join('') || '<p class="hint">No memories match.</p>'}
       </section>
-      ${ctxs.length ? `<section class="os-card"><h3>Cross-Session Task Contexts (${ctxs.length})</h3>${ctxs.map(c => `<div class="os-item"><div class="os-item-main"><b>${esc(c.goal || c.session_id)}</b><small>${esc(c.project || 'agx')} · ${(c.next_steps || []).length ? 'next: ' + esc(c.next_steps.join('; ')) : esc((c.summary || '').slice(0, 90))}</small></div></div>`).join('')}</section>` : ''}`);
+      ${ctxs.length ? `<section class="os-card"><h3>Unfinished tasks <small class="os-count">${ctxs.length}</small></h3>${ctxs.map(c => `<div class="os-item"><div class="os-item-main"><b>${esc(c.goal || c.session_id)}</b><small>${esc(c.project || 'agx')} · ${(c.next_steps || []).length ? 'next: ' + esc(c.next_steps.join('; ')) : esc((c.summary || '').slice(0, 90))}</small></div></div>`).join('')}</section>` : ''}`);
     return;
   }
 
@@ -5846,13 +5872,13 @@ function osRender() {
         <button class="btn sm ${provs.offline_mode ? 'primary' : ''}" data-os="toggleOffline">${provs.offline_mode ? 'Offline: on' : 'Offline: off'}</button>
       </h3>
       <div class="os-pills">
-        <span class="os-pill">Requests: ${usage.requests || 0}</span>
-        <span class="os-pill">Tokens in/out: ${usage.prompt_tokens || 0} / ${usage.completion_tokens || 0}</span>
-        <span class="os-pill">Errors: ${usage.errors || 0}</span>
-        <span class="os-pill">Tracked cost: $${Number(usage.cost_usd || 0).toFixed(4)}</span>
+        <span class="os-pill">${plural(usage.requests || 0, 'call')}</span>
+        <span class="os-pill">${kTok(usage.prompt_tokens)} tokens in · ${kTok(usage.completion_tokens)} out</span>
+        <span class="os-pill${usage.errors ? ' warn' : ''}">${usage.errors ? plural(usage.errors, 'failed call') : 'No failures'}</span>
+        <span class="os-pill">Known cost $${Number(usage.cost_usd || 0).toFixed(2)}</span>
       </div>
       ${usageRows}
-      <div class="os-stream">${phealth.filter(h => h.ready || h.requests > 0 || h.circuit !== 'closed').map(h => `<div class="os-ev ${h.circuit === 'open' ? 'error' : ''}"><b>${esc(h.label || h.provider)}</b><span>ready=${h.ready} · circuit=${esc(h.circuit)}${h.cooling_s ? ` · cool ${h.cooling_s}s` : ''} · req=${h.requests} · err=${h.errors}${h.avg_last_latency_s != null ? ` · lat=${h.avg_last_latency_s}s` : ''}</span></div>`).join('') || '<p class="hint">No ready providers recorded.</p>'}</div>
+      <div class="os-stream">${phealth.filter(h => h.ready || h.requests > 0 || h.circuit !== 'closed').map(h => `<div class="os-ev ${h.circuit === 'open' ? 'error' : ''}"><b>${esc(h.label || h.provider)}</b><span>${h.circuit === 'open' ? `resting after errors${h.cooling_s ? `, back in ${h.cooling_s}s` : ''}` : h.circuit === 'half_open' || h.circuit === 'half-open' ? 'trying again' : h.ready ? 'ready' : 'not set up'} · ${plural(h.requests || 0, 'call')}${h.errors ? ` · ${h.errors} failed` : ''}${h.avg_last_latency_s != null ? ` · answers in ${h.avg_last_latency_s}s` : ''}</span></div>`).join('') || '<p class="hint">No ready providers recorded.</p>'}</div>
       <div class="os-row">
         <select class="os-sel" id="os-cp-preset" aria-label="Provider preset">${(d.provider_presets || []).filter(p => !p.added).map(p => `<option value="${esc(p.id)}" data-local="${p.local ? 1 : 0}">${esc(p.label)}</option>`).join('') || '<option value="">All presets added</option>'}</select>
         <input class="os-in" id="os-cp-key" type="password" autocomplete="off" placeholder="API key (not needed for this computer)" aria-label="API key for the preset">
@@ -5878,30 +5904,30 @@ function osRender() {
           <button class="btn sm" data-os="bundleCancel">Cancel</button></div>` : ''}
     </section>
     <section class="os-card">
-      <h3>Voice (Faster-Whisper + Kokoro-82M)
+      <h3>Voice
         <div class="os-row">
           <button class="btn sm" data-os="vcWarmup">Warm up</button>
           <button class="btn sm" data-os="vcUnload">Unload</button>
         </div>
       </h3>
       <div class="os-pills">
-        <span class="os-pill">STT: ${esc(vc.stt_provider || 'auto')} (${esc(vc.local_stt_model || 'small.en')})</span>
-        <span class="os-pill">TTS: ${esc(vc.tts_provider || 'auto')} (${esc(vc.tts_model || 'kokoro-v1.0.int8')})</span>
-        <span class="os-pill">GPU Reserve: ${vc.gpu_reserve_mb || 768} MiB</span>
-        <span class="os-pill ${vc.offline_mode ? 'warn' : 'ok'}">${vc.offline_mode ? 'Offline Local Only' : 'Hybrid + Cloud Fallback'}</span>
+        <span class="os-pill">Hears with ${esc(vc.stt_provider || 'auto')} (${esc(vc.local_stt_model || 'small.en')})</span>
+        <span class="os-pill">Speaks with ${esc(vc.tts_provider || 'auto')} (${esc(vc.tts_model || 'kokoro-v1.0.int8')})</span>
+        <span class="os-pill">Keeps ${vc.gpu_reserve_mb || 768} MB of GPU free</span>
+        <span class="os-pill ${vc.offline_mode ? 'warn' : 'ok'}">${vc.offline_mode ? 'This computer only' : 'Local first, cloud if needed'}</span>
       </div>
       <div class="os-row">
         <select class="os-sel" id="os-vc-mode">
-          ${['push_to_talk', 'wake_word', 'continuous', 'text_fallback'].map(m => `<option value="${m}" ${vc.activation_mode === m ? 'selected' : ''}>Mode: ${m}</option>`).join('')}
+          ${['push_to_talk', 'wake_word', 'continuous', 'text_fallback'].map(m => `<option value="${m}" ${vc.activation_mode === m ? 'selected' : ''}>${({push_to_talk: 'Push to talk', wake_word: 'Wake word', continuous: 'Always listening', text_fallback: 'Typing only'})[m]}</option>`).join('')}
         </select>
         <select class="os-sel" id="os-vc-stt-prov">
-          ${['auto', 'faster-whisper', 'groq', 'localai', 'wyoming'].map(p => `<option value="${p}" ${(vc.stt_provider || 'auto') === p ? 'selected' : ''}>STT: ${p}</option>`).join('')}
+          ${['auto', 'faster-whisper', 'groq', 'localai', 'wyoming'].map(p => `<option value="${p}" ${(vc.stt_provider || 'auto') === p ? 'selected' : ''}>Hearing: ${p}</option>`).join('')}
         </select>
         <select class="os-sel" id="os-vc-lstt">
-          ${['small.en', 'medium.en', 'large-v3', 'tiny.en'].map(m => `<option value="${m}" ${(vc.local_stt_model || 'small.en') === m ? 'selected' : ''}>Local: ${m}</option>`).join('')}
+          ${['small.en', 'medium.en', 'large-v3', 'tiny.en'].map(m => `<option value="${m}" ${(vc.local_stt_model || 'small.en') === m ? 'selected' : ''}>Local model: ${m}</option>`).join('')}
         </select>
         <select class="os-sel" id="os-vc-tts-prov">
-          ${['auto', 'kokoro', 'edge-tts', 'groq', 'espeak'].map(p => `<option value="${p}" ${(vc.tts_provider || 'auto') === p ? 'selected' : ''}>TTS: ${p}</option>`).join('')}
+          ${['auto', 'kokoro', 'edge-tts', 'groq', 'espeak'].map(p => `<option value="${p}" ${(vc.tts_provider || 'auto') === p ? 'selected' : ''}>Speaking: ${p}</option>`).join('')}
         </select>
         <select class="os-sel" id="os-vc-voice">${vopts.map(v => `<option value="${esc(v)}" ${vc.voice === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
         <select class="os-sel" id="os-vc-rate">

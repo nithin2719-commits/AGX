@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Try AGX 4.2 next to your installed AGX without touching it.
-#   web:  this script, then open http://127.0.0.1:8811 and press the voice button (the pulse icon by the mic)
+#   web:  this script, then open http://127.0.0.1:8811 and press the voice button (the dotted sphere next to the mic)
 #   TUI:  ~/agx-4.1-sandbox/agx, then type /voice
 # The web preview runs on port 8811 with a throwaway home and state and local models only (Ollama), so it
 # cannot start a second Telegram bot or run your routines twice. Your installed AGX on port 8765 keeps running.

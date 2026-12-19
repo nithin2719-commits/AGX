@@ -684,33 +684,10 @@ class TUI:
         self.last_cc = 0.0
         self.note_text = ""
         self.out_item = None                     # the Ansi item output is going into
-        self.sphere, self.flow, self.flow_t, self.orb_lvl = agxui.DustSphere(), 0.0, 0.0, 0.0
         self.voice, self.big_sphere, self.voice_lvl = None, None, 0.0
         self.rcon = Console(file=io.StringIO(), force_terminal=True, color_system="truecolor",
                             theme=Theme(agx.THEME), highlight=False, width=100)
         self.app = self._build()
-
-    # -- the dust sphere: shown while a reply is being worked on, where the window is wide enough not to cover text
-    ORB_COLS, ORB_ROWS, ORB_MIN_COLS, ORB_MIN_ROWS = 22, 9, 128, 24
-
-    def note_flow(self, n):
-        """Text arriving: the sphere swells with how fast it comes (characters a second, smoothed), not with a made-up wave."""
-        now = time.time()
-        self.flow = self.flow * math.exp(-(now - self.flow_t) / .6) + n
-        self.flow_t = now
-
-    def orb(self):
-        """(mode, level) for the sphere, or None when nothing is going on."""
-        sh = self.status
-        if not self.busy or sh is None:
-            return None
-        verb = sh.verb
-        if verb == "Writing":
-            rate = self.flow * math.exp(-(time.time() - self.flow_t) / .6) / .6
-            return "writing", min(1.0, rate / 90)
-        if verb and verb in self.agx.TOOL_VERB.values():
-            return "tool", .2
-        return "thinking", 0.0
 
     # -- voice: the conversation by voice, with a big sphere in the middle of the terminal
     VOICE_WORDS = {"connecting": "Starting", "listening": "Listening", "transcribing": "Catching that", "thinking": "Thinking",
@@ -723,7 +700,7 @@ class TUI:
         if self.voice is not None and self.voice.active:
             return
         self.voice = VoiceMode(self, io)
-        self.big_sphere = self.big_sphere or agxui.DustSphere(points=1600, dust=70)
+        self.big_sphere = self.big_sphere or agxui.DustSphere(dust=90, globe=True)
         self.voice.start()
         self.refresh()
 
@@ -799,25 +776,6 @@ class TUI:
         for line in below:
             n = sum(get_cwidth(t) for _, t in line)
             out += [("", " " * max(0, (cols - n) // 2))] + line + [("", "\n")]
-        return out
-
-    def orb_visible(self):
-        try:
-            size = get_app().output.get_size()
-        except Exception:
-            return False
-        return (self.orb() is not None and agxui.animate() and not self.ask_state and not self.voicing()
-                and size.columns >= self.ORB_MIN_COLS and size.rows >= self.ORB_MIN_ROWS)
-
-    def orb_fragments(self):
-        got = self.orb()
-        if got is None:
-            return []
-        mode, lvl = got
-        self.orb_lvl += (lvl - self.orb_lvl) * (.5 if lvl > self.orb_lvl else .12)
-        out = []
-        for i, line in enumerate(self.sphere.frame(time.time(), self.orb_lvl, mode, self.ORB_COLS, self.ORB_ROWS)):
-            out += line + ([("", "\n")] if i < self.ORB_ROWS - 1 else [])
         return out
 
     # -- drawing helpers
@@ -1012,7 +970,6 @@ class TUI:
                 model = val
             elif kind == "delta":
                 text += val
-                self.note_flow(len(val))
                 if self.voice is not None and self.voice.active:
                     self.voice.heard(val)
                 sh.verb = "Writing"
@@ -1365,11 +1322,7 @@ class TUI:
             ConditionalContainer(box, filter=~asking & ~voicing),
             VSplit([fixed(hints_left), Window(height=1), fixed(hints_right), Window(width=1)], style="class:bar"),
         ])
-        orb = ConditionalContainer(Window(FormattedTextControl(self.orb_fragments), width=self.ORB_COLS, height=self.ORB_ROWS,
-                                          dont_extend_width=True, dont_extend_height=True),
-                                   filter=Condition(self.orb_visible))
         root = FloatContainer(content=body, floats=[
-            Float(bottom=6, right=3, content=orb),
             Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=12, scroll_offset=1))])
         style = Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2, "fg": FG,

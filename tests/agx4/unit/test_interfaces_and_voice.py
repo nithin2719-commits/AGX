@@ -80,12 +80,13 @@ class TestInterfacesAndVoice(unittest.TestCase):
         env = dict(os.environ, AGX_STATE_DIR=os.path.join(repo, "state"))
         pv = subprocess.run([sys.executable, "agx.py", "--version"], cwd=repo, capture_output=True, text=True, env=env, timeout=10)
         self.assertEqual(pv.returncode, 0)
-        self.assertIn("4.0.0", pv.stdout)
+        import agx_env
+        self.assertIn(agx_env.VERSION, pv.stdout)
 
         pd = subprocess.run([sys.executable, "agx.py", "diagnose"], cwd=repo, capture_output=True, text=True, env=env, timeout=15)
         self.assertEqual(pd.returncode, 0, pd.stderr)
         diag = json.loads(pd.stdout)
-        self.assertEqual(diag["version"], "4.0.0")
+        self.assertEqual(diag["version"], agx_env.VERSION)
         self.assertIn("platform", diag)
         self.assertIn("sandbox", diag)
 

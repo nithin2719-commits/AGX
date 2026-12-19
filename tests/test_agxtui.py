@@ -491,47 +491,12 @@ class DustSphereTests(unittest.TestCase):
         self.assertEqual(len(s.frame(1, .5, "nonsense", 40, 14)), 14)
 
 
-class SphereStateTests(unittest.TestCase):
-    """What the TUI tells the sphere: from what is really happening, never from a made-up wave."""
+class NoReplyOrbTests(unittest.TestCase):
+    """The chat screen stays as it was: no picture floats over the conversation while a reply is written.
+    The sphere lives only in the voice screen (/voice)."""
 
-    def ui(self, verb=None, busy=True):
-        class Agx:
-            TOOL_VERB = {"web_search": "Searching", "read_file": "Reading"}
+    def test_the_chat_screen_has_no_floating_sphere(self):
+        self.assertFalse(hasattr(agxtui.TUI, "orb_fragments"))
+        self.assertFalse(hasattr(agxtui.TUI, "orb_visible"))
 
-        class Status:
-            pass
-        t = agxtui.TUI.__new__(agxtui.TUI)
-        t.agx, t.busy, t.status = Agx(), busy, Status()
-        t.status.verb = verb
-        t.flow, t.flow_t, t.orb_lvl, t.sphere = 0.0, 0.0, 0.0, agxui.DustSphere()
-        return t
 
-    def test_nothing_going_on_shows_nothing(self):
-        self.assertIsNone(self.ui(busy=False).orb())
-        t = self.ui()
-        t.status = None
-        self.assertIsNone(t.orb())
-
-    def test_before_the_first_word_it_is_thinking_and_while_a_tool_runs_it_is_tool(self):
-        self.assertEqual(self.ui(None).orb(), ("thinking", 0.0))
-        self.assertEqual(self.ui("Searching").orb()[0], "tool")
-
-    def test_while_writing_the_level_follows_how_fast_text_arrives_and_fades_when_it_stops(self):
-        t = self.ui("Writing")
-        import time as _t
-        t.note_flow(400)
-        fast = t.orb()
-        self.assertEqual(fast[0], "writing")
-        self.assertGreater(fast[1], .5)
-        t.flow_t = _t.time() - 5                          # nothing arrived for five seconds
-        self.assertLess(t.orb()[1], .02)
-        idle = self.ui("Writing")
-        self.assertEqual(idle.orb(), ("writing", 0.0))    # no text yet, no swell
-
-    def test_the_fragments_are_a_nine_row_picture_prompt_toolkit_can_draw(self):
-        t = self.ui("Writing")
-        t.note_flow(300)
-        frags = t.orb_fragments()
-        self.assertEqual(sum(text.count("\n") for _, text in frags), agxtui.TUI.ORB_ROWS - 1)
-        self.assertTrue(any(style.startswith("fg:#") for style, _ in frags))
-        self.assertEqual(self.ui(busy=False).orb_fragments(), [])

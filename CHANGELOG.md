@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-12-19
+
+Installed on this computer from `development/agx-4.2-integration`. Not tagged and not published as a release.
+
+### Added
+- **Workers**: agents that each work in their own git worktree, run in parallel, stop cleanly, and change nothing until you press Keep. Other command-line agents (for example `claude -p {task}`) can run as workers. An optional careful mode plans, proves each step with a real check, then verifies.
+- **Usage**: every model call is recorded (provider-counted tokens when sent, estimates otherwise) and listed per model in the Command Center.
+- **Memory tab**: edit in place, two-press delete, import notes or chat logs from your home folder.
+- **Provider presets, skills packs, bundles** (move skills and tool servers between computers), **search in large tool output**.
+- **Voice**: a full-screen dust sphere on the web that follows the microphone and the spoken reply; `/voice` in the terminal with a dotted globe, space to stop, m to mute, esc to leave.
+- **Recent chats where you look first**: the terminal welcome card lists five, numbered for `/load`, and `/resume` reopens the last one; the web home shows the last three. Phone chats are named by the latest thing asked in them. The assistant is told about your newest chats.
+
+### Changed
+- The terminal chat screen is back to the 4.0 look: no picture floats over the conversation while a reply is written.
+- The Command Center and Workers pages use plain words instead of debug output; controls respond to a press; dates replace "N days ago" after a week.
+
 ## [Unreleased]
 
 Planned as **4.0.1**: security, runtime and release stabilization. The version number stays 4.0.0 until the release is approved.

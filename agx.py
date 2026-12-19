@@ -85,7 +85,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
 import urllib.error, urllib.request
 
-VERSION = "4.0.0"
+VERSION = "4.2.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
@@ -1824,6 +1824,7 @@ COMMANDS = {
     "/save": "save this chat as Markdown: /save [file.md]",
     "/history": "your recent chats, from here and the web app",
     "/load": "reopen a chat from /history: /load 2",
+    "/resume": "pick up your last chat where you left off",
     "/artifacts": "code saved from this chat's answers",
     "/run": "run an artifact in the sandbox: /run 1 [input]",
     "/show": "print an artifact: /show 1",
@@ -1987,21 +1988,24 @@ def project_names(n=4):
         return []
 
 
+def recent_chats(s, n=5):
+    """The last chats other than this one, each with the number /load knows it by."""
+    try:
+        chats = list_chats(20)
+    except Exception:
+        return []
+    return [dict(c, n=i) for i, c in enumerate(chats, 1) if c.get("id") != s.get("id")][:n]
+
+
 def banner(be, s):
     if TUI:
-        try:
-            recent = [c for c in list_chats(4) if c.get("id") != s.get("id")][:3]
-        except Exception:
-            recent = []
+        recent = recent_chats(s)
         TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION,
                       "recent": recent, "projects": project_names()},
                      lambda: {"providers": be.ready(), "engines": be.engines(), "phone": phone_brief()})
         return
     if RICH and con.is_terminal:
-        try:
-            recent = [c for c in list_chats(4) if c.get("id") != s.get("id")][:3]
-        except Exception:
-            recent = []
+        recent = recent_chats(s)
         info = {"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION, "recent": recent,
                 "projects": project_names()}
 
@@ -2321,8 +2325,14 @@ def handle(be, s, line):
                       f"{c.get('messages', 0)} messages · {c.get('source') or 'web'}[/dim]")
         if chats:
             con.print("[dim]  /load <number> to reopen one; chats from the web app are here too[/dim]")
-    elif cmd == "/load":
+    elif cmd in ("/load", "/resume"):
         chats = _store().list_chats(20, project=s.get("project")) if s.get("project") else list_chats(20)
+        if cmd == "/resume":                     # the newest chat that is not this one
+            other = [i for i, c in enumerate(chats, 1) if c.get("id") != s.get("id")]
+            if not other:
+                con.print("[mute]no earlier chat to pick up yet[/mute]")
+                return
+            arg = str(other[0])
         if not arg.isdigit() or not 1 <= int(arg) <= len(chats):
             con.print("[warn]/load <number from /history>[/warn]")
             return

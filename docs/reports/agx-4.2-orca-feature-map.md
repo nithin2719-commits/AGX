@@ -112,7 +112,7 @@ Each stage ends with tests, the UI for it in the same look, and a report. Nothin
 | 3c bundles | export skills + MCP setup (secret values and trust marks left out); import previews first, applies only on request, never trusted, existing items only replaced when asked (their secrets kept) | `agx_env/core/bundle.py`, System tab, `agx bundle` | `test_bundle.py`, `test_web_bundle.py` |
 | 3f ultrawork | worker mode: plan, do each step, prove it with a check that really ran code, one retry, then verify the diff against the goal; "passed, not proven" when no check ran | `agx_env/agents/ultrawork.py`, `worker_main.py --ultrawork`, Workers page checkbox, `agx workers run --ultrawork` | `test_ultrawork.py` |
 | Voice sphere (web) | canvas globe of dust: ~900 points, loose dust, per-state colour and motion; level is the microphone while listening and the speaker's output (Web Audio analyser) while speaking; steady pulse, labelled as such, when the browser's own voice cannot be measured; Expand fills the window; reduced motion paints once | `web/app.js` `VSPHERE`, `web/app.css` | `test_web_sphere.py` |
-| Dust sphere (TUI) | braille-dot sphere at the bottom right while a reply is worked on (windows of 128 x 24 or more); thinking = amber twist, tool = violet, writing swells with characters per second actually arriving | `agxui.DustSphere`, `agxtui.py` | `test_agxtui.py` |
+| Dust sphere (TUI) | removed from the chat screen in 4.2.0 (see below); the voice screen keeps it as a globe | `agxui.DustSphere`, `agxtui.py` | `test_agxtui.py`, `test_tui_voice.py` |
 
 ### Not verified or not built
 - Ultrawork has only run against a scripted model. How well a real model plans and checks is unmeasured.
@@ -120,3 +120,14 @@ Each stage ends with tests, the UI for it in the same look, and a report. Nothin
 - The sphere's speaking level needs the audio to be playable through Web Audio; if the browser refuses, it pulses steadily. A real microphone and a real speaker were not used: tests give the sphere levels directly.
 - The TUI has no voice, so its sphere follows the reply, not sound.
 - Stage 4 (device pairing) is not built: it needs a security design and your accounts.
+
+## 4.2.0 UI pass (2026-12-19): installed, then polished
+Installed into `~/agent-team` with your approval (local branch `live/agx-4.2`; backup branch `backup/pre-4.2-install` and `~/agx-backups/2026-12-19-pre-4.2`). Then, from your feedback:
+
+| What you said | What changed |
+|---|---|
+| "TUI looks shit, make it proper like before" | The braille blob that floated over the chat while a reply was written is gone: the chat screen is the old one again. The sphere lives only in `/voice`, now drawn as a dotted globe (five parallels, twelve meridians, a dim back half, dust drifting off) because loose dots read as noise at terminal sizes. Version reads 4.2.0. |
+| "it should show the last chats, it is not showing" | Terminal welcome card: "Pick up where you left off", five chats numbered as `/load` knows them, with where (terminal, web, WhatsApp, Telegram) and when; `/resume` reopens the last one. Web home: the last three chats under the quick actions, one tap to open. Phone chats (titled by their first "hi") are named by the latest thing you asked in them, in both places and in the sidebar search. The assistant's own prompt now lists the six newest chats, so "what were we doing?" has an answer; `search_chats` finds what was said in them. |
+| "cook the UI" (Alt+H) | Workers: the slow mode is a switch beside its explanation (the checkbox had been stretched across the row), a wrong repository is said under its field instead of as a page headline, and the empty page explains the three steps. Command Center: plain words instead of debug output (`Live`, `Local only · GPU 0.5 of 8 GB`, "Reads only / Edits files / Runs commands / Not run yet", "resting after errors, back in 30 s" instead of `circuit=open`), sentence-case buttons, idle agents no longer show a green dot. Sidebar headings in the text face. From Emil Kowalski's notes (the reference repo you gave): controls dip slightly when pressed, a stronger ease-out curve, dates instead of "40 d ago" after a week. Live voice button is a dotted sphere icon. |
+
+Tests: `tests/test_recent_chats.py` (8), `tests/test_web_recent.py` (3); the TUI orb tests became one test that keeps the chat screen free of it.

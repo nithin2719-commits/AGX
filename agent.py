@@ -1476,8 +1476,11 @@ def list_chats(limit=60, project=None):
                     c = json.load(f)
                 if project and c.get("project") != _pslug(project):
                     continue
+                asked = [m for m in c.get("log", []) if m.get("role") == "user"]
+                last = next((m.get("content") for m in reversed(asked) if isinstance(m.get("content"), str)
+                             and m.get("content").strip()), "")
                 out.append({k: c.get(k) for k in ("id", "title", "at", "source", "model", "project")} |
-                           {"messages": sum(1 for m in c.get("log", []) if m.get("role") == "user")})
+                           {"messages": len(asked), "last": " ".join(last.split())[:160]})
             except (OSError, ValueError):
                 continue
     return sorted(out, key=lambda c: c.get("at") or 0, reverse=True)[:limit]
@@ -1668,7 +1671,32 @@ def system_prompt(cwd=None, tools=()):
                 break
     if mem:
         lines.append("What you remember about the user:\n" + "\n".join(f"- {m}" for m in mem))
+    if "search_chats" in tools:
+        recent = recent_chat_lines()
+        if recent:
+            lines.append("The user's most recent chats (newest first; search_chats finds what was said in them):\n"
+                         + "\n".join(recent))
     return "\n".join(lines)
+
+
+def chat_label(c):
+    """What a chat is about, in a few words: its title, or for a running phone chat (titled by its first
+    message, like "hi") the latest thing the user asked in it."""
+    title = " ".join((c.get("title") or "").split())
+    last = c.get("last") or ""
+    if last and (c.get("source") in ("whatsapp", "telegram") or len(title) <= 4):
+        return last
+    return title or last or "untitled"
+
+
+def recent_chat_lines(n=6):
+    """A few lines on the latest chats, so "what were we doing?" has an answer without a search."""
+    out = []
+    for c in list_chats(n):
+        when = time.strftime("%d %b %H:%M", time.localtime((c.get("at") or 0) / 1000))
+        where = {"cli": "terminal", "whatsapp": "WhatsApp", "telegram": "Telegram"}.get(c.get("source"), "web")
+        out.append(f"- {when}, {where}: {chat_label(c)[:90]}")
+    return out
 
 
 def tool_models(quick=False):

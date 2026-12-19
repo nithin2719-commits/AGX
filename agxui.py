@@ -255,11 +255,42 @@ TIPS = [("/img", "draw a picture"), ("/see", "ask about an image"), ("/project",
 
 
 def _ago(at):
+    """How long ago, for the last week; after that the date, which reads better than "40d ago"."""
     s = max(0, time.time() - (at or 0) / 1000)
+    if s >= 7 * 86400:
+        return time.strftime("%d %b", time.localtime((at or 0) / 1000)).lstrip("0")
     for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
         if s >= n:
             return f"{int(s // n)}{unit} ago"
     return "just now"
+
+
+SOURCE = {"cli": "terminal", "web": "web", "whatsapp": "WhatsApp", "telegram": "Telegram"}
+
+
+def _chat_label(c):
+    """A phone chat runs on and is titled by its first message ("hi"): the latest thing asked says more."""
+    title = " ".join((c.get("title") or "").split())
+    last = c.get("last") or ""
+    if last and (c.get("source") in ("whatsapp", "telegram") or len(title) <= 4):
+        return last
+    return title or last or "untitled"
+
+
+def recent_rows(recent, width, n=5):
+    """Your last chats, numbered as /load knows them, so picking one up is one short command away."""
+    rows = []
+    for c in recent[:n]:
+        num = str(c.get("n") or len(rows) + 1)
+        meta = f"  {SOURCE.get(c.get('source'), c.get('source') or 'web')} · {_ago(c.get('at'))}"
+        room = max(12, width - len(meta) - 6)
+        title = _chat_label(c)
+        title = title if len(title) <= room else title[:room - 1] + "…"
+        rows.append(Text.assemble((f"{num:>2} ", f"bold {BLUE}"), (title, FG2), (meta, DIM), overflow="ellipsis", no_wrap=True))
+    first = str(recent[0].get("n") or 1) if recent else "1"
+    rows.append(Text.assemble(("   /resume", FG2), (" picks up the last one · ", DIM), (f"/load {first}", FG2),
+                              (" any of these · ", DIM), ("/history", FG2), (" all", DIM), overflow="ellipsis", no_wrap=True))
+    return rows
 
 
 def pack(names, width):
@@ -340,12 +371,9 @@ def welcome_card(con, info, t=None, width=None):
     recent = info.get("recent") or []
     if recent:
         right.add_row(Text(""))
-        right.add_row(head("Recent"))
-        for c in recent[:3]:
-            title = (c.get("title") or "untitled").strip()
-            title = title if len(title) <= 60 else title[:59] + "…"
-            right.add_row(Text.assemble((title, FG2), ("  " + _ago(c.get("at")), DIM),
-                                        overflow="ellipsis", no_wrap=True))
+        right.add_row(head("Pick up where you left off"))
+        for row in recent_rows(recent, width - 43 if width >= 84 else width - 6):
+            right.add_row(row)
     title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
                           (f" {info['version']} " if info.get("version") else " ", MUTE))
     if width >= 84:
@@ -397,11 +425,9 @@ def home(info, t=None, idle=None, width=100):
     recent = info.get("recent") or []
     if recent:
         right.add_row(Text(""))
-        right.add_row(head("Recent"))
-        for c in recent[:3]:
-            title = (c.get("title") or "untitled").strip()
-            title = title if len(title) <= 56 else title[:55] + "…"
-            right.add_row(Text.assemble((title, FG2), ("  " + _ago(c.get("at")), DIM), overflow="ellipsis", no_wrap=True))
+        right.add_row(head("Pick up where you left off"))
+        for row in recent_rows(recent, cw - 47 if cw >= 84 else cw - 6):
+            right.add_row(row)
     title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
                           (f" {info['version']} " if info.get("version") else " ", MUTE))
     if cw >= 84:
@@ -982,13 +1008,28 @@ class DustSphere:
              "transcribing": (255, 194, 102)}
     BITS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))      # braille dot for (row in cell, column in cell)
 
-    def __init__(self, points=520, dust=60, seed=7):
+    def __init__(self, points=520, dust=60, seed=7, globe=False):
         import math, random
         self._m = math
         rnd = random.Random(seed)
         g = math.pi * (3 - math.sqrt(5))
+        self.globe = globe
         self.pts = []
-        for i in range(points):
+        if globe:
+            # a globe of dotted lines (five parallels, twelve meridians): it keeps its shape at terminal sizes, where
+            # loose dots read as noise. The fourth value is the latitude, so the voice ripples from pole to pole.
+            for lat in (-60, -30, 0, 30, 60):
+                f = math.radians(lat)
+                n = int(150 * math.cos(f)) + 24
+                for i in range(n):
+                    a = i / n * 6.283
+                    self.pts.append((math.cos(f) * math.cos(a), math.sin(f), math.cos(f) * math.sin(a), f))
+            for k in range(12):
+                a = k / 12 * 6.283
+                for i in range(61):                               # stop short of the poles, where they would crowd
+                    f = -1.31 + i / 60 * 2.62
+                    self.pts.append((math.cos(f) * math.cos(a), math.sin(f), math.cos(f) * math.sin(a), f))
+        for i in range(0 if globe else points):
             y = 1 - 2 * (i + .5) / points
             r = math.sqrt(1 - y * y)
             self.pts.append((math.cos(i * g) * r, y, math.sin(i * g) * r, rnd.random() * 6.283))
@@ -1015,7 +1056,10 @@ class DustSphere:
             if think:
                 tw = m.sin(t * 1.4) * y * 1.1
                 x, z = x * m.cos(tw) - z * m.sin(tw), x * m.sin(tw) + z * m.cos(tw)
-            sw = 1 + level * .26 * m.sin(ph + t * (3 + level * 6)) * (.5 + .5 * m.sin(ph * 3.1)) + .025 * m.sin(t * 1.3 + ph)
+            if self.globe:                                         # breathe as a whole, a soft wave running through
+                sw = 1 + level * (.1 + .07 * m.sin(ph * 3 + t * 7)) + .015 * m.sin(t * 1.2)
+            else:
+                sw = 1 + level * .26 * m.sin(ph + t * (3 + level * 6)) * (.5 + .5 * m.sin(ph * 3.1)) + .025 * m.sin(t * 1.3 + ph)
             x, y, z = x * sw, y * sw, z * sw
             X, Z0 = x * cy + z * sy, -x * sy + z * cy
             plot(X, y * cx_ - Z0 * sx, y * sx + Z0 * cx_, 0.0)
