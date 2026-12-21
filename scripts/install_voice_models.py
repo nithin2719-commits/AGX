@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproducible AGX 3.1 local speech model installer, health checker, and warmup utility.
+"""Reproducible AGX local speech model installer, health checker, and warmup utility.
 
 Models are stored OUTSIDE the Git repository by default under:
     ~/.local/share/agx/models
@@ -209,6 +209,36 @@ def install_kokoro(mdir, variant="kokoro-v1.0.int8", offline=False):
     return {"model": variant, "model_path": m_path, "voices_path": v_path, "downloaded": dl_m or dl_v, "size_mb": mf["kokoro"][variant]["size_mb"]}
 
 
+def install_gpu_speech(mdir, offline=False):
+    """onnxruntime's CUDA build in a folder of its own beside the models, so that speech runs on an NVIDIA card. From PyPI, its
+    checksum checked. Delete the folder to undo it."""
+    import zipfile
+    dest = os.path.join(os.path.dirname(mdir.rstrip("/\\")), "runtime", "onnxruntime-gpu-cp%d%d" % sys.version_info[:2])
+    if os.path.isdir(os.path.join(dest, "onnxruntime")):
+        return {"path": dest, "downloaded": False}
+    if _is_offline_mode(offline):
+        raise RuntimeError("Offline mode is active; refusing to download onnxruntime-gpu")
+    with urllib.request.urlopen("https://pypi.org/pypi/onnxruntime-gpu/json", timeout=30) as r:
+        files = json.load(r)["urls"]
+    tag, plat = "cp%d%d" % sys.version_info[:2], "win_amd64" if os.name == "nt" else "manylinux"
+    arch = "" if os.name == "nt" else "x86_64" if os.uname().machine == "x86_64" else "aarch64"
+    pick = next((f for f in files if f["filename"].endswith(".whl") and f"-{tag}-{tag}-" in f["filename"] and plat in f["filename"] and arch in f["filename"]), None)
+    if not pick:
+        raise RuntimeError(f"PyPI has no onnxruntime-gpu for Python {tag} on this system")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    whl = os.path.join(os.path.dirname(dest), pick["filename"])
+    print(f"downloading {pick['filename']} ({pick['size'] // 10**6} MB)…", flush=True)
+    _download_file(pick["url"], whl, offline=offline)
+    if _sha256(whl) != pick["digests"]["sha256"]:
+        os.remove(whl)
+        raise RuntimeError("the download does not match PyPI's checksum; nothing was installed")
+    with zipfile.ZipFile(whl) as z:
+        z.extractall(dest + ".part")
+    os.replace(dest + ".part", dest)
+    os.remove(whl)
+    return {"path": dest, "downloaded": True}
+
+
 def check_deployment(mdir):
     preload_cuda_libs()
     pkgs = {p: importlib.util.find_spec(p) is not None for p in ("faster_whisper", "ctranslate2", "kokoro_onnx", "soundfile", "onnxruntime")}
@@ -318,10 +348,11 @@ def warmup_and_self_test(mdir, whisper_key="small.en", kokoro_variant="kokoro-v1
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Install, check, warm up, or uninstall AGX 3.1 voice models")
+    ap = argparse.ArgumentParser(description="Install, check, warm up, or uninstall AGX voice models")
     ap.add_argument("--models-dir", default=None, help=f"External model directory (default: {DEFAULT_MODELS_DIR})")
     ap.add_argument("--whisper", default="small.en", help="Comma-separated Whisper profiles to install (small.en,medium.en,large-v3)")
-    ap.add_argument("--kokoro", default="kokoro-v1.0.int8", help="Kokoro variant: kokoro-v1.0.int8 or kokoro-v1.0")
+    ap.add_argument("--kokoro", default="kokoro-v1.0", help="Kokoro variant: kokoro-v1.0 (310 MB, speaks about 4 times faster) or kokoro-v1.0.int8 (88 MB)")
+    ap.add_argument("--gpu-speech", action="store_true", help="Also fetch onnxruntime's CUDA build (about 250 MB), so speech runs on an NVIDIA card")
     ap.add_argument("--check", action="store_true", help="Inspect packages, CUDA, and installed models")
     ap.add_argument("--download", action="store_true", help="Download missing models without redownloading existing files")
     ap.add_argument("--warmup", action="store_true", help="Warm up and self-test STT/TTS inference")
@@ -346,10 +377,11 @@ def main():
         try:
             w_res = [install_whisper(mdir, k.strip(), offline=offline) for k in args.whisper.split(",") if k.strip()]
             k_res = install_kokoro(mdir, variant=args.kokoro, offline=offline)
+            g_res = install_gpu_speech(mdir, offline=offline) if args.gpu_speech else None
         except Exception as e:
             print(json.dumps({"ok": False, "error": str(e), "models_dir": mdir, "offline": offline}, indent=2), file=sys.stderr)
             return 1
-        out["installed"] = {"whisper": w_res, "kokoro": k_res}
+        out["installed"] = {"whisper": w_res, "kokoro": k_res, **({"gpu_speech": g_res} if g_res else {})}
     if args.check or not (args.download or args.warmup):
         out["status"] = check_deployment(mdir)
     if args.warmup:

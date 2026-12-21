@@ -1,7 +1,7 @@
 # AGX OpenAI-Compatible API Examples
 
 Clients demonstrating how to interact with the AGX `/v1` OpenAI-compatible API.
-Each client resolves authentication tokens from `AGX_TOKEN` or `~/agent-team/state/token`, and the base URL from `AGX_URL` (default `http://127.0.0.1:8765`).
+Each client resolves authentication tokens from `AGX_TOKEN` or `state/token` in the AGX folder, and the base URL from `AGX_URL` (default `http://127.0.0.1:8765`).
 
 ## Prerequisites
 

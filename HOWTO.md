@@ -1,243 +1,151 @@
-# AGX — the short version
+# HOWTO
 
-## In the terminal
+The everyday things. Everything here works the same in the browser (`http://localhost:8765`), in the terminal (`agx`)
+and mostly on your phone.
 
-    agx                         # chat (Enter sends, Alt+Enter new line, / commands)
-    agx -c                      # carry on the last chat
-    agx "question"              # one answer; cat file | agx "explain" adds the file
-    agx img "a fox in snow" --wide      # draws right in kitty
-    agx see shot.png "what is wrong?"   # ask about a picture
-    agx models · agx status · agx gallery · agx api · agx crew
+- [Start and stop](#start-and-stop)
+- [Ask, code, draw](#ask-code-draw)
+- [Projects, routines, watchers](#projects-routines-watchers)
+- [On your phone](#on-your-phone)
+- [Workers: agents in their own copy of a repository](#workers)
+- [The crew: two agents that keep going](#the-crew)
+- [Updating, and when something is off](#updating-and-when-something-is-off)
 
-Inside the chat: `/img` draws, `/see` and `/attach` take a picture (or drop the
-file into the window), `/model code` switches (Tab completes names), `/retry`,
-`/copy`, `/save`, `/history` and `/load` do what they say, Ctrl+C clears
-the box and twice quits. Full guide: `docs/TERMINAL.md`.
+## Start and stop
 
-## Every session, one command
+```bash
+agx up          # start the dashboard, and whatever else is set up
+agx down        # stop everything, running agents included
+agx restart
+agx status      # which providers, models and picture engines are ready
+```
 
-    bash ~/agent-team/up.sh
+With systemd the dashboard starts by itself when you log in; the installer sets that up.
 
-Starts the dashboard, the pixel office and the graph memory (only what is not
-already running) and prints the links. Run it any time; it is safe to repeat.
+## Ask, code, draw
 
----
+```bash
+agx                                      # chat in the terminal
+agx -c                                   # carry on the last chat
+agx "why does this fail?" < error.log    # one question, with a file
+git diff | agx "review this"
+agx exec --auto "add tests for cart.py"  # one coding job without questions
+agx img "a fox in snow" -a 16:9
+agx see shot.png "what is wrong here?"
+```
 
-## The three things you look at
+Inside a chat:
 
-| What | Where | Shows |
-|---|---|---|
-| **Dashboard** | http://localhost:8765 | chat, image mode, gallery, API page, and the crew (plans, tasks, meetings, logs, buttons) |
-| **Pixel office** | click "Pixel Office" on the panel | Claude and agy as characters at desks |
-| **Graph memory** | http://localhost:7474 | facts and commits (user neo4j; password in `state/neo4j.pass`) |
-
-Always open the pixel office from the **panel button** — the token changes on
-every restart, so a bookmarked URL goes stale.
-
----
-
-## Doing work
-
-The Operations tab opens with a sentence saying what the crew is doing, your
-focus note, and the whole-team buttons: **Auto cycle** (meet where work ran out,
-then work), **Run team**, **Pixel office**, **Add project** and **Stop everything**
-(kills every agent and turns off the timers).
-
-Below it, pick a project from the list on the left (on a phone, tap it; **All
-projects** goes back). Its page has:
-
-| Button | Meaning |
+| | |
 |---|---|
-| **Claude** / **agy** | that agent does one task now |
-| **Both** | both agents, taking turns on the project |
-| **Meeting** | both agents discuss and agree the next tasks (10-20 min) |
-| **Stop** | stop that project's agents |
-| **Add** | type a task straight into the backlog |
-| **Plan** tab, **Edit plan** | what you want them to do; **Save plan** to keep it |
-| **Tasks** tab | every task, done, in progress and waiting |
-| **Ask** tab | ask Claude or agy about the project, or **What happened?** to read the logs |
-| **Details** tab | meeting transcripts, work logs, recent commits |
-| **Build graph** / **View graph** | rebuild or open the code knowledge graph |
-| **Commit** / **Push** | commit what the agents left, publish the branch (asks first) |
+| `/` | every command, with a short explanation |
+| Shift+Tab | how much AGX may do alone: **ask**, **auto** or **plan** |
+| `@file` | attach a file; dropping it into the window works too |
+| `!command` | run a command yourself, with your own rights |
+| `/undo` | take back AGX's last change to a file |
+| `/model code` | pick a kind of work, a size or an exact model |
+| Esc | stop an answer |
+| Ctrl+O | show everything a folded card holds |
 
-Typed text, draft plans and the conversation survive the page's refresh and
-switching between projects.
+Every chat is saved, wherever you started it. In the browser they are in the sidebar; in the terminal `/history` lists
+them and `/load 2` opens one.
 
-Same thing from the terminal:
+## Projects, routines, watchers
 
-    bash ~/agent-team/team.sh                    # both agents, one round
-    bash ~/agent-team/meet.sh <project-path>     # planning meeting
-    bash ~/agent-team/stop.sh                    # stop everything
+A **project** keeps a goal, notes, files and chats together:
 
----
+```bash
+agx project thesis "Finish chapter 3 by March"
+```
 
-## Choosing what they work on
+A **routine** does something on a schedule, a **watcher** when files appear or change in a folder. The dashboard has to
+be running for both.
 
-    bash ~/agent-team/focus.sh SignFlow    # only SignFlow
-    bash ~/agent-team/focus.sh all         # every project
-    bash ~/agent-team/focus.sh             # show what is active
+```bash
+agx routine add news "weekdays at 8am" "What changed in Python this week? Five lines."
+agx watch add invoices ~/Downloads "Name the sender, the amount and the due date" --new --glob '*.pdf'
+agx routines
+agx watchers
+```
 
-Paused projects stay registered - they are just skipped.
+More in [docs/ROUTINES.md](docs/ROUTINES.md).
 
----
+## On your phone
 
-## Adding a project
+**The whole app, over Tailscale.** The dashboard listens on your computer only. Tailscale brings it to your own devices
+over HTTPS and nowhere else:
 
-    bash ~/agent-team/add-project.sh /path/to/project    # must be a git repo
-    nano /path/to/project/.agent-team/PLAN.md            # tell them what you want
-    bash ~/agent-team/build-graph.sh /path/to/project    # optional: code graph
+```bash
+sudo tailscale up              # once, if Tailscale is not connected yet
+bash tailnet.sh on             # in the AGX folder: serve https://<computer>.<tailnet>.ts.net
+bash tailnet.sh link           # the address, the token, and a link that signs you in with one tap
+bash tailnet.sh off
+```
 
-Put it on its own branch first so your `main` stays clean:
+The sign-in link contains the token, so open it only on your own devices. If `tailnet.sh on` says access denied, run
+`sudo tailscale set --operator=$USER` once. To sign out every device, delete `state/token` and restart AGX.
 
-    git -C /path/to/project checkout -b agent-work
+**Telegram or WhatsApp.** Write to AGX like to a friend: [Telegram](docs/TELEGRAM.md) takes two minutes,
+[WhatsApp](docs/WHATSAPP.md) links like WhatsApp Web. Only chats you have paired get an answer. Running commands on your
+computer from there is off until you turn it on, and then every command waits for your yes.
 
----
+**Carry on a terminal session.** `/rc` in a running `agx` lets you follow it and answer its questions from the phone:
+[docs/REMOTE.md](docs/REMOTE.md).
 
-## The normal loop
+## Workers
 
-1. `bash ~/agent-team/up.sh`
-2. Write what you want in **✎ Plan**
-3. Hit **💬 Meeting** — Claude and agy argue and agree a task list
-4. Hit **▶ Claude** and **▶ agy** — or let the timers do it
-5. Watch the pixel office, read the meeting transcript on the card
-6. Review their commits: `git -C <project> log --oneline`
+A worker is an agent with one task and its own copy (a git worktree) of a repository. Several can work at the same
+time, and nothing changes in your files until you press **Keep**.
 
----
+```bash
+agx workers run "add a dark mode" "write tests for the cart" --repo ~/code/shop
+agx workers list
+agx workers diff <branch>       # what it changed
+git merge <branch>              # keep it, or:
+agx workers remove <branch>
+```
 
-## The dashboard
+The **Workers** page in the browser shows the same with live progress. Other command-line agents can be workers too,
+for example `claude -p {task}`.
 
-http://localhost:8765 opens on a chat, like any AI assistant. The sidebar holds
-everything else: **New chat**, **Crew** (the whole team at a glance), the two
-**agents** and what each is doing, your **projects** (a green pulse means an
-agent is working there), your saved **chats**, and **Models & keys**.
+## The crew
 
-- **Crew**: what the agents are doing right now, the team buttons (Auto cycle,
-  Run team, Pixel office, Add project, Agent models, Stop all), your focus note,
-  totals, every waiting task and recent activity.
-- **A project** opens as a conversation with its agents: the recent work they
-  logged, who is working now, and a box at the bottom to **Ask** Claude or agy
-  about the project, or switch to **Add task** to put one on the backlog.
-  **What happened?** reads the logs and explains. The panel on the right (the
-  **Work** tab on a phone) has progress, tasks, the plan editor, the repository
-  with commit and push, meetings, logs and the code graph. The buttons at the
-  top run Claude, agy or both, hold a meeting, or stop.
+The crew is for repositories you want to move forward while you do something else. Two coding agents (the `claude` and
+`agy` command-line tools, with your own subscriptions) meet to plan, share a task list, and commit small pieces of work.
 
-## The chat
+```bash
+bash add-project.sh ~/code/shop      # it has to be a git repository
+nano ~/code/shop/.agent-team/PLAN.md # what you want from them
+```
 
-A private chat for yourself, on the free models, without spending Claude or
-agy quota. Chats are saved in this browser only; drawn images are kept on the
-server and stay in the chat.
+Then use the **Crew** page: **Meeting** lets them agree on the next tasks, **Run** does one task each, **Auto cycle**
+does both. Put the repository on a branch of its own first (`git checkout -b agent-work`), and read what they commit.
 
-- **Chat / Image** switch in the box. In **Image** mode Enter draws; the menu
-  picks the engine (FLUX.2 klein fast, FLUX.1 dev detailed, Pollinations with
-  no key) and the shape, and can enhance the prompt first. Attach a picture in
-  Image mode to **remix** it. Each picture has Save, Vary, Remix, Ask about it
-  and Prompt; `/img …` works in Chat mode too. All pictures land in **Images**.
-- **Esc** (or the square send button) stops a reply; the last reply has
-  **Retry** and your last message has **Edit**.
+What they may do:
 
-- **Pick what you're working on** with the chips under an empty chat, or the
-  model button in the box: Code, Reasoning, Images, Cyber / CTF, Quick or
-  Writing. AGX uses the model made for that work; the menu names the model and
-  why. **Cyber / CTF** stays on a local Ollama model first, so nothing about a
-  target leaves the machine.
-- **Auto** instead lets you choose the size — **Small / Big / Vision** — in the
-  same menu, and AGX picks the best free model for it. Every reply names the
-  model that wrote it, as `model via provider`.
-- **Pick an exact model** (or Models & keys) lists every model each provider
-  with a working key offers, to pin one instead of the task pick. A model that
-  is not answering is marked and skipped.
-- **Attach image** (the + in the box, or paste one) and ask about it. Images
-  always go to a vision model, the same as `python3 router.py see <image>`.
-- Press **Enter** to send and **Shift+Enter** for a new line. An HTML or SVG
-  code block in a reply gets **Preview** to run it in a sandbox.
-- **Models and keys**: open a provider, paste its key and press **Save key**. It
-  is written to `config.env` (mode 600) and never shown in the browser again.
-  **Test** makes one tiny call and lists the model it would use for each size.
-  With no keys at all, chat runs on OpenCode Zen's nine free models (through
-  the opencode CLI), OVHcloud and Ollama. AGX remembers how fast each model
-  starts and skips slow ones, so replies usually start within a second. Keyed
-  providers: NVIDIA NIM (free — Nemotron 3 Ultra/Super, Qwen3 Coder, FLUX), OpenRouter
-  (free tier), GitHub Models (free GPT-4.1, DeepSeek, Llama with a GitHub
-  token), Hugging Face (100+ models), ChatAnywhere (free GPT proxy), Google
-  Gemini, Z.ai, Groq, Cerebras and Mistral.
-- **Image engines** in Models & keys shows which engines are ready. Ollama
-  refuses image models over its API, so it is never one of them.
-- **API & terminal** in the sidebar shows the OpenAI-compatible endpoint
-  (`http://localhost:8765/v1`), the key to use (the dashboard token) and
-  copy-paste examples for curl, Python, JavaScript, `agx` and opencode.
+- **Claude** runs with a fixed list of allowed tools ([`permissions.sh`](permissions.sh)): read and edit files in the
+  project, `git status`, `diff`, `add`, `commit` and `log`, and the project's test command. Everything else is refused.
+- **agy** has no such list and runs without permission checks. Point it only at a branch you can throw away.
+- The test command is guessed from the project. To set it, write one line into `.agent-team/test-command`.
 
----
+To let them work on a schedule, install the timers (from the AGX folder):
 
-## From your phone (Tailscale)
+```bash
+mkdir -p ~/.config/systemd/user
+for u in systemd/agent-{claude,agy,cycle}.*; do sed "s|%h/agent-team|$PWD|" "$u" > ~/.config/systemd/user/"${u##*/}"; done
+systemctl --user daemon-reload
+systemctl --user enable --now agent-cycle.timer
+```
 
-The dashboard only listens on this machine. Tailscale publishes it over HTTPS
-to your own devices, nowhere else.
+## Updating, and when something is off
 
-    sudo tailscale up                       # once, if Tailscale is not connected
-    bash ~/agent-team/tailnet.sh on         # serve https://<machine>.<tailnet>.ts.net
-    bash ~/agent-team/tailnet.sh link       # the address, the token, a one-tap sign-in link
-    bash ~/agent-team/tailnet.sh off        # stop serving it
+```bash
+agx upgrade            # the newest version, then a restart; --check only looks
+agx diagnose           # what works here and what is missing
+bash health.sh         # what is running
+```
 
-Each device signs in once with the token (the sign-in link does it in one tap;
-it contains the token, so open it only on your own devices). If `tailnet.sh on`
-says access denied, allow your user once with
-`sudo tailscale set --operator=$USER`. If it asks you to enable HTTPS, open the
-link it prints, then run it again.
-
-To sign every device out, make a new token:
-
-    rm ~/agent-team/state/token && systemctl --user restart agent-dashboard.service
-
----
-
-## What the agents are allowed to do
-
-- **Claude** runs with a fixed list of allowed tools (`permissions.sh`), not with
-  permission checks skipped. A worker may read and edit files inside the
-  project, run `git status/diff/add/commit/log`, and run the project's test
-  command. A meeting may only read and run `git log/diff/show`. Everything else
-  - `rm`, `git push`, `git reset`, network tools, files outside the project -
-  is refused.
-- The test command is guessed from the repo (`package.json`, `Cargo.toml`,
-  `go.mod`, pytest config, a Makefile `test:` target). Set it yourself by
-  writing one line to `<project>/.agent-team/test-command`, e.g. `npm run test:unit`.
-- **agy** has no allowlist option, so it still runs with
-  `--dangerously-skip-permissions`. Point it only at projects on a branch you
-  can throw away.
-
----
-
-## The dashboard token
-
-`state/token` (mode 600) is made the first time the dashboard starts. The page
-sends it with every button press, so another website open in your browser
-cannot press buttons for you. The dashboard also refuses requests addressed to
-any name but `localhost`, `127.0.0.1` or your tailnet name.
-
----
-
-## If something looks stuck
-
-    bash ~/agent-team/health.sh     # what is up and what is down
-    bash ~/agent-team/stop.sh       # stop all agents (force-kills if needed)
-    bash ~/agent-team/up.sh         # bring the services back
-
-Agents print nothing while thinking. A quiet terminal for a few minutes is
-normal, not a hang. `health.sh` is the honest answer.
-
----
-
-## Make it survive reboots (do this once)
-
-    cp ~/agent-team/systemd/*.service ~/agent-team/systemd/*.timer ~/.config/systemd/user/
-    systemctl --user daemon-reload
-    systemctl --user enable --now agent-dashboard.service agent-pixel.service
-    systemctl --user enable --now agent-claude.timer agent-agy.timer
-
-Until you do this, the dashboard and pixel office die whenever the shell that
-started them exits - which is why they keep disappearing.
-
-After updating AGX, restart the dashboard so it picks up the change:
-
-    systemctl --user restart agent-dashboard.service
+- **No model answers**: `agx key` shows which keys are set, `agx status` what is ready. Free tiers have limits; another
+  key helps most.
+- **The page does not open**: `agx restart`, then `journalctl --user -u agent-dashboard -n 30`.
+- More in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).

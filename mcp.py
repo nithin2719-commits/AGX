@@ -20,9 +20,15 @@ CATALOG = os.path.join(BASE, "mcp-catalog.json")
 def catalog():
     try:
         with open(CATALOG, encoding="utf-8") as f:
-            return json.load(f)
+            found = json.load(f)
     except Exception:
         return {}
+    for item in found.values():                          # a project's .mcp.json needs whole paths, not ~
+        srv = item.get("server") or {}
+        if srv.get("command"):
+            srv["command"] = os.path.expanduser(srv["command"])
+        srv["args"] = [os.path.expanduser(a) for a in srv.get("args") or []]
+    return found
 
 
 def proj_mcp(proj):

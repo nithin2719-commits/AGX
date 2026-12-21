@@ -203,10 +203,13 @@ def list_all():
 
 TEMPLATES = [
     {"id": "ai-trend-brief", "name": "AI & Agent Radar", "schedule": "every day at 8am",
+     "about": "New agent, MCP and local-model tools from Hacker News, GitHub and arXiv, with links.",
      "prompt": "Use trend_watch with keywords=['agent','mcp','llm','localai','ollama'] across sources=['hn','github','arxiv-ai']. Summarize top new tools and releases with links."},
     {"id": "cve-ctf-watch", "name": "Security & CVE Digest", "schedule": "every day at 9am",
+     "about": "The last day's serious CVEs, and what people say about Linux, Chrome and OpenSSL.",
      "prompt": "Use trend_watch with keywords=['cve','exploit','linux','kernel','chrome','openssl'] across sources=['hn'] and web_search for critical CVEs published in the last 24 hours."},
     {"id": "github-radar", "name": "GitHub Trending Radar", "schedule": "weekdays at 18:00",
+     "about": "Open-source projects people are starring in voice, Hyprland, Python and MCP.",
      "prompt": "Use trend_watch with keywords=['voice','hyprland','python','mcp'] and sources=['github']. Highlight notable open-source projects."},
 ]
 

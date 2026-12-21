@@ -1,4 +1,4 @@
-# AGX 4.0 on Arch Linux
+# AGX on Arch Linux
 
 ## System Dependencies
 Recommended `pacman` packages (`installers/arch/requirements-arch.txt`):

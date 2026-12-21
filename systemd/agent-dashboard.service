@@ -4,8 +4,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/nithin/agent-team
-ExecStart=/home/nithin/agent-team/.venv/bin/python /home/nithin/agent-team/dashboard.py
+WorkingDirectory=%h/agent-team
+ExecStart=%h/agent-team/.venv/bin/python %h/agent-team/dashboard.py
 Restart=on-failure
 RestartSec=10
 

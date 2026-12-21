@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AGX 4.0 Installer for Ubuntu LTS (22.04 / 24.04+, PEP 668 venv-isolated, preserves user data)
+# AGX Installer for Ubuntu LTS (22.04 / 24.04+, PEP 668 venv-isolated, preserves user data)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -100,4 +100,4 @@ else
 fi
 
 AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/agx.py" diagnose >/dev/null
-echo "[agx-ubuntu] AGX 4.0 Ubuntu LTS setup verified. Launch with: $ROOT/agx up"
+echo "[agx-ubuntu] AGX Ubuntu LTS setup verified. Launch with: $ROOT/agx up"

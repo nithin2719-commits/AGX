@@ -4,11 +4,11 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/home/nithin/.local/bin/pixel-agents --port 8790
+ExecStart=%h/.local/bin/pixel-agents --port 8790
 Restart=on-failure
 RestartSec=10
-StandardOutput=append:/home/nithin/agent-team/logs/pixel-agents.log
-StandardError=append:/home/nithin/agent-team/logs/pixel-agents.log
+StandardOutput=append:%h/agent-team/logs/pixel-agents.log
+StandardError=append:%h/agent-team/logs/pixel-agents.log
 
 [Install]
 WantedBy=default.target

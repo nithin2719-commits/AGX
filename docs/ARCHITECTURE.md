@@ -578,9 +578,9 @@ Browser (app.js)         dashboard.py          workspace.py            images.py
 
 ---
 
-## AGX 4.0 Modular Layer Architecture (`agx_env/`)
+## AGX Modular Layer Architecture (`agx_env/`)
 
-AGX 4.0 introduces clean cross-platform architectural layers under `agx_env/` while keeping root `.py` entrypoints 100% compatible as thin facades/delegates:
+AGX introduces clean cross-platform architectural layers under `agx_env/` while keeping root `.py` entrypoints 100% compatible as thin facades/delegates:
 
 ```
 +-----------------------------------------------------------------------+

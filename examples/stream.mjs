@@ -2,19 +2,19 @@
 // Chat streaming client for AGX using native fetch and manual SSE parsing.
 
 import fs from 'node:fs';
-import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 // Resolve authentication token
 let token = process.env.AGX_TOKEN;
 if (!token) {
-  const tokenPath = path.join(os.homedir(), 'agent-team', 'state', 'token');
+  const tokenPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'state', 'token');
   if (fs.existsSync(tokenPath)) {
     token = fs.readFileSync(tokenPath, 'utf8').trim();
   }
 }
 if (!token) {
-  console.error('Error: AGX token not found. Set AGX_TOKEN or create ~/agent-team/state/token.');
+  console.error('Error: AGX token not found. Start the dashboard once (agx up), or set AGX_TOKEN.');
   process.exit(1);
 }
 

@@ -4,27 +4,33 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:                       # a newer push replaces the run of an older one
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   linux-unit-and-lint:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false             # one Python version failing says nothing about the others
       matrix:
         python: ["3.10", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install runtime and browser test dependencies
         run: pip install rich prompt_toolkit pillow playwright build setuptools wheel
       - name: Byte-compile modules
         run: python -m py_compile *.py scripts/*.py agx_env/*.py agx_env/*/*.py
-      - name: Full offline unit and security suite
+      - name: Every test, each file in its own process
         env:
           AGX_CHROMIUM: google-chrome
-        run: |
-          python -m unittest discover -s tests -t . -v
-          python -m unittest discover -s tests/agx4 -t . -v
+        run: python scripts/run_tests.py -j 3
       - name: Wheel and sdist from a clean export, clean-venv install, CLI and dashboard UI served
         # builds outside the checkout; installs each artifact (dependencies from PyPI) into a fresh
         # venv; runs agx --version/--help/diagnose/up/status/down from a neutral folder; checks the
@@ -42,8 +48,8 @@ jobs:
     # Windows 10 bare-metal desktop UIA/audio hardware requires a local Windows 10 host/VM runner.
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: PowerShell installer syntax & requirements probe
@@ -71,7 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:bookworm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Debian Bookworm packages
         run: |
           apt-get update
@@ -85,7 +91,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Ubuntu 24.04 packages
         run: |
           apt-get update
@@ -99,7 +105,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Arch base runtime packages
         run: pacman -Syu --noconfirm --needed python sqlite bubblewrap
       - name: Run Arch installer & offline core suite

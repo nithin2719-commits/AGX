@@ -401,6 +401,20 @@ GATEWAY = threading.Event()      # set while this process is connected to WhatsA
 BRIDGE = None                    # the running Bridge, for send_text/send_image
 
 
+def _trim_log(path, limit=1_000_000, keep=200_000):
+    """Keep the end of a log that has grown past the limit."""
+    try:
+        if os.path.getsize(path) <= limit:
+            return
+        with open(path, "rb") as f:
+            f.seek(-keep, os.SEEK_END)
+            tail = f.read().split(b"\n", 1)[-1]
+        with open(path, "wb") as f:
+            f.write(tail)
+    except OSError:
+        pass
+
+
 class Bridge:
     """The Node helper as a subprocess: JSON events in on stdout, JSON ops out
     on stdin. One per gateway."""
@@ -417,6 +431,8 @@ class Bridge:
 
     def start(self):
         node = shutil.which("node") or "node"
+        if self.logfile:
+            _trim_log(self.logfile)
         err = open(self.logfile, "a") if self.logfile else subprocess.DEVNULL
         self.proc = subprocess.Popen([node, BRIDGE_JS, AUTH_DIR], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=err, text=True, bufsize=1, cwd=WA_DIR,

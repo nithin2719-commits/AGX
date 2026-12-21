@@ -2,7 +2,7 @@
 
 The `agx` program is a command-line client for AGX. It provides a full-screen chat interface with local and free-tier cloud models, terminal image generation and editing, vision-based image inspection, agent crew status and task dispatch, and dashboard service control.
 
-<img src="assets/v3/tui-commands.png" alt="The agx input box with the slash-command menu open, listing /mode, /todo, /map, /img, /remix, /pc, /phone, and /voice" width="100%">
+<img src="assets/shots/tui-commands.webp" alt="The input box with the command list open: each command with a short explanation" width="100%">
 
 
 ## Installation and setup
@@ -18,27 +18,16 @@ bash install.sh
 The script performs the following setup steps:
 
 1. Verifies that `python3` is installed and is version 3.10 or newer.
-2. Checks for optional Python packages: `rich`, `prompt_toolkit`, and `Pillow` (`PIL`). If any are missing, it suggests installing them via `pip install --user rich prompt_toolkit pillow` or the system package manager.
+2. Looks for the terminal's packages (`rich`, `prompt_toolkit`, `pillow`). Where the system's Python lacks one, it makes `.venv` in the AGX folder and installs them there, so nothing is changed system-wide.
 3. Makes `agx` and `agx.py` executable, creates `~/.local/bin` if needed, and creates a symbolic link from `agx` to `~/.local/bin/agx`.
 4. Checks if `~/.local/bin` is in your `PATH` environment variable.
-5. If `systemd` is available on the system, installs a user unit file at `~/.config/systemd/user/agent-dashboard.service` configured to run `dashboard.py`. It reloads the systemd user daemon and enables and starts the service.
+5. If `systemd` is running for your user, installs a user unit file at `~/.config/systemd/user/agent-dashboard.service` configured to run `dashboard.py`. It reloads the systemd user daemon and enables and starts the service.
 6. Checks whether the `opencode` binary is present in `PATH` or at `~/.opencode/bin/opencode`.
-7. Checks `config.env` for configured provider API keys or tokens.
+7. Checks `config.env` for a provider key and says how to add one (`agx key nvidia`).
 
-### The agx wrapper script
+### The agx launcher
 
-The executable entry point `agx` is a Bash wrapper script that resolves its own location and executes `agx.py`:
-
-```bash
-#!/usr/bin/env bash
-here="$(dirname "$(readlink -f "$0")")"
-for py in /usr/bin/python3 python3; do
-  command -v "$py" >/dev/null 2>&1 && exec "$py" "$here/agx.py" "$@"
-done
-echo "agx: no python3 found" >&2; exit 1
-```
-
-When invoked through `~/.local/bin/agx`, the wrapper forwards all command-line arguments to `agx.py`.
+`agx` is a small Bash script. It answers `up`, `down` and `restart` itself, and starts `agx.py` for everything else, with the Python in `.venv` when there is one and the system's Python when there is not. All arguments are passed on.
 
 
 ## Global options and syntax
@@ -146,15 +135,12 @@ agx -c
 
 When agx starts, it shows the home screen:
 
-<img src="assets/v3/tui-home.png" alt="The full-screen home: the AGX logo at the top left, the welcome line, a card with Start here, Ready and Recent, and the input box at the bottom" width="100%">
+<img src="assets/shots/tui-home.webp" alt="The terminal home: commands to start with on the left, your chats by day on the right, the input box below" width="100%">
 
 
-- **Logo**: The AGX logo sits at the top left. The letters jump in one after another, bob in a wave, and a light sweeps across them. While nothing else is on screen the wave and light repeat every six seconds.
-- **Welcome line**: Below the logo: "Welcome to AGX".
-- **Info card**: A full-width card with three sections:
-  - **Start here** -- common commands.
-  - **Ready** -- model providers and image engines that have keys configured.
-  - **Recent** -- your last three chats from agx or the web app.
+- **Start here**: the commands most people begin with.
+- **Ready**: the model providers and picture engines that can answer now.
+- **Your chats**: from the terminal, the web app and your phone, by day. `/load 2` opens the second one.
 
 ### Layout sketch
 

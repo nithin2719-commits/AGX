@@ -90,7 +90,7 @@ def safe_overlay_position(x: int, y: int, width: int = 340, height: int = 190) -
 
 def create_optional_tray(
     *,
-    title: str = "AGX 4.0",
+    title: str = "AGX",
     on_toggle_window: Callable[[], None] | None = None,
     on_quit: Callable[[], None] | None = None,
 ) -> Any | None:

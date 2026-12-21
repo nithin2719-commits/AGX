@@ -37,6 +37,9 @@ class RecentChats(DashboardCase):
     def test_the_home_shows_the_last_three_chats_and_opens_one(self):
         pg = self.page(still=True)
         self.opened(pg)
+        pg.wait_for_selector("#sidechats .srow")
+        self.assertTrue(pg.locator("#deckrecent").is_hidden())         # the side panel lists the same chats: said once
+        pg.click('#foldbtn')
         pg.wait_for_selector("#deckrecent:not([hidden]) .dr-item")
         items = pg.locator("#deckrecent .dr-item")
         self.assertEqual(items.count(), 3)

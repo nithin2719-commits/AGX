@@ -31,3 +31,8 @@ wa/.npmrc
 wa/package-lock.json
 **/baileys_auth*/
 pyghidra_mcp_projects/
+
+# Working notes: kept on the computer, not part of what is published
+docs/reports/
+/PROGRESS.md
+/backlog.md

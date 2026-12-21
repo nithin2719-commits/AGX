@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from agx_env.core.config import atomic_write_json, read_json
 from agx_env.core.paths import state_dir
@@ -62,23 +62,57 @@ class AgentCallLedger:
     def _today(self) -> str:
         return time.strftime("%Y-%m-%d", time.gmtime())
 
-    def acquire_turn(self, role: str, *, hops: int = 0) -> tuple[bool, str]:
+    def _today_counts(self) -> dict[str, Any]:
+        data = read_json(self._file_path(), default={}) or {}
+        if not isinstance(data, dict) or data.get("day") != self._today():
+            data = {"day": self._today(), "counts": {}}
+        data.setdefault("counts", {})
+        return data
+
+    def _wait_for_place(self, wait: float, cancelled: Callable[[], bool] | None) -> str:
+        end = time.monotonic() + max(0.0, float(wait))
+        while True:
+            left = end - time.monotonic()
+            if self._sem.acquire(timeout=min(0.25, max(0.0, left))):
+                return ""
+            if cancelled is not None and cancelled():
+                return "cancelled while waiting for a place"
+            if left <= 0:
+                return "team concurrency ceiling busy"
+
+    def acquire_turn(
+        self, role: str, *, hops: int = 0, wait: float = 2.0, place: bool = True,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> tuple[bool, str]:
+        """Count one turn for `role` against today's cap and, with `place`, take one of the seats for working at the same time.
+
+        A full team is normal (a turn takes as long as its model), so the caller says how long it can wait. Nothing is
+        locked meanwhile: the others can still start, finish and be counted.
+        """
         if int(hops) > MAX_HANDOFF_HOPS:
             return False, f"handoff hop ceiling exceeded ({hops} > {MAX_HANDOFF_HOPS})"
-        today = self._today()
+
+        def capped(data: dict[str, Any]) -> str:
+            cur = int(data["counts"].get(role, 0))
+            return f"daily call cap reached for '{role}' ({cur}/{self.max_daily_calls})" if cur >= self.max_daily_calls else ""
+
         with self._lock:
-            data = read_json(self._file_path(), default={}) or {}
-            if not isinstance(data, dict) or data.get("day") != today:
-                data = {"day": today, "counts": {}}
-            counts = data.setdefault("counts", {})
-            cur = int(counts.get(role, 0))
-            if cur >= self.max_daily_calls:
-                return False, f"daily call cap reached for '{role}' ({cur}/{self.max_daily_calls})"
-            if not self._sem.acquire(timeout=2.0):
-                return False, "team concurrency ceiling busy"
-            counts[role] = cur + 1
-            atomic_write_json(self._file_path(), data, private=True)
-            return True, "ok"
+            why = capped(self._today_counts())
+        if not why and place:
+            why = self._wait_for_place(wait, cancelled)
+            if why:
+                return False, why
+        if why:
+            return False, why
+        with self._lock:
+            data = self._today_counts()
+            why = capped(data)                       # someone else may have used the last one while we waited
+            if not why:
+                data["counts"][role] = int(data["counts"].get(role, 0)) + 1
+                atomic_write_json(self._file_path(), data, private=True)
+        if why and place:
+            self.release_turn()
+        return (False, why) if why else (True, "ok")
 
     def release_turn(self) -> None:
         try:

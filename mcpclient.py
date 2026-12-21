@@ -133,6 +133,89 @@ CATALOG = [
     {"id": "time", "title": "Time & Timezones", "category": "Utility",
      "command": "uvx", "args": ["mcp-server-time"],
      "blurb": "Timezone conversions and current time helpers", "trust": True},
+    {"id": "pentester", "title": "Pentester MCP (CTF / offensive)", "category": "Security",
+     "command": "uvx", "args": ["pentester-mcp"],
+     "blurb": "Authorization-gated CTF/pentest server (keselyoleren/pentest-mcp): recon, web, exploit, "
+              "crypto/RSA, forensics, stego and pwn helpers. Set scope with an engagement file; use only on "
+              "targets you are allowed to test. The CTF solver also uses HexStrike when its server is running.",
+     "trust": False},
+    {"id": "cyberchef", "title": "CyberChef MCP (crypto / encoding / forensics)", "category": "Security",
+     "command": "npx", "args": ["-y", "cyberchef-mcp"],
+     "blurb": "doublegate/CyberChef-MCP: CyberChef's 504 operations as tools - base64/hex/ROT, XOR, "
+              "classical+modern crypto, compression, hashing, magic auto-detect. Ideal for crypto/misc/stego "
+              "CTF stages. Pure Node, no external app.",
+     "trust": True},
+    {"id": "wireshark", "title": "Wireshark MCP (pcap / network forensics)", "category": "Security",
+     "command": "uvx", "args": ["wireshark-mcp"],
+     "blurb": "bx33661/Wireshark-MCP: query a .pcap/.pcapng in plain English via tshark - protocol/stat "
+              "breakdowns, stream follow, credential/IoC extraction. Needs tshark (Wireshark) on PATH. "
+              "For forensics/network CTF challenges.",
+     "trust": False},
+    {"id": "gdb", "title": "GDB MCP (pwn / debugging)", "category": "Security",
+     "command": "npx", "args": ["-y", "mcp-gdb"],
+     "blurb": "signal-slot/mcp-gdb: drive GDB from the agent - set breakpoints, step, inspect regs/memory, "
+              "examine the stack. Pairs with pwndbg for pwn/binary-exploitation challenges. Needs gdb on PATH.",
+     "trust": False},
+    {"id": "semgrep", "title": "Semgrep MCP (SAST / source audit)", "category": "Security",
+     "command": "uvx", "args": ["semgrep-mcp"],
+     "blurb": "semgrep/mcp (official): static analysis over source - find injection, auth and crypto bugs, "
+              "run custom rules, scan a snippet or a repo. For white-box web/source CTF review. Uses your "
+              "installed semgrep.",
+     "trust": True},
+    {"id": "chrome-devtools", "title": "Chrome DevTools MCP (live web debug)", "category": "Browser",
+     "command": "npx", "args": ["-y", "chrome-devtools-mcp"],
+     "blurb": "ChromeDevTools/chrome-devtools-mcp (official): drive a real Chrome via the DevTools protocol - "
+              "inspect the DOM, run JS, watch network/console, trace XSS and auth flows. Heavier web-debug "
+              "complement to the solver's Playwright browser.",
+     "trust": False},
+    # --- locally-built, verified live (tools/list returns real tools) ---
+    {"id": "cve-mcp", "title": "CVE Intel MCP (NVD/EPSS/KEV/OSV)", "category": "Security",
+     "command": "node", "args": [os.path.expanduser("~/tools/cve-mcp/dist/index.js")],
+     "blurb": "badchars/cve-mcp: 41 tools across NVD, EPSS, CISA KEV, GHSA, OSV, ATT&CK and more - CVE lookup, "
+              "exploit maturity, KEV checks. Verified live (41 tools). Shodan/VulnCheck sub-tools need their "
+              "API keys; NVD/OSV/KEV work keyless.",
+     "trust": True},
+    {"id": "hashcat-mcp", "title": "Hashcat MCP (cracking)", "category": "Security",
+     "command": "python3", "args": [os.path.expanduser("~/tools/hashcat-mcp/hashcatmcp.py")],
+     "blurb": "techchipnet/hashcat-mcp: 19 tools - identify hash, dictionary/mask/rule/hybrid attacks, show "
+              "cracked, benchmark. Verified live (19 tools). Uses your installed hashcat; no shell injection.",
+     "trust": False},
+    {"id": "volatility-mcp", "title": "Volatility 3 MCP (memory forensics)", "category": "Security",
+     "command": "python3",
+     "args": [os.path.expanduser("~/tools/Volatility_MCP/server.py")],
+     "blurb": "raviesheth2608/Volatility_MCP: 18 tools wrapping Volatility 3 (windows.info, pslist, pstree, "
+              "cmdline, psscan, malfind, dlllist, netscan, YARA). Patched for Linux paths & verified live (18 tools).",
+     "trust": False},
+    {"id": "nuclei-mcp", "title": "Nuclei MCP (template web/vuln scanner)", "category": "Security",
+     "command": os.path.expanduser("~/tools/nuclei-mcp/run.sh"),
+     "args": [],
+     "blurb": "nuclei-mcp (Go 1.27.5 build, sonic v1.16.0, Linux config + run.sh): 5 tools - nuclei_scan, "
+              "basic_scan, list_templates, get_template, add_template. Verified live (5 tools).",
+     "trust": False},
+    # --- staged: real repos cloned/known, but need external infra or a license ---
+    {"id": "r2mcp", "title": "radare2 MCP (RE)", "category": "Security", "staged": True,
+     "requires": "radare2 >= 6.2.6 required (have 6.2.2), then make in ~/tools/radare2-mcp",
+     "command": "r2pm", "args": ["-r", "r2mcp"],
+     "blurb": "radareorg/radare2-mcp 1.9.0 (official r2 MCP). Build fails with `#error radare2 6.2.6 or newer is required` on current 6.2.2.", "trust": False},
+    {"id": "ghidra-mcp", "title": "Ghidra MCP (RE)", "category": "Security", "staged": True,
+     "requires": "Ghidra + the GhidraMCP plugin running", "command": "python3",
+     "args": [os.path.expanduser("~/tools/GhidraMCP/bridge_mcp_ghidra.py")],
+     "blurb": "LaurieWired/GhidraMCP: drive Ghidra's decompiler from the agent. Ghidra is installed; load the "
+              "plugin in Ghidra and start its server to activate.", "trust": False},
+    {"id": "caido-mcp", "title": "Caido MCP (web proxy)", "category": "Security", "staged": True,
+     "requires": "Caido running with the MCP plugin", "command": "node",
+     "args": [os.path.expanduser("~/tools/caido-mcp-server/dist/index.js")],
+     "blurb": "c0tton-fluff/caido-mcp-server: HTTPQL history, replay, web tools. Caido is installed; needs the "
+              "Caido app + plugin running.", "trust": False},
+    {"id": "metasploit-mcp", "title": "Metasploit MCP", "category": "Security", "staged": True,
+     "requires": "msfrpcd running", "command": "uvx", "args": ["metasploitmcp"],
+     "blurb": "GH05TCREW/MetasploitMCP: drive Metasploit modules. Needs msfrpcd up and credentials.",
+     "trust": False},
+    {"id": "bloodhound-mcp", "title": "BloodHound MCP (AD)", "category": "Security", "staged": True,
+     "requires": "BloodHound CE running", "command": "python3",
+     "args": [os.path.expanduser("~/tools/bloodhound_mcp/bloodhound_mcp.py")],
+     "blurb": "mwnickerson/bloodhound_mcp: query AD attack paths in English. Needs a running BloodHound CE "
+              "instance + Neo4j.", "trust": False},
 ]
 
 
@@ -160,6 +243,8 @@ def catalog(cwd=None):
             "missing_env": missing_env,
             "runtime_ready": bool(shutil.which(item["command"])),
             "installed": item["id"] in installed,
+            "staged": bool(item.get("staged")),
+            "requires": item.get("requires", ""),
         })
     return out
 
@@ -346,6 +431,9 @@ class Server:
 
 SERVERS = {}
 _LOCK = threading.Lock()
+_STARTING = {}              # one lock per server, so a slow one does not hold up the others
+_FAILED = {}                # name -> (spec, when, why): a broken server is not started again for every message
+RETRY_AFTER = 300
 
 
 def server(name):
@@ -353,19 +441,24 @@ def server(name):
     spec = load().get(name)
     if not spec:
         raise MCPError(f"no MCP server called {name!r} (agx mcp list)")
-    with _LOCK:                                  # one start at a time: two chats never start it twice
+    with _LOCK:
+        gate = _STARTING.setdefault(name, threading.Lock())
+    with gate:                                   # one start at a time: two chats never start it twice
         s = SERVERS.get(name)
         if s and s.alive() and s.spec == spec:
             return s
         if s:
             s.stop()
-        s = SERVERS[name] = Server(name, spec)
+        s = Server(name, spec)
         try:
             s.start()
-        except MCPError:
+        except MCPError as e:
             s.stop()
             SERVERS.pop(name, None)
+            _FAILED[name] = (spec, time.time(), str(e))
             raise
+        SERVERS[name] = s
+        _FAILED.pop(name, None)
     return s
 
 
@@ -422,15 +515,29 @@ def schemas(errors=None):
     """Every connected server's tools as function schemas for the model:
     {name: (schema, server, tool, read_only)}. Servers that fail to start are
     left out (and named in `errors`)."""
-    out = {}
-    for name, spec in load().items():
+    out, specs = {}, load()
+
+    def ready(name):
+        bad = _FAILED.get(name)
+        if bad and bad[0] == specs[name] and time.time() - bad[1] < RETRY_AFTER:
+            return MCPError(bad[2])
         try:
             s = server(name)
             if time.time() - s.listed > 600:
                 s.refresh()
+            return s
         except MCPError as e:
+            return e
+
+    if not specs:
+        return out
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(min(8, len(specs))) as pool:            # several slow starts take as long as one
+        started = list(pool.map(ready, specs))
+    for (name, spec), s in zip(specs.items(), started):
+        if isinstance(s, MCPError):
             if errors is not None:
-                errors.append(str(e))
+                errors.append(str(s))
             continue
         for t in s.tools:
             params = t.get("inputSchema") if isinstance(t.get("inputSchema"), dict) else {"type": "object"}
@@ -443,6 +550,72 @@ def schemas(errors=None):
                 "name": fname, "description": f"[{name}] {desc}"[:1000], "parameters": params}},
                 name, t["name"], read_only)
     return out
+
+
+_LOADING = {"thread": None, "table": {}, "specs": None, "waited": None}
+
+
+def schemas_soon(text="", wait=1.2):
+    """schemas(), without making a chat wait for slow servers: they go on starting in the background and are there for
+    the next message. Only the first message waits, and only this long; one that names a server does wait for it."""
+    specs = load()
+    if not specs:
+        return {}
+    if _LOADING["waited"] == specs:              # a server that is down would otherwise cost every message this wait
+        wait = 0
+    if any(re.search(rf"\b{re.escape(n.split('-')[0].lower())}\b", (text or "").lower()) for n in specs) or "mcp" in (text or "").lower():
+        wait = 30
+    box = {}
+
+    def go():
+        try:
+            box["t"] = schemas()
+            _LOADING.update(table=box["t"], specs=specs)
+        except Exception:
+            pass
+    with _LOCK:
+        t = _LOADING["thread"]
+        if not (t and t.is_alive()):
+            t = _LOADING["thread"] = threading.Thread(target=go, daemon=True)
+            t.start()
+    t.join(wait)
+    _LOADING["waited"] = specs
+    if "t" in box:
+        return box["t"]
+    return dict(_LOADING["table"]) if _LOADING["specs"] == specs else {}
+
+
+KEEP_ALL = 20               # with this few outside tools a chat simply gets them all
+_WORD = re.compile(r"[a-z][a-z0-9]{2,}")
+_COMMON = frozenset("""the and for with from this that what when where which who how why can could would should please make
+    use using used run show tell give get set list file files folder tool tools server data name names all any new you your
+    are was were has have not but into out about its his her their them then than also just like want need help scan check
+    search find analyze analysis info information user text code web page site read write open create test tests build fix
+    add advanced target results result output input mcp agx""".split())
+
+
+def _tool_words(entry):
+    schema, srv, tool, _ = entry
+    head = set(_WORD.findall(re.sub(r"([a-z])([A-Z])", r"\1 \2", f"{srv} {tool}").replace("_", " ").replace("-", " ").lower()))
+    desc = set(_WORD.findall(schema["function"]["description"][:300].replace("_", " ").replace("-", " ").lower()))
+    return head - _COMMON, desc - _COMMON - head
+
+
+def pick(table, text, limit=12):
+    """The outside tools a request is about, best first. A tool must share a telling word with the text; words that many
+    tools have count for less. Hundreds of schemas in every message make a chat slow and models pick badly."""
+    want = set(_WORD.findall(re.sub(r"[_\-]", " ", (text or "").lower()))) - _COMMON
+    if not want or not table:
+        return {}
+    words = {k: _tool_words(v) for k, v in table.items()}
+    seen = {w: sum(w in h or w in d for h, d in words.values()) for w in want}
+    score = {}
+    for k, (head, desc) in words.items():
+        n = sum(4 / seen[w] ** 0.5 for w in want & head) + sum(1 / seen[w] ** 0.5 for w in want & desc)
+        if want & head or n >= 1.2:
+            score[k] = n
+    best = sorted(score, key=score.get, reverse=True)[:limit]
+    return {k: table[k] for k in best}
 
 
 def run(fname, arguments, approve=None, table=None):

@@ -58,7 +58,9 @@ DEFAULT_EDGE_VOICE = os.environ.get("AGX_VOICE_EDGE", "en-US-AriaNeural")
 DEFAULT_GROQ_VOICE = os.environ.get("AGX_VOICE_GROQ", "autumn")
 DEFAULT_PIPER_VOICE = os.environ.get("AGX_VOICE_PIPER", "")
 DEFAULT_KOKORO_VOICE = os.environ.get("AGX_VOICE_KOKORO", "af_heart")
-DEFAULT_KOKORO_MODEL = os.environ.get("AGX_KOKORO_VARIANT", "kokoro-v1.0.int8")
+# The full-precision model: on a processor it speaks about four times faster than the int8 one (0.55 s against 2.5 s for a
+# short sentence on an i9-12900H, faster than real time). The int8 file is used when it is the only one installed.
+DEFAULT_KOKORO_MODEL = os.environ.get("AGX_KOKORO_VARIANT", "kokoro-v1.0")
 WAKE_WORDS = tuple(w.strip().lower() for w in os.environ.get("AGX_WAKE_WORDS", "agx,hey agx,computer").split(",") if w.strip())
 ACTIVATION_MODES = ("push_to_talk", "wake_word", "continuous", "text_fallback")
 VERBOSITY_MODES = ("concise", "balanced", "detailed")
@@ -172,7 +174,7 @@ def voice_config():
         "vad_threshold": 0.014,
         "vad_threshold_pcm": 260.0,
         "vad_silence_ms": 900,
-        "voice": DEFAULT_EDGE_VOICE,
+        "voice": "",                       # the engine's own default
         "speech_rate": 1.0,
         "verbosity": "concise",
         "chunk_size": 140,
@@ -187,6 +189,8 @@ def voice_config():
         with open(_voice_cfg_path(), encoding="utf-8") as fh:
             loaded = json.load(fh)
         if isinstance(loaded, dict):
+            if loaded.get("v", 1) < 2 and loaded.get("tts_model") == "kokoro-v1.0.int8":
+                loaded.pop("tts_model")               # saved with everything else when int8 was the default, not a choice
             cfg.update(loaded)
     except (OSError, ValueError):
         pass
@@ -261,6 +265,7 @@ def set_voice_config(updates):
     for bk in ("spoken_notifications", "offline_fallback", "offline_mode", "cloud_fallback"):
         if bk in u:
             cfg[bk] = bool(u[bk])
+    cfg["v"] = 2
     os.makedirs(providers.STATE, exist_ok=True)
     tmp = _voice_cfg_path() + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -276,7 +281,7 @@ def available_voices():
         "groq": list(GROQ_VOICES),
         "offline": ["espeak-ng"] if _which("espeak-ng", "espeak") else [],
         "stt_models": ["small.en", "medium.en", "large-v3", "whisper-large-v3", "whisper-large-v3-turbo"],
-        "tts_models": ["kokoro-v1.0.int8", "kokoro-v1.0"],
+        "tts_models": ["kokoro-v1.0", "kokoro-v1.0.int8"],
         "languages": ["en", "auto"],
     }
 
@@ -408,7 +413,7 @@ class VoiceSessionManager:
                     "muted": False,
                     "active_run_id": "",
                     "selected_stt_model": stt_model or cfg.get("local_stt_model") or cfg.get("stt_model"),
-                    "selected_tts_model": tts_model or cfg.get("tts_model") or "kokoro-v1.0.int8",
+                    "selected_tts_model": tts_model or cfg.get("tts_model") or DEFAULT_KOKORO_MODEL,
                     "stt_device": cfg.get("device") or "auto",
                     "last_partial": "",
                     "last_transcript": "",
@@ -767,7 +772,9 @@ def model_status():
             "kokoro_voices": kv,
             "kokoro_ready": _kokoro_ready(),
             "loaded": _KOKORO_INST is not None,
-            "est_vram_mb": 0,
+            "device": _KOKORO_RUN["device"],
+            "gpu_runtime": os.path.isdir(gpu_runtime_dir()),
+            "est_vram_mb": KOKORO_VRAM_MB if _KOKORO_RUN["device"] == "cuda" else 0,
             "qwen3_tts": dict(QWEN3_TTS_EVALUATION),
         },
         "gpu": providers.gpu_stats() if hasattr(providers, "gpu_stats") else None,
@@ -866,6 +873,7 @@ def status():
         "local_stt_model": cfg.get("local_stt_model", DEFAULT_LOCAL_STT_MODEL),
         "local_stt_ready": bool(_has_faster_whisper() and local_whisper_path(cfg.get("local_stt_model"), cfg=cfg)),
         "kokoro_ready": _kokoro_ready(),
+        "voices": available_voices(),
         "voice_config": cfg,
         "session": sess,
     }
@@ -886,6 +894,16 @@ def match_wake_word(text, words=WAKE_WORDS):
     return "", raw
 
 
+_SAY = (                                     # signs a speech engine skips or spells out, as people say them
+    (r"(?<=\d)\s*°\s*C\b", " degrees Celsius"), (r"(?<=\d)\s*°\s*F\b", " degrees Fahrenheit"), (r"(?<=\d)\s*°", " degrees"),
+    (r"\bkm/h\b", "kilometres an hour"), (r"\bm/s\b", "metres a second"), (r"\bmph\b", "miles an hour"),
+    (r"(?<=\d)\s*[\u2013-]\s*(?=\d+(?:\.\d+)?(?:\s*(?:%|percent|degrees|kilo|metre|mile|hour|minute|second|day|week|month|year|people|times|GB|MB|km|kg)))", " to "),
+    (r"(?:≈|~)\s*(?=\d)", "about "), (r"(?<=\d)\s*%", " percent"), (r"\s*×\s*(?=\d)", " times "), (r"\s*[→⇒]\s*", " to "),
+    (r"(?<=\d)[\u00a0\u202f\u2009](?=\d{3}(?!\d))", ","),                            # 384 400 -> 384,400
+    (r"\be\.g\.,?", "for example,"), (r"\bi\.e\.,?", "that is,"), (r"\s&\s", " and "), (r"[\u2010\u2011]", "-"), (r"[\u00a0\u202f\u2009]", " "),
+)
+
+
 def clean_for_speech(text):
     """Strip markdown, URLs, citations, debug markers, and code blocks so TTS reads naturally."""
     if not text:
@@ -898,6 +916,8 @@ def clean_for_speech(text):
     s = re.sub(r"\[(?:tool|step|trace|source|cite|debug)[^\]]*\]", "", s, flags=re.I)
     s = re.sub(r"https?://\S+", "", s)
     s = re.sub(r"^#{1,6}\s+", "", s, flags=re.M)
+    for pat, said in _SAY:
+        s = re.sub(pat, said, s)
     s = re.sub(r"[*_~>|]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
@@ -1156,6 +1176,7 @@ def _resolve_whisper_spec(model=None, cfg=None):
 def _load_whisper_model(model=None, cfg=None):
     """Load or return cached Faster-Whisper model governed by RTX 3070 Ti VRAM headroom."""
     global _WHISPER_MODEL, _WHISPER_KEY, _WHISPER_META
+    _used()
     c = cfg or voice_config()
     req, local_dir, est_mb = _resolve_whisper_spec(model=model, cfg=c)
     offline = _voice_offline(c)
@@ -1760,8 +1781,8 @@ def _kokoro_paths(cfg=None):
         fn = variant if variant.endswith(".onnx") else f"{variant}.onnx"
         candidates.append(os.path.join(root, fn))
     candidates.extend([
-        os.path.join(root, "kokoro-v1.0.int8.onnx"),
         os.path.join(root, "kokoro-v1.0.onnx"),
+        os.path.join(root, "kokoro-v1.0.int8.onnx"),
     ])
     voices_p = (os.environ.get("AGX_KOKORO_VOICES") or "").strip() or os.path.join(root, "voices-v1.0.bin")
     if not os.path.isfile(voices_p):
@@ -1779,6 +1800,7 @@ def unload_tts_model():
         was_loaded = _KOKORO_INST is not None
         _KOKORO_INST = None
         _KOKORO_KEY = None
+        _KOKORO_RUN["device"] = ""
     try:
         providers.release_vram_allocation("voice_tts")
     except Exception:
@@ -1786,6 +1808,75 @@ def unload_tts_model():
     if was_loaded:
         gc.collect()
     return was_loaded
+
+
+# Speech on the graphics card is about five times faster again (0.1 to 0.25 s a sentence). It needs onnxruntime's CUDA build,
+# which `scripts/install_voice_models.py --gpu-speech` puts in a folder of its own: the project's environment stays as it is,
+# and deleting the folder undoes it.
+KOKORO_VRAM_MB = 1000
+_KOKORO_RUN = {"device": "", "cpu_only": False}
+
+
+def gpu_runtime_dir():
+    return os.path.join(os.path.dirname(_models_dir().rstrip("/\\")), "runtime", "onnxruntime-gpu-cp%d%d" % sys.version_info[:2])
+
+
+def _onnxruntime():
+    """The onnxruntime to use: the graphics-card build when it is installed and there is a card, else the ordinary one."""
+    d = gpu_runtime_dir()
+    if ("onnxruntime" not in sys.modules and os.environ.get("AGX_KOKORO_DEVICE", "auto") != "cpu"
+            and os.path.isdir(os.path.join(d, "onnxruntime")) and providers.gpu_stats()):
+        sys.path.insert(0, d)
+        try:
+            import onnxruntime  # type: ignore
+            onnxruntime.preload_dlls()
+        except Exception:                        # another Python's build, or no CUDA libraries: the ordinary one then
+            for m in [m for m in sys.modules if m.split(".")[0] == "onnxruntime"]:
+                sys.modules.pop(m, None)
+        finally:
+            sys.path.remove(d)
+    import onnxruntime  # type: ignore
+    return onnxruntime
+
+
+def _kokoro_session(model_path):
+    """-> (session, "cuda" or "cpu"): on the graphics card when its runtime is there and has room for it. A model someone else
+    has loaded there (Ollama's) is never pushed out for this."""
+    ort = _onnxruntime()
+    so = ort.SessionOptions()
+    so.intra_op_num_threads = int(os.environ.get("AGX_KOKORO_THREADS") or min(6, max(2, (os.cpu_count() or 4) // 2 or 2)))
+    so.inter_op_num_threads = 1
+    so.log_severity_level = 3
+    if (not _KOKORO_RUN["cpu_only"] and os.environ.get("AGX_KOKORO_DEVICE", "auto") != "cpu" and "int8" not in os.path.basename(model_path)
+            and "CUDAExecutionProvider" in ort.get_available_providers()):
+        try:
+            gpu = providers.gpu_stats(ttl=0) or {}
+            if int(gpu.get("vram_free_mb") or 0) >= KOKORO_VRAM_MB + int(gpu.get("reserve_mb") or 0):
+                sess = ort.InferenceSession(model_path, sess_options=so, providers=[("CUDAExecutionProvider", {
+                    "arena_extend_strategy": "kSameAsRequested", "cudnn_conv_algo_search": "HEURISTIC"}), "CPUExecutionProvider"])
+                if "CUDAExecutionProvider" in sess.get_providers():
+                    return sess, "cuda"
+        except Exception:
+            pass
+    return ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"]), "cpu"
+
+
+# The speech models go again after a while without a word said, so a game or a local model gets the graphics card back.
+VOICE_IDLE_S = 60 * float(os.environ.get("AGX_VOICE_IDLE_MIN") or 15)
+_USED = {"at": 0.0, "watch": None}
+
+
+def _used():
+    _USED["at"] = time.monotonic()
+    if _USED["watch"] is None and VOICE_IDLE_S > 0:
+        def watch():
+            while time.monotonic() - _USED["at"] < VOICE_IDLE_S:
+                if _SHUTDOWN_EV.wait(min(30, VOICE_IDLE_S / 4)):
+                    return
+            _USED["watch"] = None
+            unload_models()
+        _USED["watch"] = threading.Thread(target=watch, name="agx-voice-idle", daemon=True)
+        _USED["watch"].start()
 
 
 def _get_kokoro(cfg=None):
@@ -1796,29 +1887,26 @@ def _get_kokoro(cfg=None):
     key = (model_path, voices_path)
     with _KOKORO_LOCK:
         if _KOKORO_INST is None or _KOKORO_KEY != key:
+            _onnxruntime()                       # chosen before kokoro_onnx asks for the ordinary one
             from kokoro_onnx import Kokoro  # type: ignore
-            inst = None
+            inst, device = None, "cpu"
             if hasattr(Kokoro, "from_session") and isinstance(Kokoro, type):
                 try:
-                    import onnxruntime as ort  # type: ignore
-                    so = ort.SessionOptions()
-                    threads = int(os.environ.get("AGX_KOKORO_THREADS") or min(4, max(2, (os.cpu_count() or 4) // 2 or 2)))
-                    so.intra_op_num_threads = threads
-                    so.inter_op_num_threads = 1
-                    sess = ort.InferenceSession(model_path, sess_options=so, providers=["CPUExecutionProvider"])
+                    sess, device = _kokoro_session(model_path)
                     if not hasattr(sess, "_model_path"):
                         sess._model_path = model_path
                     inst = Kokoro.from_session(sess, voices_path)
                 except Exception:
-                    inst = None
+                    inst, device = None, "cpu"
+            _KOKORO_RUN["device"] = device
             _KOKORO_INST = inst if inst is not None else Kokoro(model_path, voices_path)
             _KOKORO_KEY = key
             try:
                 providers.register_vram_allocation(
                     "voice_tts",
                     os.path.basename(model_path),
-                    0,
-                    device="cpu",
+                    KOKORO_VRAM_MB if device == "cuda" else 0,
+                    device=device,
                     unload_cb=unload_tts_model,
                 )
             except Exception:
@@ -1964,8 +2052,16 @@ def _tts_kokoro_bytes(text, voice=DEFAULT_KOKORO_VOICE, speed=1.0):
     with _KOKORO_LOCK:
         if _SHUTDOWN_EV.is_set():
             raise RuntimeError("voice shutdown in progress")
+        _used()
         k = _get_kokoro()
-        samples, sr = k.create(text, voice=v, speed=spd, lang="en-us")
+        try:
+            samples, sr = k.create(text, voice=v, speed=spd, lang="en-us")
+        except Exception:
+            if _KOKORO_RUN["device"] != "cuda":
+                raise
+            _KOKORO_RUN["cpu_only"] = True        # the card ran out of memory, or went to sleep under it: the processor can do it
+            unload_tts_model()
+            samples, sr = _get_kokoro().create(text, voice=v, speed=spd, lang="en-us")
     pcm = (samples * 32767.0).clip(-32768, 32767).astype("<i2").tobytes()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
@@ -2055,6 +2151,8 @@ def synthesize(text, engine="auto", voice="", speed=None):
         order = [eng]
     else:
         order = []
+        if cloud_ok and "Neural" in req_voice:        # one of the online voices was picked by name: use it, not a stand-in
+            order.append("edge")
         if _kokoro_ready():
             order.append("kokoro")
         if _piper_ready():
@@ -2064,7 +2162,7 @@ def synthesize(text, engine="auto", voice="", speed=None):
         if os.environ.get("AGX_LOCALAI_TTS") == "1" and providers.localai_up():
             order.append("localai")
         if cloud_ok:
-            order.extend(["edge", "groq"])
+            order.extend(e for e in ("edge", "groq") if e not in order)
         order.append("espeak")
 
     errors = []
@@ -2248,8 +2346,9 @@ def speak(text, engine="auto", voice="", speed=None):
         speak_system_fallback(text)
 
 
-def split_sentences(buffer, keep_remainder=False, max_chars=0):
-    """Split streaming text into speakable sentence chunks, returning (sentences, tail)."""
+def split_sentences(buffer, keep_remainder=False, max_chars=0, min_clause=35):
+    """Split streaming text into speakable sentence chunks, returning (sentences, tail). A tail that has grown past max_chars
+    gives up its first clause of at least min_clause characters (at a comma, a colon or a dash)."""
     parts = re.split(r"(?<=[.!?])\s+|\n+", buffer)
     if not parts:
         return [], ""
@@ -2257,7 +2356,7 @@ def split_sentences(buffer, keep_remainder=False, max_chars=0):
         tail = parts.pop()
         out = [p.strip() for p in parts if p.strip()]
         if max_chars and len(tail) >= max_chars:
-            clause = re.match(r"^(.{35,}?[,;:])\s+(.*)$", tail, re.S)
+            clause = re.match(r"^(.{%d,}?(?:[,;:](?=\s)|[\u2014\u2013]))\s*(.*)$" % min_clause, tail, re.S)
             if clause:
                 out.append(clause.group(1).strip())
                 tail = clause.group(2)
@@ -2429,9 +2528,9 @@ def _voice_system_prompt(cfg=None):
 
 def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=None, cancel_check=None, project=None, session_id=None):
     """Stream real AGX assistant/tool events with cancellation and security policy parity."""
-    from agx_env.interfaces.voice_runtime import match_fast_path
+    import workspace
 
-    fast_hit = match_fast_path(text)
+    fast_hit = workspace.voice_instant(text, "auto", use_tools)
     if fast_hit and fast_hit.get("bypass_llm"):
         if fast_hit.get("intent") == "barge_in":
             try:
@@ -2445,7 +2544,7 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
 
     cfg = voice_config()
     offline = _voice_offline(cfg)
-    sys_prompt = _voice_system_prompt(cfg)
+    sys_prompt = workspace.voice_brief(cfg, workspace.voice_facts(wait=0.25), text=text)
     hist = list(history or [])
     if project:
         try:
@@ -2479,10 +2578,10 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
         try:
             import agent
             if agent.tool_models():
-                tools = tuple(t for t in agent.TOOLS if t not in ("run_code",))
+                tools = tuple(t for t in workspace.voice_tools(text) if t != "run_code")
                 got_model = False
                 approver = approve if callable(approve) else (lambda k, a: _voice_approve(k, a))
-                for kind, val in agent.run(msgs, tools=tools, approve=approver, max_steps=8, quick=quick, project=project):
+                for kind, val in agent.run(msgs[1:], tools=tools, approve=approver, max_steps=8, quick=quick, project=project, system=sys_prompt):
                     if _is_cancelled():
                         yield "error", "voice turn interrupted"
                         return
@@ -2629,7 +2728,7 @@ def run_loop(auto_vad=False, tts_engine="auto", voice="", once=False, quiet=Fals
         print(f"Wake words: {', '.join(st['wake_words'])} (say one before your command)")
     print("Say 'exit', 'quit', or 'stop voice' (or press Ctrl+C) to end.\n")
 
-    from agx_env.interfaces.voice_runtime import is_echo_or_noise
+    from agx_env.interfaces.voice_runtime import is_echo_or_noise, match_fast_path
 
     history = []
     last_spoken = ""
@@ -2697,7 +2796,7 @@ def run_loop(auto_vad=False, tts_engine="auto", voice="", once=False, quiet=Fals
                 if once:
                     break
                 continue
-            if user_text.lower().strip(".,!? ") in ("exit", "quit", "bye", "stop voice"):
+            if user_text.lower().strip(".,!? ") in ("exit", "quit", "bye", "stop voice") or (match_fast_path(user_text) or {}).get("intent") == "end":
                 if not quiet and st["tts"]:
                     speak("Goodbye.", engine=tts_engine, voice=voice)
                 break
@@ -2712,14 +2811,15 @@ def run_loop(auto_vad=False, tts_engine="auto", voice="", once=False, quiet=Fals
                 for kind, val in stream_fast(history, user_text, use_tools=True):
                     if kind == "model" and isinstance(val, str):
                         prov, _, model = val.partition("/")
-                    elif kind == "delta":
+                    elif kind == "delta" and val:
+                        print(val if parts else f"AGX: {val.lstrip()}", end="", flush=True)      # as it comes, not when it is done
                         parts.append(val)
                         if speaker:
                             speaker.feed(val)
                 reply = "".join(parts).strip()
                 last_spoken = reply
                 dt_llm = time.monotonic() - t1
-                print(f"AGX ({model or '?'} via {prov or '?'}, {dt_llm:.1f}s): {reply}\n", flush=True)
+                print(f"\n     {model or '?'} via {prov or '?'}, {dt_llm:.1f}s\n", flush=True)
                 if speaker:
                     ok = speaker.finish()
                     if not ok and reply:

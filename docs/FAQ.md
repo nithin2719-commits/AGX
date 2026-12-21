@@ -530,7 +530,7 @@ If your token is compromised or you want to sign out all remote browser sessions
 
 1. Delete the existing token file:
    ```bash
-   rm ~/agent-team/state/token
+   rm ~/agx/state/token
    ```
 
 2. Restart the dashboard service:
@@ -552,7 +552,7 @@ If your token is compromised or you want to sign out all remote browser sessions
 To stop running autonomous agents and workers, run `stop.sh`:
 
 ```bash
-bash ~/agent-team/stop.sh
+bash ~/agx/stop.sh
 ```
 
 #### What stop.sh does
@@ -566,11 +566,11 @@ bash ~/agent-team/stop.sh
 
 - Stop a single project's workers:
   ```bash
-  bash ~/agent-team/stop.sh <project-name>
+  bash ~/agx/stop.sh <project-name>
   ```
 - Stop workers and disable systemd timers:
   ```bash
-  bash ~/agent-team/stop.sh --timers
+  bash ~/agx/stop.sh --timers
   ```
   This terminates active workers and disables systemd user timers (`agent-claude.timer`, `agent-agy.timer`, `agent-planner.timer`), preventing future automated cycles from starting.
 
@@ -590,7 +590,7 @@ To update an existing AGX installation to the latest version:
 
 1. Pull the latest commits from the Git repository:
    ```bash
-   cd ~/agent-team && git pull
+   cd ~/agx && git pull
    ```
 
 2. Run `install.sh` to update symlinks, verify Python packages, and check service files:

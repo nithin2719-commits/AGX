@@ -30,7 +30,7 @@ def bump(root, version):
         if new != text:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(new)
-            changed.append(rel)
+            changed.append(rel.replace(os.sep, "/"))
     return changed
 
 

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Inspect Windows 10/11 host readiness for AGX 4.0 without requiring WSL.
+Inspect Windows 10/11 host readiness for AGX without requiring WSL.
 #>
 [CmdletBinding()]
 param(
@@ -76,7 +76,7 @@ $report = [ordered]@{
 if ($Json) {
     $report | ConvertTo-Json -Depth 4
 } else {
-    Write-Host "AGX 4.0 Windows Requirements Check ($winEdition build $($os.Build) / $arch)" -ForegroundColor Cyan
+    Write-Host "AGX Windows Requirements Check ($winEdition build $($os.Build) / $arch)" -ForegroundColor Cyan
     Write-Host "  Python >= 3.10 : $pyOk ($pyVer)"
     Write-Host "  RAM / Disk Free: ${ramGb} GB RAM / ${freeGb} GB free"
     Write-Host "  NVIDIA GPU     : $(if ($gpuName) { $gpuName } else { 'None detected (CPU fallback ready)' })"

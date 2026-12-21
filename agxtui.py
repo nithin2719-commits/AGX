@@ -31,7 +31,6 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import ConditionalContainer, Float, FloatContainer, HSplit, Layout, VSplit, Window
 from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.dimension import Dimension
-from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
 from prompt_toolkit.layout.utils import explode_text_fragments
 from prompt_toolkit.mouse_events import MouseButton, MouseEventType
@@ -72,6 +71,9 @@ def pt_style(st):
 
 
 # ------------------------------------------------------------------ items
+FOLD = 14                    # a longer message of yours shows its start; ctrl+o opens it
+
+
 class Item:
     """One thing in the conversation. lines(ui, width) returns fragment lines;
     most items cache them per width, so only what changed is re-rendered."""
@@ -81,9 +83,10 @@ class Item:
         self.cache = {}
 
     def lines(self, ui, width):
-        got = self.cache.get(width)
+        key = (width, getattr(ui, "expanded", False))
+        got = self.cache.get(key)
         if got is None:
-            got = self.cache[width] = self.build(ui, width)
+            got = self.cache[key] = self.build(ui, width)
         return got
 
     def build(self, ui, width):
@@ -97,9 +100,11 @@ class Card(Item):
 
     def __init__(self, info):
         super().__init__()
-        self.info, self.t0 = info, time.time()
+        self.info, self.t0 = info, None      # it starts with the first frame that is drawn, not before the window is up
 
     def _t(self):
+        if self.t0 is None:
+            self.t0 = time.time()
         return (time.time() - self.t0) * agxui.SPEED
 
     def animating(self):
@@ -119,11 +124,38 @@ class Card(Item):
         idle, height = self.idle(ui), home_rows()
         if self.animating() or idle is not None or self.info.get("pending"):
             t = self._t()
-            return ui.render(agxui.home(self.info, t if t < agxui.Logo.DURATION else None, idle, width, height), width)
+            got = ui.render(agxui.home(self.info, t if t < agxui.Logo.DURATION else None, idle, width, height), width)
+            return unfold(got, t, width) if self.animating() else got
         got = self.cache.get((width, height))          # the chat list fills the height, so both are the key
         if got is None:
             got = self.cache[(width, height)] = ui.render(agxui.home(self.info, width=width, height=height), width)
         return got
+
+
+UNFOLD = (0.3, 1.25)          # when the card under the logo starts and ends writing itself
+
+
+def unfold(lines, t, width):
+    """The home screen while it opens: under the logo the rows arrive from the top, the newest still noise in the
+    colours of the lit edge."""
+    first = next((i for i, ln in enumerate(lines) if any("Welcome" in f[1] for f in ln)), 0)
+    front = (t - UNFOLD[0]) / (UNFOLD[1] - UNFOLD[0]) * (len(lines) - first)
+    out = lines[:first]
+    for i, ln in enumerate(lines[first:]):
+        age = front - i
+        if age >= 3:
+            out.append(ln)
+        elif age < 0:
+            out.append([])
+        else:
+            x, row = 0, []
+            for style, text in ln:
+                for ch in text:
+                    noisy = ch != " " and random.random() > 0.15 + age * 0.28
+                    row.append(("fg:" + agxui.edge(x, width), random.choice(agxui.GLITCH)) if noisy else (style, ch))
+                    x += 1
+            out.append(row)
+    return out
 
 
 def home_rows():
@@ -143,7 +175,10 @@ class User(Item):
         self.text, self.attach = text, attach
 
     def build(self, ui, width):
-        t = Text.assemble(("› ", f"bold {BLUE}"), (self.text, FG))
+        text, open_ = self.text, getattr(ui, "expanded", False)
+        rows = text.split("\n")
+        cut = None if open_ or len(rows) <= FOLD else f"\n… {len(rows) - FOLD + 2} more lines · ctrl+o shows them"
+        t = Text.assemble(("› ", f"bold {BLUE}"), ("\n".join(rows[:FOLD - 2]) if cut else text, FG), (cut or "", DIM))
         if self.attach:
             t.append(f"  📎 {os.path.basename(self.attach)}", style=MUTE)
         return ui.render(Padding(t, (0, 1), style="on #141b27", expand=True), width)
@@ -272,21 +307,36 @@ class Reply(Item):
 
     def __init__(self):
         super().__init__()
-        self.parts = []          # ["md", text] or ["note", renderable]
+        self.parts = []          # ["md", text], ["note", renderable], ["tool", (name, args, result)] ...
+        self.drawings = {}       # id of a part that no longer changes -> (width, folded) -> its lines
         self.footer = None
         self.blocks = {}         # (source, width) -> lines
+        self.rev, self.drawn = 0, None      # what the last drawing was of, and the drawing
 
     def write(self, delta):
+        self.rev += 1
         if self.parts and self.parts[-1][0] == "md":
             self.parts[-1][1] += delta
         else:
             self.parts.append(["md", delta])
 
     def note(self, renderable):
+        self.rev += 1
         self.parts.append(["note", renderable])
+
+    def ran(self, result):
+        """A program's output: a card that ctrl+o opens in full."""
+        self.rev += 1
+        self.parts.append(["run", result])
+
+    def tool(self, name, args, result):
+        """A finished command or edit, as a card that ctrl+o opens in full."""
+        self.rev += 1
+        self.parts.append(["tool", (name, args, result)])
 
     def todo(self, renderable):
         """The checklist: one copy, moved down to where the work is now."""
+        self.rev += 1
         self.parts = [p for p in self.parts if p[0] != "todo"] + [["todo", renderable]]
 
     def _md(self, ui, text, width, first):
@@ -307,25 +357,55 @@ class Reply(Item):
         return [(dot if (first and j == 0) else [("", "  ")]) + ln for j, ln in enumerate(out)]
 
     def lines(self, ui, width):
+        key = (width, self.rev, self.footer, getattr(ui, "expanded", False))
+        if self.drawn and self.drawn[0] == key:  # nothing new: a long chat costs no more to draw than a short one
+            return self.drawn[1]
         out, first = [], True
         with ui.lock:                            # the worker is still writing to it
-            parts = [list(p) for p in self.parts]
-        for kind, val in parts:
+            key = (width, self.rev, self.footer, getattr(ui, "expanded", False))
+            parts = [(p, *p) for p in self.parts]
+        full, before = getattr(ui, "expanded", False), None
+        for part, kind, val in parts:
             if kind == "md":
                 got = self._md(ui, val, width, first)
                 if got:
                     if out:
                         out.append([])
                     out += got
-                    first = False
-            else:
-                out += ui.render(val, width)
+                    first, before = False, "md"
+                continue
+            old = self.drawings.get(id(part))
+            if old is None or old[0] != (width, full):
+                what = ui.agx.run_panel(val, full=full, width=width) if kind == "run" else \
+                    ui.agx.tool_card(*val, full=full, width=width) if kind == "tool" else val
+                old = ((width, full), ui.render(what, width) if what is not None else [], part)
+                self.drawings[id(part)] = old      # it holds the part, so no other part can get the same id
+            if old[1] and before == "md":          # words, then what was done: a line of air between them
+                out.append([])
+            out += old[1]
+            before = kind
         if self.footer:
             out.append([("fg:" + DIM, "  ⎿  " + self.footer)])
+        self.drawn = (key, out)
         return out
 
 
 # ------------------------------------------------------------------ captured output
+class Live(Item):
+    """A card that keeps changing while its work goes on, such as a CTF solve."""
+
+    def __init__(self, board):
+        super().__init__()
+        self.board, self.drawn = board, None
+
+    def lines(self, ui, width):
+        full = getattr(ui, "expanded", False)
+        key = (width, full, self.board.version())
+        if self.drawn is None or self.drawn[0] != key:
+            self.drawn = (key, ui.render(self.board.card(width, full, hint="ctrl+o shows everything it did"), width))
+        return self.drawn[1]
+
+
 class Capture(io.TextIOBase):
     """Stands in for stdout/stderr while the app runs: whole lines become
     an Ansi item in the conversation instead of being written over it."""
@@ -690,7 +770,9 @@ class TUI:
         self.kitty, self.images, self.width = kitty_images(), [], 100
         self.toast_msg, self.view_top = None, 0
         self.stop_ev = threading.Event()
-        self.last_cc = 0.0
+        self.last_cc = self.last_esc = 0.0
+        self.expanded = self.keys_open = self.finding = False    # ctrl+o · ? · ctrl+r
+        self.pastes = []                         # long pastes, shown as [Pasted #1 · 40 lines] until sent
         self.note_text = ""
         self.out_item = None                     # the Ansi item output is going into
         self.voice, self.big_sphere, self.voice_lvl = None, None, 0.0
@@ -701,6 +783,9 @@ class TUI:
     # -- voice: the conversation by voice, with a big sphere in the middle of the terminal
     VOICE_WORDS = {"connecting": "Starting", "listening": "Listening", "transcribing": "Catching that", "thinking": "Thinking",
                    "speaking": "Speaking", "muted": "Microphone off", "error": "Voice stopped", "off": "Voice off"}
+
+    def asking(self):
+        return self.ask_state is not None
 
     def voicing(self):
         return self.voice is not None and self.voice.active or (self.voice is not None and self.voice.state == "error")
@@ -873,8 +958,19 @@ class TUI:
                 self.out_item = None
         self.refresh()
 
+    def ran(self, result):
+        with self.lock:
+            r = Reply()
+            r.ran(result)
+            self.items.append(r)
+            self.out_item = None
+        self.refresh()
+
     def add_user(self, text, attach=None):
         self.add(User(text, attach))
+
+    def add_live(self, board):
+        self.add(Live(board))
 
     def add_picture(self, path, cols=None):
         pic = Picture(path, cols)
@@ -985,8 +1081,7 @@ class TUI:
                 with self.lock:
                     reply.write(val)
             elif kind == "tool":
-                sh.verb = agx.TOOL_VERB.get(val["name"], "Working")
-                arg = val["args"].get("query") or val["args"].get("url") or val["args"].get("path") or ""
+                sh.verb, arg = agx.tool_words(val["name"], val["args"])
                 sh.detail = (lambda a=arg: a[:60])
             elif kind == "tool_done":
                 sh.verb, sh.detail = None, (lambda: agx.short_model(model))
@@ -997,13 +1092,12 @@ class TUI:
                     panel = agx.todo_panel(res.get("items")) if val["name"] == "todo" else None
                     if panel is not None:                 # the checklist says it all, once
                         reply.todo(panel)
+                    elif not agx.already_shown(val["name"], val.get("args") or {}) and \
+                            agx.tool_card(val["name"], val.get("args") or {}, res) is not None:
+                        reply.tool(val["name"], val.get("args") or {}, res)
                     else:
                         reply.note(Text("  ⎿  " + val["summary"],
                                         style="#f87171" if val.get("error") else "#fbbf24" if failed else DIM))
-                    if val["name"] in ("run_code", "run_command"):
-                        panel = agx.run_panel(val.get("result") or {})
-                        if panel is not None:
-                            reply.note(panel)
             elif kind == "error":
                 error = val
             self.refresh()
@@ -1056,6 +1150,59 @@ class TUI:
                 self.ta.buffer.cursor_position = len(waiting)
         self.refresh()
 
+    # -- the input box's extras
+    PASTED = re.compile(r"\[Pasted #(\d+) · \d+ (?:lines|characters)\]")
+
+    def paste(self, text):
+        """Text pasted into the box: a long one becomes a short marker, sent in full."""
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        n = text.count("\n") + 1
+        if n >= 8 or len(text) > 1200:
+            self.pastes.append(text)
+            text = f"[Pasted #{len(self.pastes)} · {f'{n} lines' if n > 1 else f'{len(text)} characters'}]"
+        self.ta.buffer.insert_text(text)
+
+    def unfold(self, text):
+        def full(m):
+            i = int(m.group(1)) - 1
+            return self.pastes[i] if 0 <= i < len(self.pastes) else m.group(0)
+        return self.PASTED.sub(full, text)
+
+    def paste_clipboard(self):
+        """Ctrl+V: a picture on the clipboard is attached, text is pasted."""
+        def run():
+            try:
+                pic, text = self.agx.clipboard()
+            except Exception:
+                pic, text = None, ""
+            if pic:
+                self.s["attach"] = pic
+                self.toast("picture attached · ask about it")
+            elif text:
+                self.app.loop.call_soon_threadsafe(lambda: (self.paste(text), self.refresh()))
+            else:
+                self.toast("nothing on the clipboard")
+        threading.Thread(target=run, daemon=True).start()
+
+    def edit_last(self):
+        """Esc twice: your last message back in the box, and its answer gone."""
+        log = self.s["log"]
+        at = next((i for i in range(len(log) - 1, -1, -1) if log[i]["role"] == "user"), None)
+        if at is None or log[at].get("kind", "text") != "text":
+            return
+        text = log[at].get("content") or ""
+        with self.lock:
+            j = next((i for i in range(len(self.items) - 1, -1, -1)
+                      if isinstance(self.items[i], User) and self.items[i].text == text), None)
+            if j is None:
+                return
+            del self.items[j:]
+            del log[at:]
+            self.out_item = None
+        self.ta.text = text
+        self.ta.buffer.cursor_position = len(text)
+        self.toast("your last message, to edit · files it changed stay changed", secs=4)
+
     # -- sending
     def submit(self, line):
         if self.busy:
@@ -1085,6 +1232,26 @@ class TUI:
             self.busy = False
             self.refresh()
 
+    def _completer(self):
+        """agx's completer, or your earlier messages while ctrl+r is on."""
+        from prompt_toolkit.completion import Completer, Completion
+        ui, plain = self, self.agx.make_completer(self.be)
+
+        class C(Completer):
+            def get_completions(self, doc, ev):
+                if not ui.finding:
+                    yield from plain.get_completions(doc, ev)
+                    return
+                words, seen = doc.text.lower().split(), set()
+                for old in reversed(ui.ta.buffer.history.get_strings()):
+                    if old in seen or not old.strip() or not all(w in old.lower() for w in words):
+                        continue
+                    seen.add(old)
+                    yield Completion(old, -len(doc.text_before_cursor), display=" ".join(old.split())[:90])
+                    if len(seen) == 50:
+                        return
+        return C()
+
     # -- the application
     def _build(self):
         agx, s = self.agx, self.s
@@ -1092,7 +1259,7 @@ class TUI:
         voicing = Condition(self.voicing)
         empty = Condition(lambda: not self.ta.text)
         self.ta = TextArea(
-            multiline=True, wrap_lines=True, completer=agx.make_completer(self.be), complete_while_typing=True,
+            multiline=True, wrap_lines=True, completer=self._completer(), complete_while_typing=True,
             history=FileHistory(os.path.join(agx.STATE, "agx-history")),
             height=Dimension(min=1, max=10), dont_extend_height=True, prompt=[("class:arrow", "› ")],
             input_processors=[ConditionalProcessor(
@@ -1115,16 +1282,26 @@ class TUI:
             cs = buf.complete_state
             if cs and cs.completions:
                 comp = cs.current_completion or cs.completions[0]
+                found, self.finding = self.finding, False
+                if found:                         # ctrl+r: the whole earlier message, ready to edit or send
+                    buf.cancel_completion()
+                    buf.text = comp.text
+                    buf.cursor_position = len(comp.text)
+                    return
                 buf.apply_completion(comp)
                 word = buf.text.strip()
                 if not (word.startswith("/") and word in no_args):
                     if not buf.text.endswith(" ") and word.startswith("/") and " " not in word:
                         buf.insert_text(" ")
                     return
-            text = buf.text
+            self.finding = self.keys_open = False
+            text = self.unfold(buf.text)
             if not text.strip():
                 return
+            if text != buf.text:
+                buf.text = text                   # the history keeps what was pasted, not the marker
             buf.append_to_history()
+            self.pastes.clear()
             buf.reset()
             self.top = None
             self.submit(text)
@@ -1156,12 +1333,48 @@ class TUI:
 
         @kb.add("escape", filter=~asking)
         def _(e):
+            now, before = time.time(), self.last_esc
+            self.last_esc = 0.0
             if self.busy:
                 self.stop()
-            elif self.ta.buffer.complete_state:
+            elif self.ta.buffer.complete_state or self.finding or self.keys_open:
                 self.ta.buffer.cancel_completion()
+                self.finding = self.keys_open = False
             elif self.view.sel:
                 self.view.sel = None
+            elif now - before < 0.8:
+                if self.ta.text:
+                    self.ta.buffer.reset()
+                else:
+                    self.edit_last()
+            else:
+                self.last_esc = now
+                if self.ta.text or any(m["role"] == "user" for m in s["log"]):
+                    self.toast("esc again " + ("clears the box" if self.ta.text else "edits your last message"), secs=0.8)
+
+        @kb.add("<bracketed-paste>", filter=~asking)
+        def _(e):
+            self.paste(e.data)
+
+        @kb.add("c-v", filter=~asking & ~voicing)
+        def _(e):
+            self.paste_clipboard()
+
+        @kb.add("c-r", filter=~asking & ~voicing)
+        def _(e):
+            self.finding = not self.finding
+            self.ta.buffer.cancel_completion()
+            if self.finding:
+                self.ta.buffer.start_completion(select_first=False)
+
+        @kb.add("c-o")
+        def _(e):
+            self.expanded = not self.expanded
+            self.toast("long output shown in full" if self.expanded else "long output folded")
+
+        @kb.add("?", filter=~asking & ~voicing & empty)
+        def _(e):
+            self.keys_open = not self.keys_open
 
         @kb.add("c-c")
         def _(e):
@@ -1238,6 +1451,14 @@ class TUI:
                 if self.queue:
                     out.append(("class:warn", f"  · {len(self.queue)} queued"))
                 return out
+            cs = menu_state()
+            if cs:
+                word = "your earlier messages · type to narrow · " if self.finding else ""
+                return [("class:hint", f"  {word}"), ("class:key", "↑↓"), ("class:hint", " choose  "), ("class:key", "enter"),
+                        ("class:hint", " takes it  "), ("class:key", "esc"), ("class:hint", " closes  "),
+                        ("class:hint", f"{(cs.complete_index or 0) + 1} of {len(cs.completions)}")]
+            if self.finding:
+                return [("class:hint", "  your earlier messages · type to narrow · enter takes one · esc leaves")]
             if self.toast_msg and time.time() < self.toast_msg[1]:
                 return [("class:ok", " ✓ " + self.toast_msg[0])]
             if self.queue:
@@ -1257,9 +1478,26 @@ class TUI:
             max_mid = max(8, cols - tail)
             if len(mid) > max_mid:
                 mid = mid[:max_mid - 1] + "…"
-            return [("class:border", "╭─"), ("class:glyph", f" {g}"), ("class:label", f" {mid} ")] + (
-                [("class:border", "─ "), (f"class:mode-{mode}", f"{mode} mode "),
+            return [("class:glyph", f" {g}"), ("class:label", f" {mid} ")] + (
+                [("fg:" + agxui.edge(tail, cols), "─ "), (f"class:mode-{mode}", f"{mode} mode "),
                  ("class:hint", "⇧tab ")] if mode != "ask" else [])
+
+        def spark(w):
+            """Where the light on the box's edge is while a reply is coming: along the top, back along the bottom."""
+            if not (self.busy and agxui.animate()):
+                return None, None
+            at = time.time() * 70 % (2 * w + 40)
+            return (at, None) if at < w + 14 else (None, -(2 * w + 14 - at)) if at < 2 * w + 28 else (None, None)
+
+        def box_edge(top):
+            w = get_app().output.get_size().columns - MARGIN - 1
+            light = spark(w)[0 if top else 1]
+            run = lambda ch, x, n: [("fg:" + c, t) for t, c in agxui.edge_run(ch, x, n, w, spark=light)] if n > 0 else []
+            if not top:
+                return run("╰", 0, 1) + run("─", 1, w - 2) + run("╯", w - 1, 1)
+            mid = label()
+            used = 2 + sum(get_cwidth(t) for _, t in mid)
+            return run("╭", 0, 1) + run("─", 1, 1) + mid + run("─", used, w - used - 1) + run("╮", w - 1, 1)
 
         names = {}
 
@@ -1284,7 +1522,7 @@ class TUI:
             if self.voicing():                   # the voice screen shows its own keys
                 return []
             pairs = ([("esc", "stop"), ("pgup", "scroll"), ("enter", "queue")] if self.busy else
-                     [("enter", "send"), ("alt+enter", "newline"), ("/", "commands"), ("@", "file"), ("⇧tab", "mode"),
+                     [("enter", "send"), ("/", "commands"), ("?", "keys"), ("@", "file"), ("!", "shell"), ("⇧tab", "mode"),
                       ("drag", "copy"), ("pgup", "scroll")])
             # drop hints from the end rather than run into the left side
             room = get_app().output.get_size().columns - sum(get_cwidth(t) for _, t in hints_left()) - 3
@@ -1295,14 +1533,78 @@ class TUI:
                 out += [("class:key", k), ("class:hint", f" {v}  ")]
             return out
 
-        line = lambda ch, **k: Window(char=ch, height=1, style="class:border", **k)
         fixed = lambda fn: Window(FormattedTextControl(fn), height=1, dont_extend_width=True)
-        side = lambda: Window(char="│", width=1, style="class:border")
+        side = lambda i: Window(char="│", width=1, style=lambda: "fg:" + agxui.EDGE[i])
+        rim = lambda top: VSplit([Window(width=MARGIN), Window(FormattedTextControl(lambda: box_edge(top)), height=1), Window(width=1)])
         box = HSplit([
-            VSplit([Window(width=MARGIN), fixed(label), line("─"), line("╮", width=1), Window(width=1)]),
-            VSplit([Window(width=MARGIN), side(), Window(width=1), self.ta, Window(width=1), side(), Window(width=1)]),
-            VSplit([Window(width=MARGIN), line("╰", width=1), line("─"), line("╯", width=1), Window(width=1)]),
+            rim(True),
+            VSplit([Window(width=MARGIN), side(0), Window(width=1), self.ta, Window(width=1), side(1), Window(width=1)]),
+            rim(False),
         ])
+
+        # ---- the list of commands, files or earlier messages: above the box, never over it
+        MENU = 10
+
+        def menu_state():
+            cs = self.ta.buffer.complete_state
+            return cs if cs and cs.completions and not self.asking() else None
+
+        def menu_rows():
+            cs = menu_state()
+            return min(MENU, len(cs.completions), max(3, get_app().output.get_size().rows - 9)) if cs else 0
+
+        def menu_pick(i):
+            def on(ev):
+                if ev.event_type == MouseEventType.MOUSE_UP:
+                    cs = menu_state()
+                    if cs and i < len(cs.completions):
+                        self.ta.buffer.apply_completion(cs.completions[i])
+                elif ev.event_type == MouseEventType.SCROLL_DOWN:
+                    self.ta.buffer.complete_next()
+                elif ev.event_type == MouseEventType.SCROLL_UP:
+                    self.ta.buffer.complete_previous()
+                else:
+                    return NotImplemented
+            return on
+
+        def menu():
+            cs = menu_state()
+            if not cs:
+                return []
+            w, n = get_app().output.get_size().columns - MARGIN - 1, menu_rows()
+            at = cs.complete_index or 0
+            first = max(0, min(at - n // 2, len(cs.completions) - n))
+            shown = cs.completions[first:first + n]
+            typed = self.ta.buffer.document.text_before_cursor.split()[-1:] or [""]
+            head = min(max([get_cwidth(c.display_text) for c in shown] + [14]) + 3, w // 2)
+            out = []
+            for i, c in enumerate(shown, first):
+                on, name, meta = i == at, c.display_text, " ".join(c.display_meta_text.split())
+                band, click = "class:menu-on" if on else "class:menu", menu_pick(i)
+                if get_cwidth(name) > (head if meta else w) - 3:
+                    name = name[:(head if meta else w) - 4] + "…"
+                k = len(typed[0]) if typed[0] and name.lower().startswith(typed[0].lower()) else 0
+                room = w - head - 4
+                if get_cwidth(meta) > room:
+                    meta = meta[:max(0, room - 1)].rstrip(" ·(") + "…"
+                row = [(band + " class:menu-mark", " › " if on else "   ", click), (band + " class:menu-hit", name[:k], click),
+                       (band + " class:menu-name", name[k:], click)]
+                pad = max(1, head - get_cwidth(name))
+                row += [(band, " " * pad, click), (band + " class:menu-meta", meta, click)]
+                row.append((band, " " * max(0, w - 3 - get_cwidth(name) - pad - get_cwidth(meta)), click))
+                out += [("", " " * MARGIN)] + row + [("", "\n")]
+            return out[:-1]
+
+        class Above(Float):
+            """Sits on the row over the status line, however tall the message box is."""
+            @property
+            def bottom(self_):
+                info = self.ta.window.render_info
+                return (info.window_height if info else 1) + 4
+
+            @bottom.setter
+            def bottom(self_, value):
+                pass
         self.view = ChatView(self)
 
         def header():
@@ -1321,6 +1623,23 @@ class TUI:
         def header_right():
             return [("class:hint", f"{s.get('model', 'auto')} · {time.strftime('%H:%M')}  ")]
 
+        KEYS = [("enter", "send · queue it while a reply is coming"), ("alt+enter", "new line"), ("esc", "stop the reply"),
+                ("esc esc", "clear the box, or edit your last message"), ("shift+tab", "ask, auto or plan mode"),
+                ("/", "commands and skills"), ("@", "put a file in the message"), ("!", "run a shell command yourself"),
+                ("ctrl+v", "paste, pictures too"), ("ctrl+r", "find an earlier message"), ("ctrl+o", "unfold long output"),
+                ("drag", "select and copy"), ("pgup pgdn", "scroll · ctrl+end follows again"), ("ctrl+c twice", "leave")]
+
+        def keys_help():
+            cols = 2 if get_app().output.get_size().columns >= 104 else 1
+            rows = -(-len(KEYS) // cols)
+            out = []
+            for i in range(rows):
+                for k, v in KEYS[i::rows]:
+                    out += [("class:key", f"   {k:<13}"), ("class:hint", f"{v:<44}")]
+                out.append(("", "\n"))
+            return out[:-1]
+        showing_keys = Condition(lambda: self.keys_open and not self.ta.text)
+
         body = HSplit([
             ConditionalContainer(VSplit([fixed(header), Window(height=1), fixed(header_right)]),
                                  filter=Condition(lambda: not self.home_shown)),
@@ -1329,27 +1648,28 @@ class TUI:
                                  filter=voicing),
             Window(FormattedTextControl(status_line), height=1),
             ConditionalContainer(box, filter=~asking & ~voicing),
+            ConditionalContainer(Window(FormattedTextControl(keys_help), dont_extend_height=True),
+                                 filter=showing_keys & ~asking & ~voicing),
             VSplit([fixed(hints_left), Window(height=1), fixed(hints_right), Window(width=1)], style="class:bar"),
         ])
         root = FloatContainer(content=body, floats=[
-            Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=12, scroll_offset=1))])
+            Above(left=0, right=0, height=menu_rows, content=ConditionalContainer(
+                Window(FormattedTextControl(menu), wrap_lines=False), filter=Condition(lambda: menu_state() is not None)))])
         style = Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2, "fg": FG,
             "brand": f"bold {FG}", "brandx": f"bold {BLUE}",
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
             "warn": "#fbbf24 bold", "ok": "#4ade80", "auto-suggestion": DIM,
             "mode-auto": "#fbbf24 bold", "mode-plan": "#6cc6ff bold",
-            "completion-menu": "bg:#0e1219", "completion-menu.completion": f"bg:#0e1219 {FG2}",
-            "completion-menu.completion.current": "bg:#1b2a45 #ffffff bold",
-            "completion-menu.meta.completion": f"bg:#0e1219 {DIM}",
-            "completion-menu.meta.completion.current": f"bg:#1b2a45 {FG2}",
-            "scrollbar.background": "bg:#141922", "scrollbar.button": "bg:#334257",
+            "menu": "bg:#0c1017", "menu-on": "bg:#182238", "menu-mark": f"bold {BLUE}", "menu-hit": f"bold {agxui.BLUE_HI}",
+            "menu-name": FG, "menu-meta": MUTE,
         })
         from prompt_toolkit.output.defaults import create_output
         app = Application(layout=Layout(root, focused_element=self.ta), key_bindings=kb, style=style,
                           full_screen=True, mouse_support=True, output=create_output(stdout=sys.__stdout__),
                           color_depth=agxui.color_depth())
-        app.ttimeoutlen = 0.05                  # esc acts at once
+        app.ttimeoutlen = 0.05                  # esc acts at once: no waiting for the rest of an escape code,
+        app.timeoutlen = 0.1                    # nor (long) for the enter of alt+enter, which arrives with it
         return app
 
     def _ticker(self):

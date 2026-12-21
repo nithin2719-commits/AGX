@@ -37,16 +37,24 @@ Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
 
   agx compare "prompt"        answer the same prompt on several free models at once
   agx search "query"           search the web from the shell
-  agx search setup | status    your own search engine (SearXNG in Docker, no key):
-                               Google, Bing, DuckDuckGo and more instead of Wikipedia only
+  agx search setup | status    your own search engine (SearXNG in Podman or Docker, no key):
+                               Google, Bing and more, not only DuckDuckGo and Wikipedia
   agx browser [status]         the assistant's real browser (Chromium): it opens pages,
                                clicks, types, scrolls and takes screenshots; you OK each
                                site before it clicks or types there
   agx browser show | hide      watch it work, or sign in to sites yourself (kept)
   agx browser open <url> | shot [--full] | close
+  agx ctf <url|host:port|files|"description">   solve a CTF challenge: strong models
+                               with a real sandbox work until the flag is found
+                               (--local: only models here). Authorized targets only
+  agx ctf again [run] [--wrong "flag{..}"]      go on with a run, or past a decoy
+  agx ctf setup [--check]                       get what the solver works with, and list what is missing
+  agx ctf notes [get]                           the technique notes the solver looks things up in
+  agx ctf models [pull [name]] the cyber models AGX has, or pull them from Ollama
   agx mcp [list]               outside tool servers (MCP) the assistant can use
   agx mcp add <name> <command> [args] · agx mcp remove <name>
   agx sandbox prog.c [input]   compile and run a file in the sandbox
+  agx key [nvidia|groq|…]      your model keys: which are set, and pasting a new one
   agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
   agx memory · agx skills      what AGX remembers, and the skills it has
 
@@ -82,10 +90,10 @@ nothing) · @path pulls a file into a message · /todo shows its checklist ·
 Remote (another machine on your tailnet):
   AGX_URL=https://<machine>.<tailnet>.ts.net AGX_TOKEN=<token> agx
 """
-import argparse, base64, io, json, os, re, shutil, subprocess, sys, time
+import argparse, base64, io, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.request
 
-VERSION = "4.2.0"
+VERSION = "4.3.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
@@ -500,7 +508,7 @@ TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Rea
              "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill", "todo": "Planning",
              "repo_map": "Mapping", "search_files": "Searching", "find_files": "Looking", "edit_file": "Editing",
              "write_file": "Writing", "run_command": "Running", "search_chats": "Remembering",
-             "delegate": "Delegating", "make_skill": "Learning", "browser": "Browsing"}
+             "find_tools": "Looking", "delegate": "Delegating", "make_skill": "Learning", "browser": "Browsing"}
 
 
 def todo_panel(items):
@@ -558,20 +566,153 @@ def agent_ctx(s):
     return {"todo": s.get("todo") or [], "trace": trace[-30:], "chat_id": s.get("id")}
 
 
-def run_panel(result):
-    """The output of code that ran, as a full-width card under its tool line."""
+def tool_words(name, args):
+    """What the status line says while a tool runs: a verb and what it works on."""
+    arg = next((str(args[k]) for k in ("query", "url", "path", "command", "task", "name") if args.get(k)), "")
+    if name.startswith("mcp__"):                  # an outside tool: its server and name, in words
+        _, srv, tool = (name.split("__", 2) + ["", ""])[:3]
+        return "Using " + (tool or srv).replace("_", " "), arg
+    return TOOL_VERB.get(name, "Working"), " ".join(arg.split())
+
+
+def clipboard():
+    """(path of a picture, text): what is on the clipboard. A picture is saved to a file first."""
+    def get(cmd):
+        try:
+            r = subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
+            return r.stdout if r.returncode == 0 else b""
+        except (OSError, subprocess.SubprocessError):
+            return b""
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
+        kinds, pic, txt = get(["wl-paste", "--list-types"]), ["wl-paste", "-t", "image/png"], ["wl-paste", "-n"]
+    elif shutil.which("xclip"):
+        clip = ["xclip", "-selection", "clipboard", "-o"]
+        kinds, pic, txt = get(clip + ["-t", "TARGETS"]), clip + ["-t", "image/png"], clip
+    elif shutil.which("pbpaste"):
+        kinds, pic, txt = b"", None, ["pbpaste"]
+    else:
+        return None, ""
+    if b"image/" in kinds and pic:
+        data = get(pic)
+        if data:
+            folder = os.path.join(STATE, "pastes")
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            path = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S.png"))
+            with open(path, "wb") as f:
+                f.write(data)
+            return path, ""
+    return None, get(txt).decode("utf-8", "replace")
+
+
+def shell_line(s, command):
+    """`!command`: run it yourself, here, and let the assistant see the output with your next message."""
+    command = command.strip()
+    if s.pop("rc_from", None):                    # typed on a phone: this computer's shell is not for that
+        con.print("[warn]! commands only work at this computer[/warn]")
+        return
+    if not command:
+        con.print("[mute]!<command> runs it here, for example !git status[/mute]")
+        return
+    m = re.fullmatch(r"cd(?:\s+(.+))?", command)
+    if m:                                         # a shell of its own would forget it
+        try:
+            os.chdir(os.path.expanduser((m.group(1) or "~").strip().strip("'\"")))
+            con.print(f"[mute]now in[/mute] {os.getcwd()}")
+        except OSError as e:
+            con.print(f"[bad]{e.strerror}: {e.filename}[/bad]")
+        return
+    t0, stopped, stop = time.time(), False, getattr(TUI, "stop_ev", None)
+    if stop:
+        stop.clear()
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen([os.environ.get("SHELL") or "/bin/sh", "-c", command], stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            with spin(command[:50], ["Running"] if RICH else None):
+                while proc.poll() is None:
+                    if stop and stop.is_set():
+                        raise KeyboardInterrupt
+                    time.sleep(0.04)
+        except KeyboardInterrupt:
+            stopped = True
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(proc.pid, sig)
+                    proc.wait(2)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+                except OSError:
+                    break
+        size = out.seek(0, 2)
+        out.seek(max(0, size - 200_000))
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out.read().decode("utf-8", "replace")).replace("\r\n", "\n")
+    result = {"stage": "stopped" if stopped else "shell", "what": command, "exit": proc.returncode if proc.returncode is not None else -1,
+              "stdout": text, "seconds": round(time.time() - t0, 2)}
+    if TUI:
+        TUI.ran(result)
+    else:
+        show_run(result)
+    s.setdefault("ran", []).append(f"I ran `{command}` (exit {result['exit']}):\n```\n{text[-6000:].strip() or '(no output)'}\n```")
+    del s["ran"][:-5]
+
+
+def run_panel(result, full=False, width=None):
+    """The output of a command or program that ran, in a card headed by what ran."""
     if not RICH or "exit" not in result:
         return None
-    out = (result.get("stdout") or "") + (("\n" + result["stderr"]) if result.get("stderr") else "")
-    lines = out.rstrip().splitlines() or ["(no output)"]
-    body = "\n".join(lines[:25]) + (f"\n… {len(lines) - 25} more lines" if len(lines) > 25 else "")
+    ok = result["exit"] == 0
+    lines = agxui.clean_output((result.get("stdout") or "") + (("\n" + result["stderr"]) if result.get("stderr") else ""))
+    note = " · ".join(b for b in ("" if ok else f"exit {result['exit']}",
+                                  agxui.secs(result["seconds"]) if result.get("seconds") is not None else "") if b)
+    mine = result.get("stage") in ("shell", "stopped")            # you ran it to read it: more of it stays open
     from rich.padding import Padding
-    from rich.panel import Panel
-    from rich import box as rbox
-    secs = f" · {result['seconds']} s" if result.get("seconds") is not None else ""
-    return Padding(Panel(Text(body, style="fg2"), box=rbox.ROUNDED, border_style="ok" if result["exit"] == 0 else "bad",
-                         title=f"[dim]{result.get('stage', 'run')} · exit {result['exit']}{secs}[/dim]",
-                         title_align="left", padding=(0, 1), width=agxui.cols() - 3), (0, 0, 0, 2))
+    return Padding(agxui.output_card(
+        result.get("what") or result.get("stage", "run"), lines, ok, note, full=full, hint=" · ctrl+o shows them" if TUI else "",
+        width=(width or agxui.cols() - 1) - 2, room=(12, 14) if mine else (3, 9) if ok else (4, 14)), (0, 0, 0, 2))
+
+
+def already_shown(name, args):
+    """True when this edit was just on the screen above the question "Apply it?"; its card would say it twice."""
+    seen = LIVE.pop("seen", None) if name in ("edit_file", "write_file") else None
+    return seen is not None and os.path.normpath(seen) == os.path.normpath(str(args.get("path") or ""))
+
+
+def tool_card(name, args, result, full=False, width=None):
+    """What a finished tool did, as a card: a command with its output, an edit with its changed lines, a new file with
+    its first lines. None for the tools that one line describes."""
+    if not RICH or not isinstance(result, dict) or result.get("error") and "exit" not in result:
+        return None
+    if name in ("run_code", "run_command"):
+        code = args.get("code") or ""
+        n = len(code.strip().splitlines())
+        what = args.get("command") or f"{result.get('language') or args.get('language') or 'code'} · {n} line{'s' if n != 1 else ''} in the sandbox"
+        return run_panel(dict(result, what=what), full, width)
+    if name not in ("edit_file", "write_file"):
+        return None
+    from rich.padding import Padding
+    check = result.get("check") if isinstance(result.get("check"), dict) else {}
+    ok = not check or bool(check.get("ok"))
+    note = f"{check.get('check')} {'ok' if ok else 'check failed'}" if check else ""
+    kw = dict(note=note, ok=ok, full=full, width=(width or agxui.cols() - 1) - 2, hint=" · ctrl+o shows them" if TUI else "")
+    path = str(result.get("path") or args.get("path") or "")
+    if name == "edit_file" and result.get("diff"):
+        return Padding(agxui.diff_card(path, result["diff"], **kw), (0, 0, 0, 2))
+    if name == "write_file" and args.get("content"):
+        return Padding(agxui.file_card(path, args["content"], **kw), (0, 0, 0, 2))
+    return None
+
+
+def preview_block(preview):
+    """What the assistant wants to do, shown above the question."""
+    from rich.padding import Padding
+    from rich.syntax import Syntax
+    text, lexer = preview
+    if lexer == "diff":
+        m = re.search(r"^\+\+\+ (?:b/)?(.+)$", text, re.M)
+        return Padding(agxui.diff_card(m.group(1).strip() if m else "edit", text), (0, 0, 0, 2))
+    return Padding(Syntax(text, lexer, theme="monokai", line_numbers=lexer not in ("text", "bash"), word_wrap=True,
+                          background_color="default"), (0, 0, 0, 2))
 
 
 def show_run(result):
@@ -628,8 +769,7 @@ def stream_reply(gen, label="AGX", info=None):
                 view.feed(val)
             elif kind == "tool":
                 view.end_text()
-                sh.verb = TOOL_VERB.get(val["name"], "Working")
-                q = val["args"].get("query") or val["args"].get("url") or val["args"].get("path") or ""
+                sh.verb, q = tool_words(val["name"], val["args"])
                 sh.detail = (lambda q=q: q[:60])
             elif kind == "tool_done":
                 sh.verb, sh.detail = None, (lambda: short_model(model))
@@ -638,11 +778,9 @@ def stream_reply(gen, label="AGX", info=None):
                 if panel is not None:
                     view.note(panel)
                 else:
-                    view.note(Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
-                if val["name"] in ("run_code", "run_command"):
-                    panel = run_panel(val.get("result") or {})
-                    if panel is not None:
-                        view.note(panel)
+                    seen = already_shown(val["name"], val.get("args") or {})
+                    view.note(not seen and tool_card(val["name"], val.get("args") or {}, val.get("result"))
+                              or Text("  ⎿  " + val["summary"], style="bad" if val.get("error") else "dim"))
             elif kind == "error":
                 error = val
     except KeyboardInterrupt:
@@ -816,11 +954,8 @@ def tui_confirm(question, preview=None):
 
 
 def _ask_tui(preview, question, always):
-    from rich.syntax import Syntax
-    from rich.padding import Padding
     if preview is not None:
-        TUI.note(Padding(Syntax(preview[0], preview[1], theme="monokai", line_numbers=preview[1] != "diff",
-                                word_wrap=True, background_color="default"), (0, 0, 0, 2)))
+        TUI.note(preview_block(preview))
     ans = tui_confirm(question, preview)
     if ans == "a":
         always()
@@ -836,9 +971,7 @@ def _ask_inline(preview, question, always):
     try:
         if preview is not None:
             if RICH:
-                from rich.syntax import Syntax
-                con.print(Syntax(preview[0], preview[1], theme="monokai", line_numbers=preview[1] != "diff",
-                                 word_wrap=True))
+                con.print(preview_block(preview))
             else:
                 print(preview[0])
         ans = input(f"  {question} [Y/n/a=always] ").strip().lower()
@@ -907,11 +1040,6 @@ def approver(s):
         if kind == "run_command" and _ag.is_dangerous_command(args.get("command", "")):
             return False                                # dangerous commands (rm -rf, disk wipe, etc.) never auto-run
         if mode == "auto":
-            if kind == "edit_file" and preview is not None and RICH:   # show the change, do not ask
-                from rich.syntax import Syntax
-                from rich.padding import Padding
-                shown = Padding(Syntax(preview[0], "diff", theme="monokai", background_color="default"), (0, 0, 0, 2))
-                TUI.note(shown) if TUI else con.print(shown)
             if kind in ("edit_file", "write_file", "make_dir", "run_code", "run_command"):
                 return True
             if kind == "computer":
@@ -949,10 +1077,8 @@ def approver(s):
             return True
         if TUI:
             if preview is not None:
-                from rich.syntax import Syntax
-                from rich.padding import Padding
-                TUI.note(Padding(Syntax(preview[0], preview[1], theme="monokai", line_numbers=True, word_wrap=True,
-                                        background_color="default"), (0, 0, 0, 2)))
+                TUI.note(preview_block(preview))
+                LIVE["seen"] = args.get("path") if kind in ("edit_file", "write_file") else None
             ans = tui_confirm(question, preview)
             if ans == "a":
                 s[switch] = kind != "computer"
@@ -965,8 +1091,8 @@ def approver(s):
         try:
             if preview is not None:
                 if RICH:
-                    from rich.syntax import Syntax
-                    con.print(Syntax(preview[0], preview[1], theme="monokai", line_numbers=True, word_wrap=True))
+                    con.print(preview_block(preview))
+                    LIVE["seen"] = args.get("path") if kind in ("edit_file", "write_file") else None
                 else:
                     print(preview[0])
             ans = input(f"  {question} [Y/n/a=always] ").strip().lower()
@@ -1315,6 +1441,9 @@ def messages_for(s, attach=None):
     msgs = [{"role": m["role"], "content": m["content"]} for m in turns[-16:]]
     if s.get("system"):
         msgs.insert(0, {"role": "system", "content": s["system"]})
+    ran = [t for m in turns[-16:] for t in m.get("ran") or []]
+    if ran and msgs and msgs[-1]["role"] == "user":            # what `!command` printed
+        msgs[-1]["content"] = "\n\n".join(ran[-5:] + [msgs[-1]["content"]])
     if attach and msgs and msgs[-1]["role"] == "user":
         msgs[-1]["content"] = [{"type": "text", "text": msgs[-1]["content"]},
                                {"type": "image_url", "image_url": {"url": data_url(attach)}}]
@@ -1479,8 +1608,10 @@ def cmd_status(be):
 def _segs(pct, level="", n=24):
     """A lit-segment meter (the web app's Computer page, in characters)."""
     lit = 0 if pct is None else max(1 if pct > 0 else 0, round(pct * n / 100))
-    color = level or "accent"
-    return f"[{color}]{'▰' * lit}[/{color}][dim]{'▱' * (n - lit)}[/dim]"
+    rest = f"[dim]{'▱' * (n - lit)}[/dim]"
+    if level or not RICH:                         # a warning keeps its own colour
+        return f"[{level or 'accent'}]{'▰' * lit}[/{level or 'accent'}]" + rest
+    return "".join(f"[{c}]{t}[/{c}]" for t, c in agxui.edge_run("▰", 0, lit, n)) + rest
 
 
 def _gb(n):
@@ -1771,17 +1902,66 @@ def cmd_api(show):
     con.print("\n  [mute]Models[/mute]  agx/auto · agx/code · agx/reason · agx/vision · agx/quick · agx/write · "
               "agx/cyber · <provider>/<model>   (agx models)")
     con.print("  [mute]Images[/mute]  flux-fast · flux-dev · pollinations · hf-flux   (POST /v1/images/generations)\n")
+    import workspace
+    tok_file = workspace.tilde(os.path.join(STATE, "token"))
     ex = f"""curl {base}/chat/completions \\
-  -H "Authorization: Bearer $(cat ~/agent-team/state/token)" -H "Content-Type: application/json" \\
+  -H "Authorization: Bearer $(cat {tok_file})" -H "Content-Type: application/json" \\
   -d '{{"model":"agx/auto","messages":[{{"role":"user","content":"hi"}}],"stream":true}}'
 
-curl {base}/images/generations -H "Authorization: Bearer $(cat ~/agent-team/state/token)" \\
+curl {base}/images/generations -H "Authorization: Bearer $(cat {tok_file})" \\
   -H "Content-Type: application/json" -d '{{"prompt":"a red fox","aspect":"16:9","response_format":"url"}}'
 
 from openai import OpenAI
 c = OpenAI(base_url="{base}", api_key=open("{STATE}/token").read().strip())
 print(c.chat.completions.create(model="agx/code", messages=[{{"role":"user","content":"hi"}}]).choices[0].message.content)"""
     con.print(Markdown("```bash\n" + ex + "\n```", code_theme="monokai") if RICH else ex)
+
+
+SEARCH_KEYS = ("tavily", "brave", "searxng")
+
+
+def cmd_key(sub):
+    """agx key: which keys there are; agx key nvidia: paste one (hidden), save it, try it."""
+    if sub and sub[0].lower() in SEARCH_KEYS:
+        if len(sub) < 2:
+            die(f"agx key {sub[0]} <{'address' if sub[0].lower() == 'searxng' else 'key'}>")
+        con.print(_store().save_setting(sub[0], sub[1]))
+        return
+    import providers
+    import workspace
+    keyed = {p: c for p, c in providers.PROVIDERS.items() if c.get("env") and not c.get("custom")}
+    if not sub:
+        g = Table.grid(padding=(0, 2))
+        for p, c in keyed.items():
+            have = bool(providers.key_for(p))
+            g.add_row(Text(" ✓" if have else " ·", style="ok" if have else "dim"), Text(p, style="fg"),
+                      Text("set" if have else (c.get("signup") or ""), style="dim"))
+        con.print(g)
+        con.print("\n  [acc]agx key nvidia[/acc]  [mute]pastes one: it stays hidden, is kept in config.env, and is tried at once[/mute]\n"
+                  "  [mute]All of these have a free tier. Web search keys:[/mute] agx key tavily|brave <key>")
+        return
+    want = sub[0].lower()
+    prov = next((p for p, c in keyed.items() if want in (p, c["label"].lower())), None) \
+        or next((p for p, c in keyed.items() if p.startswith(want) or want in c["label"].lower()), None)
+    if not prov:
+        die(f"no provider called {sub[0]}: {', '.join(keyed)}")
+    cfg = keyed[prov]
+    key = sub[1] if len(sub) > 1 else ""
+    if not key:
+        import getpass
+        con.print(f"[mute]a free {cfg['label']} key:[/mute] {cfg.get('signup') or ''}")
+        try:
+            key = getpass.getpass("paste it here (it stays hidden): ")
+        except (EOFError, KeyboardInterrupt):
+            die("nothing saved")
+    r = workspace.save_key({"provider": prov, "key": key})
+    if not r["ok"]:
+        die(r["msg"])
+    con.print("[ok]✓[/ok] saved in config.env, readable only by you [dim]· trying it…[/dim]")
+    t = workspace.test_key({"provider": prov})
+    con.print(("[ok]✓[/ok] " if t["ok"] else "[bad]✗[/bad] ") + t["msg"], highlight=False, markup=True)
+    if not t["ok"]:
+        sys.exit(1)
 
 
 def cmd_code(target):
@@ -1805,7 +1985,7 @@ COMMANDS = {
     "/remix": "edit a picture (FLUX Kontext keeps the scene): /remix [file|last] make it night",
     "/pc": "this computer: health meters · /pc lock · sleep · shot · vol 40 · bright 60 · mute · play · next",
     "/phone": "WhatsApp and Telegram: status · /phone link (shows the QR here) · /phone unlink",
-    "/voice": "voice assistant (Groq Whisper + fast LLM + TTS): /voice · /voice auto · /voice status",
+    "/voice": "talk to AGX: a voice screen here in the terminal · /voice auto (hands free) · /voice status",
     "/see": "ask about a picture: /see shot.png what is wrong here?",
     "/attach": "attach a picture to your next message",
     "/drop": "remove the attached picture",
@@ -1844,6 +2024,7 @@ COMMANDS = {
     "/gallery": "recent images",
     "/status": "providers, sizes and image engines",
     "/crew": "projects and agents",
+    "/ctf": "solve a CTF challenge: paste it after /ctf, with its link and files · /ctf again · /ctf runs",
     "/web": "open the dashboard in the browser",
     "/code": "open the opencode coding agent here",
     "/help": "this list",
@@ -1876,8 +2057,8 @@ def make_completer(be):
         def get_completions(self, doc, ev):
             text = doc.text_before_cursor
             if text.startswith("/") and " " not in text:
-                for c, d in list(COMMANDS.items()):
-                    if c.startswith(text):
+                for c, d in sorted(COMMANDS.items(), key=lambda x: not x[0].startswith(text)):
+                    if text[1:] in c:                        # the ones that start with it first
                         yield Completion(c, -len(text), display_meta=d)
                 try:
                     for name, sk in _store().skills().items():
@@ -2000,8 +2181,23 @@ def recent_chats(s, n=LOAD_N):
     return [dict(c, n=i) for i, c in enumerate(chats, 1) if c.get("id") != s.get("id")][:n]
 
 
+def wall_edge(be):
+    """Light the boxes with the desktop wallpaper's own two colours, as the web page does."""
+    if be.remote:
+        return
+    try:
+        import workspace
+        src = workspace.wallpaper_path()
+        glow = workspace.wall_glow(src) if src else None
+        if glow:
+            agxui.set_edge(*glow[:2])
+    except Exception:
+        pass                                      # no wallpaper, or not one that can be read: the built-in colours stay
+
+
 def banner(be, s):
     if TUI:
+        threading.Thread(target=wall_edge, args=(be,), daemon=True).start()
         recent = recent_chats(s)
         TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION,
                       "recent": recent, "projects": project_names()},
@@ -2038,7 +2234,7 @@ def banner(be, s):
 
 def ask(be, s, text, attach=None, skill=None):
     s["log"].append({"role": "user", "content": text, "kind": "text",
-                     "image": attach, "at": time.strftime("%H:%M")})
+                     "image": attach, "at": time.strftime("%H:%M"), **({"ran": s.pop("ran")} if s.get("ran") else {})})
     try:
         msgs = messages_for(s, attach)
     except (OSError, RuntimeError) as e:
@@ -2129,7 +2325,9 @@ def process(be, s, line, echo=True):
         TUI.add_user(line, att)
     elif echo:
         agxui.you(con, line, att)
-    if line.startswith("/"):
+    if line.startswith("!"):
+        return shell_line(s, line[1:])
+    if line.startswith("/") and not as_image_path(line):
         return handle(be, s, line)
     # A picture dragged into the terminal arrives as its path.
     first, _, rest = line.partition(" ")
@@ -2216,7 +2414,7 @@ def handle(be, s, line):
             pass
         if t is not None:
             con.print(t)
-        con.print("[dim]Drop a picture into the terminal to attach it. Alt+Enter adds a line.[/dim]\n")
+        con.print("[dim]Drop a picture into the terminal to attach it. Alt+Enter adds a line, !command runs a shell command, ? lists the keys.[/dim]\n")
     elif cmd == "/img":
         prompt, opt = parse_img(arg.split())
         if not prompt:
@@ -2302,7 +2500,7 @@ def handle(be, s, line):
         if arg.startswith("img"):
             text = s.get("last_image") or ""
         else:
-            text = next((m["content"] for m in reversed(s["log"])
+            text = next((m.get("copy") or m["content"] for m in reversed(s["log"])
                          if m["role"] == "assistant" and m.get("kind") == "text" and not m.get("err")), "")
         if text and copy_text(text):
             con.print("[mute]copied[/mute]")
@@ -2535,7 +2733,7 @@ def handle(be, s, line):
         con.print(f"  [mute]web search now uses[/mute] [acc]{A.search_backend()}[/acc]")
         if A.search_backend() == "Wikipedia":
             con.print("  [warn]only Wikipedia so far:[/warn] [acc]/search setup[/acc] [dim]starts your own search "
-                      "engine (SearXNG in Docker, no key)[/dim]")
+                      "engine (SearXNG in Podman or Docker, no key)[/dim]")
         con.print("  [dim]or a free key: agx key tavily <key> · agx key brave <key> · agx key searxng <url>[/dim]")
     elif cmd == "/browser":
         cmd_browser(arg.split())
@@ -2557,6 +2755,11 @@ def handle(be, s, line):
             con.print("[mute]voice on: talk, space stops AGX, m mutes, esc leaves voice[/mute]")
         else:
             cmd_voice(arg.split())
+    elif cmd == "/ctf":
+        try:
+            ctf_paste(be, s, arg)
+        except ValueError:                        # only a command such as "again" is read as a shell line
+            con.print("[warn]a quote is not closed[/warn]")
     elif cmd == "/crew":
         cmd_crew()
     elif cmd == "/web":
@@ -2586,7 +2789,10 @@ def handle(be, s, line):
                 return
             ask(be, s, arg, skill=cmd[1:])
             return
-        con.print(f"[warn]unknown command {cmd}[/warn] [dim]- /help lists them[/dim]")
+        import difflib
+        near = difflib.get_close_matches(cmd, list(COMMANDS) + list(ALIASES), n=2, cutoff=0.6)
+        con.print(f"[warn]unknown command {cmd}[/warn] [dim]- " +
+                  (f"did you mean {' or '.join(near)}?" if near else "/help lists them") + "[/dim]")
 
 
 def cmd_mcp(words):
@@ -2707,7 +2913,7 @@ def cmd_rc(be, s, arg):
 
 
 def cmd_search_setup(act):
-    """agx search setup | status: your own SearXNG in Docker."""
+    """agx search setup | status: your own SearXNG, in Podman or Docker."""
     import localsearch as L
     if act == "status":
         st = L.status()
@@ -3019,6 +3225,265 @@ def cmd_upgrade(words):
     con.print(f"[ok]✓ upgraded[/ok]{tag}  ·  what changed is in CHANGELOG.md")
 
 
+def cmd_ctf(be, words, s=None):
+    """agx ctf <url|host:port|files|"description">: solve a CTF challenge (see
+    ctfagent). `agx ctf models` lists the cyber models AGX
+    has; `agx ctf models pull [name...]` pulls them from Ollama."""
+    import ctf
+    words = list(words)
+
+    # ---- the cyber models ------------------------------------------------
+    if words[:1] == ["models"]:
+        rest = words[1:]
+        if rest[:1] == ["pull"]:
+            names = [w for w in rest[1:] if not w.startswith("--")]
+            con.print("[mute]pulling cyber models from Ollama (large downloads; progress below)[/mute]")
+            res = ctf.pull(names or None, verbose=lambda m: err.print(f"  [dim]{m}[/dim]"))
+            for name, ok in res:
+                con.print(("[ok]● [/ok]" if ok else "[bad]● [/bad]") + name)
+            if any(ok for _, ok in res):
+                ctf.ensure_alias(verbose=lambda m: con.print(f"[mute]{m}[/mute]"))
+            elif not res:
+                con.print("[warn]nothing pulled[/warn]")
+            return
+        rows = ctf.cyber_models()
+        if not rows:
+            con.print("[warn]no cyber model installed[/warn] [dim]- agx ctf models pull[/dim]")
+            return
+        con.print("[acc]cyber models (Ollama), strongest first[/acc]")
+        b = ctf.brain()
+        for name, meta in rows:
+            drive = " [acc]· can drive[/acc]" if "tools" in (meta.get("caps") or []) else ""
+            star = " [ok]· brain[/ok]" if name == b else ""
+            con.print(f"  {name}  [dim]{meta.get('size_mb', 0)} MB[/dim]{drive}{star}")
+        built = ctf.CYBER_ALIAS in ctf.installed()
+        con.print(f"[dim]driver alias {ctf.CYBER_ALIAS}: "
+                  f"{'built' if built else 'built on first solve'} (context {ctf.CYBER_CTX})[/dim]")
+        return
+
+    # ---- Daybreak engine subcommands (engine | runs | report | daybreak) --
+    if words[:1] == ["engine"]:
+        import ctfengine
+        caps = ctfengine.capabilities()
+        sbx = caps.get("sandbox") or {}
+        con.print("[bold acc]⚑ Daybreak CTF engine capabilities[/bold acc]")
+        con.print(f"  sandbox:   [ok]{sbx.get('backend')}[/ok] (os_namespace={sbx.get('os_namespace_sandbox')})")
+        con.print(f"  ctf_venv:  {'[ok]ready[/ok] ' + caps['ctf_venv']['python'] if caps.get('ctf_venv', {}).get('ready') else '[warn]missing[/warn]'}")
+        con.print(f"  cai:       {'[ok]ready[/ok] ' + caps['cai']['root'] if caps.get('cai', {}).get('ready') else '[warn]missing[/warn]'}")
+        con.print(f"  installed: {caps.get('installed_count', 0)} Ollama models · escalation: {', '.join(caps.get('escalation') or []) or 'none pulled yet'}")
+        con.print("[acc]routes & active MCPs[/acc]")
+        for cat, picks in (caps.get("routes") or {}).items():
+            amcp = ", ".join((caps.get("active_mcp") or {}).get(cat) or []) or "none"
+            con.print(f"  {cat:<10} model=[ok]{picks[0] if picks else 'none'}[/ok]  mcp=[dim]{amcp}[/dim]")
+        con.print(f"[dim]staged ({len(caps.get('staged_tools') or [])}): "
+                  + ", ".join(t["id"] for t in (caps.get("staged_tools") or [])) + "[/dim]")
+        return
+
+    if words[:1] == ["runs"]:
+        import ctfengine
+        rows = ctfengine.list_runs(25)
+        if not rows:
+            con.print("[dim]no challenges yet: agx ctf \"the description\" file ...[/dim]")
+            return
+        g = Table.grid(padding=(0, 2))
+        for r in rows:
+            g.add_row(Text("✓" if r["solved"] else "·", style="ok" if r["solved"] else "dim"), Text(r["id"], style="fg"),
+                      Text(f"{r['category']} · {r['steps']} commands", style="dim"),
+                      Text(r["flag"], style="ok") if r["solved"] else Text("not solved", style="dim"))
+        con.print(g)
+        con.print("[dim]agx ctf again <name> goes on with one · agx ctf report <name> shows how it went[/dim]")
+        return
+
+    if words[:1] == ["setup"]:                               # everything a new computer needs to solve challenges
+        import ctfagent
+        import ctfengine
+        import ctfnotes
+        left = []
+        if "--check" not in words:
+            try:
+                left = ctfengine.setup_python(say=lambda m: con.print(f"  [dim]{m}[/dim]"))
+                if not ctfnotes.folders():
+                    ctfnotes.get(say=lambda m: con.print(f"  [dim]{m}[/dim]"))
+            except (RuntimeError, OSError) as e:
+                con.print(f"  [bad]{e}[/bad]")
+        else:
+            left = ctfengine.missing_libs()
+        from workspace import tilde
+        ready = os.access(os.path.join(ctfengine.CTF_VENV, "bin", "python3"), os.X_OK)
+        con.print((f"  [ok]✓[/ok] Python for scripts  [dim]{tilde(ctfengine.CTF_VENV)}[/dim]" if ready else "  [warn]·[/warn] no Python for scripts yet")
+                  + (f"  [warn]without {', '.join(left)}[/warn]" if ready and left else ""))
+        con.print("  [ok]✓[/ok] technique notes" if ctfnotes.folders() else "  [warn]·[/warn] no technique notes yet  [dim]agx ctf notes get[/dim]")
+        boxed = shutil.which("bwrap")
+        con.print("  [ok]✓[/ok] sandbox (bubblewrap)" if boxed else "  [warn]·[/warn] no sandbox: install bubblewrap")
+        g, short = Table.grid(padding=(0, 2)), False
+        for kind, have, gone in ctfagent.tools_here():
+            short = short or len(have) * 2 < len(have) + len(gone)
+            g.add_row(Text("  " + kind, style="fg"), Text(" ".join(have) or "nothing yet", style="ok" if have else "warn"),
+                      Text(("not here: " + " ".join(gone)) if gone else "", style="dim"))
+        con.print(g)
+        get = next((c for m, c in ctfengine.CTF_PACKAGES.items() if shutil.which(m)), "")
+        if short and get:
+            con.print(f"\n  [mute]the usual tools:[/mute]  {get}", soft_wrap=True, highlight=False)
+        return
+
+    if words[:1] == ["notes"]:                               # what the solver looks techniques up in
+        import ctfnotes
+        if words[1:2] == ["get"]:
+            ctfnotes.get(say=lambda m: con.print(f"  [dim]{m}[/dim]"))
+        have = {n: d for n, d, _ in ctfnotes.folders()}
+        for name, _, _ in ctfnotes.SOURCES:
+            con.print(f"  [ok]✓[/ok] {name}  [dim]{have[name]}[/dim]" if name in have else f"  [dim]· {name}  not here[/dim]")
+        con.print("[dim]agx ctf notes get downloads the public ones · your own go in ~/.local/share/agx/ctf-notes[/dim]")
+        return
+
+    if words[:1] == ["unload"]:
+        import ctfengine
+        dropped = ctfengine.unload_all()
+        con.print(f"[ok]unloaded ({len(dropped)}):[/ok] " + (", ".join(dropped) or "VRAM already empty"))
+        return
+
+    if words[:1] == ["report"]:
+        import ctfengine
+        rid = words[1] if len(words) > 1 else ""
+        txt = ctfengine.read_report(rid)
+        if txt is None:
+            die(f"report not found for run id: {rid!r}")
+        con.print(txt)
+        return
+
+    if words[:1] == ["daybreak"]:
+        import ctfengine, providers
+        from rich.markup import escape as _esc
+        rest = words[1:]
+        mode, cat, cname, rx, steps, note, use_cloud, pos, i = "auto", "auto", "", ctfengine.DEFAULT_FLAG_RX, 24, "", False, [], 0
+        while i < len(rest):
+            w = rest[i]
+            if w == "--mode" and i + 1 < len(rest):
+                mode, i = rest[i + 1].lower(), i + 2
+            elif w == "--cat" and i + 1 < len(rest):
+                cat, i = rest[i + 1].lower(), i + 2
+            elif w == "--name" and i + 1 < len(rest):
+                cname, i = rest[i + 1], i + 2
+            elif w == "--regex" and i + 1 < len(rest):
+                rx, i = rest[i + 1], i + 2
+            elif w == "--note" and i + 1 < len(rest):
+                note, i = rest[i + 1], i + 2
+            elif w == "--steps" and i + 1 < len(rest) and rest[i + 1].isdigit():
+                steps, i = max(2, min(int(rest[i + 1]), 80)), i + 2
+            elif w == "--cloud":
+                use_cloud, i = True, i + 1
+            elif w.startswith("--"):
+                die(f"unknown option: {w}")
+            else:
+                pos.append(w); i += 1
+        file_args = [os.path.expanduser(p) for p in pos if os.path.isfile(os.path.expanduser(p))]
+        non_files = [p for p in pos if not os.path.isfile(os.path.expanduser(p))]
+        target = " ".join(non_files).strip() if non_files else (os.path.basename(file_args[0]) if file_args else "")
+        if not target and not file_args and not note:
+            die('agx ctf daybreak <file...|url|host:port> [--mode auto|daybreak|race|cai] [--cat C] [--name N] [--regex R] [--note "..."] [--steps N] [--cloud]')
+        if mode not in ("auto", "daybreak", "race", "cai"):
+            die(f"invalid --mode {mode!r} (choose auto, daybreak, race, or cai)")
+        files = file_args
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", (cname or os.path.basename(target) or cat))[:36].strip("_") or "chal"
+        run = ctfengine.CTFRun(f"{slug}-{int(time.time()) % 100000}", category=cat,
+                               description=note, target=target, flag_regex=rx,
+                               files=files, max_steps=steps, name=(cname or slug))
+        vb = lambda m: con.print(f"  [dim]{_esc(str(m))}[/dim]")
+        cc = ctfengine.build_cloud_failover(run, verbose=vb) if use_cloud else None
+        if cc:
+            run.bb.model = "(cloud-failover)"
+        res = ctfengine.autosolve(run, cloud_call=cc, mode=mode, verbose=vb)
+        if res.get("solved"):
+            con.print(f"[ok]⚑ VERIFIED FLAG:[/ok] {res['flag']}")
+        else:
+            con.print("[warn]not solved (no flag certified from evidence)[/warn]")
+        con.print(f"[dim]report: {res.get('report')}[/dim]")
+        return
+
+    # ---- solve a challenge ----------------------------------------------
+    import ctfagent
+    import ctfengine
+    if not RICH:
+        die("agx ctf needs the rich package: pip install rich")
+    import agxctf
+    if be.remote:
+        die("agx ctf works in this computer's sandbox: run it on this computer")
+    if words[:1] == ["again"]:
+        val, pos, i = {"--wrong": ""}, [], 1
+        while i < len(words):
+            if words[i] in val and i + 1 < len(words):
+                val[words[i]], i = words[i + 1], i + 2
+            else:
+                pos.append(words[i]); i += 1
+        runs = ctfengine.list_runs(1)
+        got = ctfagent.reopen(pos[0] if pos else (runs[0]["id"] if runs else ""), val["--wrong"])
+        if not got:
+            die("no such run to go on with: agx ctf runs")
+        run, opts = got
+    else:
+        val, pos, i = {}, [], 1 if words[:1] == ["solve"] else 0
+        while i < len(words):
+            w = words[i]
+            if w in CTF_OPTS and i + 1 < len(words):
+                val[w[2:]], i = words[i + 1], i + 2
+            elif w == "--local":
+                val["local"], i = True, i + 1
+            elif w.startswith("--"):
+                die(f"unknown option: {w}")
+            else:
+                pos.append(w); i += 1
+        files = [os.path.expanduser(p) for p in pos if os.path.isfile(os.path.expanduser(p))]
+        text = " ".join(p for p in pos if not os.path.isfile(os.path.expanduser(p)))
+        if not (files or text or val.get("desc")):
+            die('agx ctf <url|host:port|file ...|"the description"> [--desc "..."] [--cat web|pwn|rev|crypto|forensics|osint|misc]'
+                '\n        [--format "flag{}"] [--local] [--model provider/name] [--solvers N]'
+                '\n  or: agx ctf again [run] [--wrong "flag{...}"] · agx ctf runs · agx ctf report <run> · agx ctf models')
+        run, opts = ctf_run(files, text, val)
+    agxctf.work(sys.modules[__name__], run, opts, s)
+
+
+CTF_OPTS = ("--desc", "--note", "--cat", "--format", "--name", "--model", "--solvers")
+
+
+def ctf_run(files, text, val):
+    """(run, solve options) for a new challenge: its files, what was written about it, and the options given."""
+    import ctfengine
+    plain = text and not re.fullmatch(r"\S+", text)              # a sentence is the description, one word the address
+    target = "" if plain else text
+    desc = "\n".join(t for t in (text if plain else "", val.get("desc"), val.get("note")) if t)
+    name = val.get("name") or (desc.strip().splitlines()[0][:60] if desc.strip() else os.path.basename(files[0]) if files else target)
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:36].strip("_.") or "challenge"
+    try:
+        run = ctfengine.CTFRun(f"{slug}-{int(time.time() * 1000) % 100000000}", category=val.get("cat", "auto").lower(), description=desc,
+                               target=target, flag_regex=val.get("format", ""), files=files, name=name)
+    except re.error as e:
+        die(f"that flag format is not valid: {e}")
+    opts = {"local": bool(val.get("local")), "model": val.get("model", "")}
+    if str(val.get("solvers", "")).isdigit():
+        opts["lanes"] = int(val["solvers"])
+    return run, opts
+
+
+def ctf_paste(be, s, text):
+    """/ctf and everything after it, as it was pasted."""
+    if not RICH:
+        return cmd_ctf(be, text.split(), s)
+    import agxctf
+    if not text.strip():
+        return agxctf.guide(con)
+    if agxctf.COMMAND.fullmatch(text.strip()):
+        return cmd_ctf(be, shlex.split(text), s)
+    if be.remote:
+        die("agx ctf works in this computer's sandbox: run it on this computer")
+    val, files, desc = agxctf.read(text)
+    if not (files or desc):
+        return agxctf.guide(con)
+    if files:
+        con.print("[mute]  with " + ", ".join(os.path.basename(f) for f in files).replace("[", "\\[") + "[/mute]")
+    run, opts = ctf_run(files, desc, val)
+    agxctf.work(sys.modules[__name__], run, opts, s, asked=text.strip()[:4000])
+
+
 def cmd_exec(be, model, words):
     """agx exec "task": one task with no questions asked, for scripts and CI.
     On its own it reads, searches and answers but changes nothing; --auto
@@ -3211,7 +3676,7 @@ def _python_dashboard_cmd(cmd):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
-    g = argparse.ArgumentParser(add_help=False)
+    g = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     g.add_argument("-m", "--model", default=os.environ.get("AGX_MODEL", "auto"))
     g.add_argument("-c", "--continue", dest="cont", action="store_true")
     g.add_argument("--inline", action="store_true")
@@ -3290,9 +3755,7 @@ def main(argv=None):
         cmd_code(sub[0] if sub else "")
         return
     if cmd == "key":
-        if len(sub) < 2:
-            die("agx key tavily|brave|searxng <key or URL>")
-        con.print(_store().save_setting(sub[0], sub[1]))
+        cmd_key(sub)
         return
     if cmd == "sandbox":
         if not sub or not os.path.isfile(sub[0]):
@@ -3378,6 +3841,9 @@ def main(argv=None):
         return
 
     be = backend(args)
+    if cmd == "ctf":
+        cmd_ctf(be, sub)
+        return
     if cmd == "models":
         cmd_models(be, sub[0] if sub else "")
     elif cmd == "status":

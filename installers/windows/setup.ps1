@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-AGX 4.0 Interactive First-Run Setup Wizard for Windows 10/11.
+AGX Interactive First-Run Setup Wizard for Windows 10/11.
 #>
 [CmdletBinding()]
 param(

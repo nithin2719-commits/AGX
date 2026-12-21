@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -214,6 +215,53 @@ class Lifecycle(unittest.TestCase):
         for n in range(6):
             self.assertEqual(runs[f"life_multi_{n}"]["goal"], f"goal {n}")
             self.assertEqual(runs[f"life_multi_{n}"]["completed_steps"], 2)
+
+    def test_a_full_team_makes_the_next_step_wait_not_fail(self):
+        # One seat and three runs of two steps. The first step sits longer than the two seconds the others used to wait before
+        # giving up, and the second step of a run passes notes on, which used to ask for a seat while sitting on the only one.
+        from agx_env.intelligence.workforce import AgentCallLedger
+        ledger = AgentCallLedger(max_concurrent=1, path=os.path.join(self.tmp, "ledger.json"))
+        busy, most, lock, first, out = [0], [0], threading.Lock(), [2.3], {}
+
+        def work(s, pr, **k):
+            with lock:
+                busy[0] += 1
+                most[0] = max(most[0], busy[0])
+                nap = first.pop() if first else 0.05
+            time.sleep(nap)
+            with lock:
+                busy[0] -= 1
+            return ok(s, pr)
+
+        def go(n):
+            p = plan(f"life_full_{n}", step("a", "A", "research", [], "g1"), step("b", "B", "coding", ["a"], "g2"))
+            try:
+                r = supervisor.execute_plan(p, runner=work, run_id=f"life_full_{n}")
+                out[n] = r["status"] if r["status"] == "completed" else str(r.get("error") or r)[:200]
+            except Exception as e:                       # noqa: BLE001
+                out[n] = str(e)
+
+        with mock.patch("agx_env.intelligence.workforce.DEFAULT_LEDGER", ledger):
+            threads = [threading.Thread(target=go, args=(n,)) for n in range(3)]
+            [t.start() for t in threads]
+            [t.join(30) for t in threads]
+        self.assertEqual(out, {n: "completed" for n in range(3)})
+        self.assertEqual(most[0], 1)
+        self.assertEqual(ledger.usage_today(), {"research": 3, "coding": 6})
+        self.assertTrue(ledger._sem.acquire(timeout=0), "every seat was given back")
+
+    def test_waiting_for_a_seat_ends_when_the_run_is_stopped(self):
+        from agx_env.intelligence.workforce import AgentCallLedger
+        ledger = AgentCallLedger(max_concurrent=1, path=os.path.join(self.tmp, "ledger.json"))
+        self.assertTrue(ledger.acquire_turn("a")[0])
+        t0, stop = time.time(), threading.Event()
+        threading.Timer(0.3, stop.set).start()
+        got, why = ledger.acquire_turn("b", wait=30, cancelled=stop.is_set)
+        self.assertEqual((got, "cancelled" in why), (False, True))
+        self.assertLess(time.time() - t0, 2)
+        self.assertEqual(ledger.acquire_turn("b", wait=0), (False, "team concurrency ceiling busy"))
+        self.assertEqual(ledger.acquire_turn("notes", place=False), (True, "ok"))
+        self.assertEqual(ledger.usage_today(), {"a": 1, "notes": 1}, "a turn that never began is not counted")
 
     def test_cancelling_one_run_does_not_touch_another(self):
         a = plan("life_x", step("a", "A", "research", [], "g1"), step("b", "B", "coding", ["a"], "g2"))

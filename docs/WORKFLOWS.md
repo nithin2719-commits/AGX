@@ -1,6 +1,6 @@
-# AGX 4.0 Workflows & Multi-Agent Automation
+# AGX Workflows & Multi-Agent Automation
 
-AGX 4.0 executes natural-language plans, saved workflows, and event-driven routines through a unified DAG runtime backed by `supervisor.py`, `workflows.py`, `agx_env/intelligence/dag.py`, `agx_env/intelligence/workforce.py`, and `agx_env/automation/job_runner.py`.
+AGX executes natural-language plans, saved workflows, and event-driven routines through a unified DAG runtime backed by `supervisor.py`, `workflows.py`, `agx_env/intelligence/dag.py`, `agx_env/intelligence/workforce.py`, and `agx_env/automation/job_runner.py`.
 
 ## DAG Execution & Pre-Flight Validation
 Before any step launches (`supervisor.execute_plan`, `workflows.run_workflow`), `agx_env/intelligence/dag.py` (`validate_dag`) performs topological Kahn verification to reject:

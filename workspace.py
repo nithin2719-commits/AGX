@@ -36,6 +36,12 @@ def _load(name):
 
 
 # ------------------------------------------------------------------ overview
+def tilde(path):
+    """A path the way people type it: ~/agx, not /home/somebody/agx."""
+    h = os.path.expanduser("~")
+    return "~" + path[len(h):] if path == h or path.startswith(h + os.sep) else path
+
+
 def state():
     """Everything the Workspace tab shows. Keys are reported as set or not set,
     never as values."""
@@ -62,7 +68,9 @@ def state():
     return {"ok": True, "providers": rows, "tiers": tiers,
             "limits": {"turns": TURNS, "message_chars": MSG_CHARS, "total_chars": TOTAL_CHARS},
             "tasks": tasks, "models": choices(), "images": images.engines(),
-            "aspects": list(images.ASPECTS), "image_count": len(images.gallery(100000))}
+            "aspects": list(images.ASPECTS), "image_count": len(images.gallery(100000)),
+            "setup": not providers.is_offline() and bool(providers.first_steps()),        # nothing to talk to yet: the page says what to do
+            "dir": tilde(providers.BASE), "token_file": tilde(os.path.join(providers.STATE, "token"))}
 
 
 def _ollama_caps(prov):
@@ -223,7 +231,8 @@ def _sources(name, result):
     return []
 
 
-def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_ev=None, run_id=None, voice_mode=False):
+def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_ev=None, run_id=None, voice_mode=False,
+                   system=None):
     """agent.run on a thread, so interactive or voice tool confirmations carry {ask} cards
     to the browser and resume via ws_answer, with cancellation & voice policy parity."""
     import agent
@@ -321,6 +330,10 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
     def work():
         try:
             kw = {"mode": "plan"} if mode == "plan" else {}
+            if voice_mode:
+                kw["quick"] = True                # spoken: the models that begin answering soonest
+            if system:
+                kw["system"] = system
             for item in agent.run(convo, tools=tools, project=project, approve=approve, max_steps=WEB_STEPS, **kw):
                 if _is_cancelled():
                     break
@@ -1435,6 +1448,136 @@ def wall_image():
     return _jpeg_once(src, WALL_DIR, fit, 86)
 
 
+def _glow_from(im):
+    """The two strongest colours in a picture, the one that sits further left first: what its light is made of.
+    A picture with one colour gives that colour twice; one with none gives None."""
+    import colorsys
+    im = im.convert("RGB")
+    im.thumbnail((112, 112))
+    w, raw, bins = im.width, im.tobytes(), {}
+    for i in range(len(raw) // 3):
+        h, sat, v = colorsys.rgb_to_hsv(*(c / 255 for c in raw[i * 3:i * 3 + 3]))
+        if sat < 0.45 or v < 0.35:
+            continue
+        b = bins.setdefault(int(h * 24) % 24, [0.0, 0.0, 0.0, 0.0])
+        k = sat * v * v                          # bright and pure counts most: a rim of light beats a dark coat
+        b[0] += k
+        b[1] += k * (i % w) / w
+        b[2] += k * sat
+        b[3] += k * h
+    if not bins:
+        return None
+    near = lambda a, b: min((a - b) % 24, (b - a) % 24)
+    mass = {h: sum(b[0] for o, b in bins.items() if near(h, o) <= 1) for h in bins}
+    first = max(mass, key=mass.get)
+    far = {h: m for h, m in mass.items() if near(h, first) >= 5}
+    second = max(far, key=far.get) if far else None
+    if second is None or far[second] < 0.06 * mass[first]:
+        second = first
+    out = []
+    for h in (first, second):
+        b = bins[h]
+        rgb = colorsys.hls_to_rgb(b[3] / b[0], 0.6, max(0.85, min(1, b[2] / b[0])))
+        out.append((b[1] / b[0], _hex(255 * c for c in rgb)))
+    out.sort()
+    return [c for _, c in out]
+
+
+_WALL_MADE = {}                                  # {wallpaper's key: its glow}, and the one video being made
+_WALL_LOCK = threading.Lock()
+
+
+def wall_glow(src):
+    st = os.stat(src)
+    key = (src, st.st_mtime_ns)
+    if key not in _WALL_MADE:
+        try:
+            from PIL import Image
+            with Image.open(src) as im:
+                glow = _glow_from(im)
+        except Exception:                        # not a picture PIL reads: the page keeps its accent
+            glow = None
+        _WALL_MADE.clear()
+        _WALL_MADE[key] = glow
+    return _WALL_MADE[key]
+
+
+# A moving wallpaper (a GIF, an animated WebP) moves behind the home page too: it is made once into a small looping
+# VP9 video, which the graphics chip plays for almost nothing where the GIF would keep a core busy.
+WALL_LIVE = {".gif", ".webp", ".apng", ".mp4", ".webm", ".mkv", ".mov"}
+WALL_VIDEO_MAX = (150 * 2**20, 45.0)             # source bytes, seconds: more than this stays a still
+
+
+def _wall_video_file(src):
+    import hashlib
+    st = os.stat(src)
+    return os.path.join(WALL_DIR + "-live", hashlib.sha1(f"{src}|{st.st_mtime_ns}|{st.st_size}|1".encode()).hexdigest()[:16] + ".webm")
+
+
+def _make_wall_video(src, out):
+    """src's frames as a silent VP9 loop at most 1920 wide, written to out. True when there was something to move."""
+    import av
+    part, n = out + ".part", 0
+    with av.open(src) as i:
+        v = i.streams.video[0]
+        rate = max(8, min(30, round(float(v.average_rate or 15))))
+        k = min(1, 1920 / v.width)
+        w, h = int(v.width * k) // 2 * 2, int(v.height * k) // 2 * 2
+        with av.open(part, "w", format="webm") as o:
+            t = o.add_stream("libvpx-vp9", rate=rate)
+            t.width, t.height, t.pix_fmt, t.bit_rate = w, h, "yuv420p", 0
+            t.options = {"crf": "33", "deadline": "realtime", "cpu-used": "5", "row-mt": "1", "threads": "4", "g": "240"}
+            first = None
+            for f in i.decode(v):
+                at = float(f.time or 0)
+                first = at if first is None else first
+                if at - first > WALL_VIDEO_MAX[1]:
+                    break
+                want = round((at - first) * rate)
+                if want < n:                     # faster than we play: skip
+                    continue
+                f = f.reformat(width=w, height=h, format="yuv420p")
+                f.pts, f.time_base = want, t.codec_context.time_base
+                n = want + 1
+                o.mux(t.encode(f))
+            o.mux(t.encode(None))
+    if n < 2:
+        os.remove(part)
+        return False
+    os.replace(part, out)
+    return True
+
+
+def wall_video(make=True):
+    """The current wallpaper as a looping video, or None: it does not move, or the video is still being made (once, in the
+    background, on the first ask)."""
+    src = wallpaper_path()
+    if not src or os.path.splitext(src)[1].lower() not in WALL_LIVE or os.path.getsize(src) > WALL_VIDEO_MAX[0]:
+        return None
+    out = _wall_video_file(src)
+    if os.path.exists(out):
+        return out if os.path.getsize(out) else None          # an empty file: tried, and it does not move
+    if make and _WALL_LOCK.acquire(blocking=False):
+        def work():
+            try:
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                try:
+                    ok = _make_wall_video(src, out)
+                except Exception:                # no video library, or an odd file: the still does
+                    ok = False
+                if not ok:
+                    open(out, "wb").close()
+                for f in os.listdir(os.path.dirname(out)):    # only the newest is kept
+                    if f != os.path.basename(out):
+                        os.remove(os.path.join(os.path.dirname(out), f))
+            except OSError:
+                pass
+            finally:
+                _WALL_LOCK.release()
+        threading.Thread(target=work, name="wall-video", daemon=True).start()
+    return None
+
+
 # ---------------------------------------------------------------- the weather
 # For the home deck: wttr.in's JSON (no key; it places this machine from its
 # address), fetched at most every 20 minutes and kept between restarts. When
@@ -1536,8 +1679,10 @@ def wall_state(body=None):
     if not src:
         return {"ok": True, "has": False}
     st = os.stat(src)
+    live = bool(wall_video())
     return {"ok": True, "has": True, "name": os.path.splitext(os.path.basename(src))[0],
-            "v": f"{int(st.st_mtime)}{st.st_size % 100000}", "palette": wall_palette(src)}
+            "v": f"{int(st.st_mtime)}{st.st_size % 100000}", "palette": wall_palette(src), "glow": wall_glow(src),
+            "live": live, "making": not live and _WALL_LOCK.locked()}
 
 
 # ------------------------------------------------------------------ free up space (Computer page)
@@ -1804,6 +1949,17 @@ def voice_session(body):
             mode=str(b.get("mode") or cfg.get("activation_mode") or "continuous"),
             device=str(b.get("device") or cfg.get("mic_device_id") or ""),
         )
+        if b.get("warmup"):                      # what the first question would otherwise wait for
+            def ready():
+                try:
+                    import agent, mcpclient
+                    voice_facts()
+                    if not voice._voice_offline(cfg):
+                        agent.tool_models(True)
+                        mcpclient.schemas_soon("")
+                except Exception:
+                    pass
+            threading.Thread(target=ready, name="agx-voice-ready", daemon=True).start()
         if (
             b.get("warmup")
             and not voice._SHUTDOWN_EV.is_set()
@@ -1943,6 +2099,185 @@ def voice_barge(body=None):
     return {"ok": True, "stopped": bool(voice.stop_speaking()), "epoch": voice.current_epoch(), "session": None}
 
 
+# What a spoken turn is told. The full assistant's instructions and all its tools are some 4,000 tokens: read before every
+# answer, and two questions a minute would use up a free provider's allowance. Voice has its own page of a few hundred
+# words, with this computer's readings in it, so "how is my battery" needs no tool at all.
+_FACTS = {"at": 0.0, "d": None, "busy": None}
+
+
+def voice_facts(max_age=25, wait=0.0):
+    """This computer's readings, at most max_age seconds old, or the last ones while new ones are being taken."""
+    if time.monotonic() - _FACTS["at"] > max_age or not _FACTS["d"]:
+        t = _FACTS["busy"]
+        if not (t and t.is_alive()):
+            def take():
+                try:
+                    _FACTS.update(d=computer_state(), at=time.monotonic())
+                    if not providers.is_offline():
+                        weather()                     # cached for twenty minutes; ready for the next question
+                except Exception:
+                    pass
+            t = _FACTS["busy"] = threading.Thread(target=take, name="voice-facts", daemon=True)
+            t.start()
+        if wait:
+            t.join(wait)
+    return _FACTS["d"]
+
+
+# Which words call for which reading. A voice question goes to a cloud model, so it takes along what it is about and
+# nothing else: not where you are, what you listen to or how your computer is doing. The name of the network never goes.
+VOICE_ABOUT = {
+    "battery": r"batter|charg|\bpower\b|plug", "cpu": r"\bcpu\b|processor|temperature|overheat|\bfans?\b|\bslow|\blag|\bload\b",
+    "memory": r"memory|\bram\b|\bslow|\blag", "disk": r"\bdisk|storage|\bspace\b|\bdrive\b|gigabyte|\bgigs?\b",
+    "wifi": r"wi-?\s?fi|internet|network|signal|online|offline|connect", "sound": r"volume|loud|quiet|sound|\bmute|\bhear\b|speaker",
+    "brightness": r"bright|\bdim|\bscreen\b|\bdark",
+    "weather": r"weather|\brain|umbrella|outside|outdoors|\bcold\b|\bhot\b|\bwarm|sunny|cloud|temperature|forecast|jacket|storm|\bwind|snow|degrees",
+    "media": r"\bsongs?\b|music|\bplaying\b|\btrack\b|artist|singer|\bband\b|album|listening|who (?:sings|is this)|what(?:'s| is) this",
+}
+VOICE_WHOLE = re.compile(r"\b(?:my|this|the) (?:computer|laptop|pc|machine|system)\b|\bhow are you (?:running|holding up)\b|\bstatus\b|\bdiagnos", re.I)
+
+
+def _facts_line(d, text):
+    """The readings the words ask about, as one line; "" when they ask about none."""
+    if not d:
+        return ""
+    whole = bool(VOICE_WHOLE.search(text or ""))
+    want = lambda k: whole and k not in ("weather", "media") or bool(re.search(VOICE_ABOUT[k], (text or "").lower()))
+    out, b, mem, disk = [], d.get("battery"), d.get("mem") or {}, d.get("disk") or {}
+    if b and want("battery"):
+        out.append(f"battery {b.get('pct')} percent, {str(b.get('status') or '').lower()}")
+    if d.get("cpu") is not None and want("cpu"):
+        out.append(f"processor {d['cpu']} percent" + (f" at {d['temp']} degrees" if d.get("temp") is not None else ""))
+    if mem.get("total") and want("memory"):
+        out.append(f"memory {round(100 * mem['used'] / mem['total'])} percent of {round(mem['total'] / 1e9)} GB used")
+    if disk.get("free") is not None and want("disk"):
+        out.append(f"{round(disk['free'] / 1e9)} GB of disk free")
+    w = d.get("wifi")
+    if want("wifi"):
+        out.append(f"Wi-Fi connected, signal {w.get('signal')} percent" if w else "Wi-Fi off")
+    v = d.get("volume") or {}
+    if v.get("pct") is not None and want("sound"):
+        out.append("sound muted" if v.get("muted") else f"volume {v['pct']} percent")
+    if d.get("brightness") is not None and want("brightness"):
+        out.append(f"brightness {d['brightness']} percent")
+    if want("weather"):
+        try:                                     # the home page's forecast, when it is fresh
+            with open(WEATHER_FILE, encoding="utf-8") as f:
+                x = json.load(f)
+            if time.time() - x.get("at", 0) < 3 * 3600:
+                out.append(f"weather here in {x.get('place')}: {str(x.get('desc') or '').lower()}, {x.get('temp')} degrees Celsius, "
+                           f"today {x.get('low')} to {x.get('high')}")
+        except (OSError, ValueError):
+            pass
+    m = d.get("media")
+    if m and m.get("title") and want("media"):
+        out.append(f"{str(m.get('status') or 'playing').lower()}: {m['title'][:60]}" + (f" by {m['artist'][:40]}" if m.get("artist") else ""))
+    return "This computer now: " + "; ".join(out) + "." if out else ""
+
+
+def _facts_answer(what, d):
+    """One reading as a sentence, or None when there is none (the model then takes the turn)."""
+    d = d or {}
+    b, mem, disk, w = d.get("battery"), d.get("mem") or {}, d.get("disk") or {}, d.get("wifi")
+    if what == "battery" and b and b.get("pct") is not None:
+        st = str(b.get("status") or "").lower()
+        return f"The battery is at {b['pct']} percent" + (", and charging." if st == "charging" else ", plugged in." if st in ("full", "not charging") else
+                                                         ", running on battery." if st == "discharging" else ".")
+    if what == "disk" and disk.get("free") is not None:
+        return f"You have {round(disk['free'] / 1e9)} gigabytes free of {round(disk['total'] / 1e9)}."
+    if what == "memory" and mem.get("total"):
+        return f"{round(mem['used'] / 1e9)} of {round(mem['total'] / 1e9)} gigabytes of memory are in use."
+    if what == "cpu" and d.get("cpu") is not None:
+        return f"The processor is at {d['cpu']} percent" + (f" and {d['temp']} degrees." if d.get("temp") is not None else ".")
+    if what == "wifi" and "wifi" in d:
+        return f"You're on {w['ssid']}, with a signal of {w['signal']} percent." if w and w.get("ssid") else "Wi-Fi is off or not connected."
+    return None
+
+
+VOICE_TOOLS = ("web_search", "read_url", "computer", "remember", "search_chats")
+VOICE_TOOLS_FOR = (                              # and these when the words call for them
+    (r"browser|web ?site|web ?page|\bpages?\b|\btabs?\b|chrome|\bopen\b|click|youtube|gmail|e-?mails?|inbox|log ?in|sign in|\bplay\b|watch|order|book",
+     ("browser",)),
+    (r"\brun\b|command|terminal|\bgit\b|commit|\btests?\b|\bbuild\b|install|update|script|files?\b|folder|process|service|download",
+     ("run_command", "run_code")),
+    (r"\bcode\b|program|python|calculat|comput|plot|convert", ("run_code",)),
+    (r"project|\brepo|\bbug|\bfix|implement|refactor|review|research|compare|\bplan\b|report|skill|crew|agents?\b|trend|news",
+     ("use_skill", "delegate", "todo", "trend_watch", "crew_run")),
+)
+# Said while a slow tool runs, when the answer has not begun: silence sounds like a fault.
+VOICE_WAIT = {"web_search": ("Let me look that up.", "Looking that up."), "read_url": ("Let me read that.",),
+              "browser": ("One moment.", "Opening it."), "run_command": ("Running that now.",), "run_code": ("Let me work that out.",),
+              "delegate": ("Give me a moment with that.",), "crew_run": ("Give me a moment with that.",),
+              "trend_watch": ("Let me see what's new.",)}
+
+
+def voice_tools(text, allowed=None):
+    names = list(VOICE_TOOLS)
+    for pat, more in VOICE_TOOLS_FOR:
+        if re.search(pat, (text or "").lower()):
+            names += [n for n in more if n not in names]
+    try:                                         # the user's own tool servers, when the words name one
+        import mcpclient
+        if "mcp" in (text or "").lower() or any(re.search(rf"\b{re.escape(n.split('-')[0].lower())}\b", (text or "").lower()) for n in mcpclient.load()):
+            names.append("mcp")
+    except Exception:
+        pass
+    return tuple(n for n in names if allowed is None or n in allowed)
+
+
+def voice_brief(cfg=None, facts=None, plan=False, text=""):
+    import agent, voice
+    now = _facts_line(facts, text)
+    known = [str(m.get("text") if isinstance(m, dict) else m)[:160] for m in (agent.memory() or [])[-12:]]
+    return "\n".join(x for x in (
+        "You are AGX, the voice assistant on the user's own Linux computer. The user talks to you, and what you write is read aloud.",
+        voice._voice_system_prompt(cfg),
+        "Write only what should be heard: plain words, no Markdown, no links, no symbols. Write numbers, times and dates as digits (3:40 PM, 21 degrees, 1969).",
+        f"It is {time.strftime('%A %d %B %Y')}, {time.strftime('%I:%M %p').lstrip('0')}.",
+        now,
+        ("Answer from the lines above (the readings are fresh) and from what you know" if now else "Answer from what you know") +
+        " whenever you can. Use a tool only when the answer needs one: web_search for anything recent or that you are unsure of, "
+        "computer to read or change something on this computer or look at the screen.",
+        "What you were told comes from speech recognition and can be slightly off: go by the likely meaning." +
+        (" You may look things up but change nothing in this mode." if plan else ""),
+        ("What you know about the user: " + " | ".join(known)) if known else "",
+    ) if x)
+
+
+def _voice_control(args, perm_mode):
+    """Volume, brightness, music, lock, said as a whole sentence: done at once, under the same rules as when a model asks.
+    {"n": the new level} or None when it could not be done (the model then takes the turn)."""
+    import agent, voice
+    a = dict(args)
+    step = a.pop("step", None)
+    if step is not None:
+        d = voice_facts(max_age=4, wait=1.5) or {}
+        now = (d.get("volume") or {}).get("pct") if a["action"] == "volume" else d.get("brightness")
+        if now is None:
+            return None
+        a["value"] = max(0 if a["action"] == "volume" else 5, min(100, int(now) + step))
+    r = agent.computer(a, approve=lambda kind, x: voice._voice_approve(kind, x, perm_mode=perm_mode))
+    if not isinstance(r, dict) or r.get("error") or r.get("ok") is False:
+        return None
+    _FACTS["at"] = 0.0
+    return {"n": a.get("value")}
+
+
+def voice_instant(text, perm_mode="auto", use_tools=True):
+    """What needs no model, already done: {"intent", "reply"}, or None when a model should take the turn."""
+    from agx_env.interfaces.voice_runtime import match_fast_path
+    hit = match_fast_path(text)
+    if not hit or hit["intent"] not in ("computer", "facts"):
+        return hit
+    if not use_tools:
+        return None
+    if hit["intent"] == "facts":
+        said = _facts_answer(hit["args"]["what"], voice_facts(max_age=20, wait=2.0))
+        return dict(hit, reply=said) if said else None
+    did = _voice_control(hit["args"], perm_mode) if perm_mode != "plan" else None
+    return dict(hit, reply=hit["reply"].format(n=did["n"])) if did else None
+
+
 def voice_stream(body):
     """Streaming real-time conversational voice generator yielding NDJSON events.
 
@@ -1992,6 +2327,7 @@ def voice_stream(body):
         return cur_s or sess
 
     yield {"session": sess, "run_id": run_id, "epoch": epoch}
+    voice_facts()                                # taken while the words are being recognised
 
     transcript = str(b.get("text") or "").strip()
     stt_info = {}
@@ -2037,7 +2373,8 @@ def voice_stream(body):
         sess = voice.SESSIONS.transition(sid, "THINKING", detail=transcript[:80], active_run_id=run_id)
         yield {"state": "THINKING", "session": sess}
 
-        history = b.get("history") or []
+        history = [{"role": m.get("role"), "content": str(m.get("content") or "")[:700]}
+                   for m in (b.get("history") or [])[-8:] if isinstance(m, dict)]      # the thread of the talk, not whole files
         proj_slug = str(b.get("project") or "") or None
         use_tools = bool(b.get("tools", True))
         speak_on = bool(b.get("speak", True))
@@ -2050,8 +2387,16 @@ def voice_stream(body):
         offline = voice._voice_offline(cfg)
         allow_cloud = (not offline) and bool(cfg.get("cloud_fallback", True))
         ev_iter = None
-        if use_tools and allow_cloud and agent.tool_models():
-            sys_txt = voice._voice_system_prompt(cfg)
+        fast = voice_instant(transcript, perm_mode, use_tools)
+        if fast and fast["intent"] == "barge_in":            # "stop", "never mind": nothing to answer
+            next_st = "LISTENING" if b.get("continuous") else "IDLE"
+            sess = voice.SESSIONS.transition(sid, next_st, detail="stopped", active_run_id="")
+            yield {"empty": True, "state": next_st, "session": sess, "done": True}
+            return
+        if fast:
+            ev_iter = iter([{"model": "local/instant"}, {"delta": fast["reply"]}] + ([{"end_voice": True}] if fast["intent"] == "end" else []))
+        elif use_tools and allow_cloud and agent.tool_models():
+            sys_txt = voice_brief(cfg, voice_facts(wait=0.25), plan=perm_mode == "plan", text=transcript)
             if proj_slug:
                 try:
                     import memory_os
@@ -2061,11 +2406,11 @@ def voice_stream(body):
                 except Exception:
                     pass
             convo = [{"role": "system", "content": sys_txt}] + list(history) + [{"role": "user", "content": transcript}]
-            tools = (agent.PLAN_TOOLS if perm_mode == "plan" else WEB_TOOLS) + (PROJECT_TOOLS if proj_slug else ())
+            tools = voice_tools(transcript, agent.PLAN_TOOLS if perm_mode == "plan" else None) + (PROJECT_TOOLS if proj_slug else ())
             ev_iter = _run_with_asks(
-                convo, tools, proj_slug, b.get("sites") or [],
+                convo[1:], tools, proj_slug, b.get("sites") or [],
                 auto=(perm_mode == "auto"), mode=perm_mode, cancel_ev=cancel_ev, run_id=run_id,
-                voice_mode=True,
+                voice_mode=True, system=sys_txt,
             )
         else:
             def _fast_gen():
@@ -2096,6 +2441,20 @@ def voice_stream(body):
         ttfa_ms = None
         speaking_state_set = False
         used_model = ""
+        # The model's events and finished speech meet in one queue, so a sentence is heard the moment it is ready: not when
+        # the model says its next word, which can be a whole web search later.
+        bus, SPOKEN, END = queue.Queue(), object(), object()
+
+        def _feed():
+            try:
+                for item in ev_iter:
+                    bus.put(item)
+                    if _cancelled():
+                        break
+            except Exception as exc:
+                bus.put({"error": str(exc)})
+            finally:
+                bus.put(END)
 
         def _schedule_sentence(sent):
             nonlocal seq_idx
@@ -2106,6 +2465,7 @@ def voice_stream(body):
             seq_idx += 1
             fut = tts_exec.submit(_voice_tts_chunk, cleaned, tts_engine, tts_voice, tts_speed, my_seq, epoch)
             pending_tts.append((my_seq, fut))
+            fut.add_done_callback(lambda _f: bus.put(SPOKEN))
 
         def _drain_completed(wait_all=False):
             nonlocal ttfa_ms, speaking_state_set, sess
@@ -2142,10 +2502,20 @@ def voice_stream(body):
             return None
 
         try:
-            for ev in ev_iter:
+            threading.Thread(target=_feed, name="voice-turn", daemon=True).start()
+            while True:
+                try:
+                    ev = bus.get(timeout=0.25)
+                except queue.Empty:
+                    ev = SPOKEN
                 if _cancelled():
                     cancel_ev.set()
                     break
+                if ev is END:
+                    break
+                if ev is SPOKEN and speak_on:
+                    for out_ev in _drain_completed(wait_all=False):
+                        yield out_ev
                 if not isinstance(ev, dict):
                     continue
                 if "model" in ev:
@@ -2160,8 +2530,10 @@ def voice_stream(body):
                         yield {"delta": piece}
                         if speak_on:
                             tts_buf += piece
-                            split_max = min(chunk_chars, 75) if seq_idx == 0 else chunk_chars
-                            sents, tts_buf = voice.split_sentences(tts_buf, keep_remainder=True, max_chars=split_max)
+                            # the first words go out at the first comma; after that, whole clauses sound better
+                            split = ({} if fast else {"max_chars": 24, "min_clause": 10} if seq_idx == 0 else
+                                     {"max_chars": min(chunk_chars, 70), "min_clause": 24} if seq_idx == 1 else {"max_chars": chunk_chars})
+                            sents, tts_buf = voice.split_sentences(tts_buf, keep_remainder=True, **split)
                             for s in sents:
                                 _schedule_sentence(s)
                             for out_ev in _drain_completed(wait_all=False):
@@ -2172,6 +2544,9 @@ def voice_stream(body):
                     continue
                 else:
                     yield ev
+                    wait_words = VOICE_WAIT.get(str((ev.get("tool") or {}).get("name") or "")) if "tool" in ev else None
+                    if wait_words and speak_on and seq_idx == 0 and not tts_buf.strip():
+                        _schedule_sentence(secrets.choice(wait_words))
                     if speak_on:
                         for out_ev in _drain_completed(wait_all=False):
                             yield out_ev

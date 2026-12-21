@@ -188,7 +188,8 @@ class TestSecurityAndAutomationAGX4(unittest.TestCase):
             {"action": "cursor_move", "x": 10, "y": 20},
             {"action": "switch_workspace", "text": "2"},
         ):
-            r = agent.computer(act_payload, approve=None)
+            with mock.patch("agx_env.platforms.desktop_guard.lock_state", return_value=("unlocked", "")):   # whatever this screen does
+                r = agent.computer(act_payload, approve=None)
             self.assertIn("error", r, act_payload)
 
         # Unknown computer action default-denied even with approve=True

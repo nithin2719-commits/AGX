@@ -22,16 +22,16 @@ jobs:
       TAG: ${{ inputs.tag || github.ref_name }}
       AGX_CHROMIUM: google-chrome            # the runner's Chrome, for the browser tests
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Dependencies
         run: pip install rich prompt_toolkit pillow playwright
       - name: Tests
-        run: python -m unittest discover -s tests
+        run: python scripts/run_tests.py -j 3
       - name: The tag matches the version in agx.py
         run: |
           v="${TAG#v}"

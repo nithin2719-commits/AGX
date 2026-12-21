@@ -4,14 +4,14 @@ set -euo pipefail
 
 # Resolve AGX authentication token
 TOKEN="${AGX_TOKEN:-}"
-TOKEN_FILE="${HOME}/agent-team/state/token"
+TOKEN_FILE="$(cd "$(dirname "$0")/.." && pwd)/state/token"
 
 if [[ -z "$TOKEN" && -f "$TOKEN_FILE" ]]; then
   TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE")"
 fi
 
 if [[ -z "$TOKEN" ]]; then
-  echo "Error: AGX token not found. Set AGX_TOKEN or create ~/agent-team/state/token." >&2
+  echo "Error: AGX token not found. Start the dashboard once (agx up), or set AGX_TOKEN." >&2
   exit 1
 fi
 

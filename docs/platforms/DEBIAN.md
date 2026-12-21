@@ -1,4 +1,4 @@
-# AGX 4.0 on Debian GNU/Linux
+# AGX on Debian GNU/Linux
 
 ## Supported Releases
 - **Debian 12 (Bookworm)** and **Debian 13 (Trixie)** (Python >= 3.10). Debian 11 (Bullseye) ships Python 3.9 and requires an upgraded Python runtime.
@@ -13,7 +13,7 @@ sudo apt-get install -y --no-install-recommends \
 ```
 
 ## Setup (PEP 668 Safe)
-Debian 12+ enforces PEP 668 (`externally-managed-environment`) on `/usr/bin/python3`. The AGX 4.0 installer and the unified `./agx` launcher both prioritize `.venv/bin/python3` cleanly:
+Debian 12+ enforces PEP 668 (`externally-managed-environment`) on `/usr/bin/python3`. The AGX installer and the unified `./agx` launcher both prioritize `.venv/bin/python3` cleanly:
 ```bash
 bash installers/debian/install.sh
 # Optional components:

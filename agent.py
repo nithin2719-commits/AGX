@@ -31,7 +31,7 @@ Code blocks in answers are saved as artifacts you can list and run.
 Only models that handle tool calls are used here; AGX tested them on the
 free tiers (Nemotron 3 Ultra/Super, gpt-oss, Mistral Small, Llama 3.3 70B).
 """
-import base64, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import base64, html, json, os, queue, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
@@ -285,6 +285,43 @@ def _search_searxng(q, base):
             for r in d.get("results", [])[:6]]
 
 
+def _search_duckduckgo(q):
+    """DuckDuckGo's page for browsers without JavaScript: no key. It turns a busy caller away for a while, so this is a
+    fallback, asked at most once every two seconds."""
+    with _DDG["lock"]:
+        wait = _DDG["at"] + 2 - time.time()
+        if wait > 0:
+            time.sleep(min(wait, 2))
+        _DDG["at"] = time.time()
+        url = "https://html.duckduckgo.com/html/"
+        _guard_offline_url(url)
+        req = urllib.request.Request(url, data=urllib.parse.urlencode({"q": q}).encode(), headers={
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "Accept-Language": "en"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            page = r.read(600_000).decode("utf-8", "replace")
+    out = []
+    for block in page.split('class="result results_links')[1:]:
+        a = re.search(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block, re.S)
+        if not a or "result--ad" in block[:200]:
+            continue
+        href = html.unescape(a.group(1))
+        real = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query).get("uddg")
+        href = real[0] if real else href
+        if not href.startswith("http"):
+            continue
+        s = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', block, re.S)
+        text = lambda h: html.unescape(re.sub(r"<[^>]+>", "", h)).strip()
+        out.append({"title": text(a.group(2)), "url": href, "snippet": text(s.group(1))[:400] if s else ""})
+        if len(out) == 6:
+            break
+    if not out and "anomaly" in page:
+        raise RuntimeError("asked too often, resting")
+    return out
+
+
+_DDG = {"lock": threading.Lock(), "at": 0.0}
+
+
 def _search_wikipedia(q):
     url = "https://en.wikipedia.org/w/api.php?" + urllib.parse.urlencode(
         {"action": "query", "list": "search", "srsearch": q, "format": "json", "srlimit": 6})
@@ -303,13 +340,13 @@ def search_backend():
         return "Brave Search"
     if os.environ.get("SEARXNG_URL"):
         return "SearXNG"
-    return "Wikipedia"
+    return "DuckDuckGo"
 
 
 def web_search(query):
     """Search with the best backend you have set up. Tavily and Brave have
-    free tiers with a key; SearXNG is your own instance; Wikipedia's open API
-    needs nothing and covers reference questions."""
+    free tiers with a key; SearXNG is your own instance (started again here if
+    it was switched off); DuckDuckGo and Wikipedia need nothing."""
     from agx_env.core.net import is_loopback_host
 
     query = (query or "").strip()[:300]
@@ -323,7 +360,8 @@ def web_search(query):
                 res = _search_searxng(query, searx)
                 return {"engine": "SearXNG (local)", "results": res}
             except Exception as e:
-                return {"error": f"SearXNG (local): {str(e)[:80]}"}
+                _wake_searxng()
+                return {"error": f"offline mode: only your own SearXNG can search, and it did not answer ({str(e)[:80]})"}
         return {"error": "blocked in offline mode (AGX_OFFLINE=1): external web search is disabled"}
     tries = []
     if os.environ.get("TAVILY_API_KEY"):
@@ -332,6 +370,7 @@ def web_search(query):
         tries.append(("Brave Search", lambda: _search_brave(query, os.environ["BRAVE_API_KEY"])))
     if os.environ.get("SEARXNG_URL"):
         tries.append(("SearXNG", lambda: _search_searxng(query, os.environ["SEARXNG_URL"])))
+    tries.append(("DuckDuckGo", lambda: _search_duckduckgo(query)))
     tries.append(("Wikipedia", lambda: _search_wikipedia(query)))
     errors = []
     for name, fn in tries:
@@ -342,7 +381,17 @@ def web_search(query):
             errors.append(f"{name}: no results")
         except Exception as e:
             errors.append(f"{name}: {str(e)[:80]}")
+            if name == "SearXNG":
+                _wake_searxng()
     return {"error": "; ".join(errors)}
+
+
+def _wake_searxng():
+    try:
+        import localsearch
+        localsearch.wake()
+    except Exception:
+        pass
 
 
 class _Text(HTMLParser):
@@ -1439,7 +1488,9 @@ def save_chat(chat):
     log = []
     for m in (chat.get("log") or [])[-400:]:
         m = {k: v for k, v in m.items() if k in ("role", "content", "kind", "model", "image", "err", "tools",
-                                                  "prompt", "aspect", "meta", "secs", "at", "files", "stopped")}
+                                                  "prompt", "aspect", "meta", "secs", "at", "files", "stopped", "ran")}
+        if "ran" in m:                            # what `!command` printed in the terminal, kept with the message it went with
+            m["ran"] = [str(t)[:7000] for t in m["ran"][:5]] if isinstance(m["ran"], list) else []
         if isinstance(m.get("image"), str) and m["image"].startswith("data:"):
             m["image"], m["imgGone"] = None, True
         if "files" in m:                          # text files dropped onto the web chat, as the model read them
@@ -1517,7 +1568,9 @@ def code_blocks(text):
 def save_artifacts(cid, text):
     """Save a reply's code blocks under state/artifacts/<chat>/ and return
     their records: number, language, path, whether they can run."""
-    blocks = code_blocks(text)
+    # a few lines quoted from a program's output are part of the answer, not something to keep and run
+    blocks = [(lang, code) for lang, code in code_blocks(text)
+              if not (lang.lower() in ("", "text", "txt", "output", "console", "plaintext") and code.count("\n") < 8)]
     if not blocks:
         return []
     d = os.path.join(ARTIFACTS, cid)
@@ -1760,12 +1813,17 @@ def worker_models():
     return out
 
 
-def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18):
+def _low_effort(prov, model):
+    """The setting that keeps a reasoning model from pondering a quick question, where its provider takes one."""
+    return {"reasoning_effort": "low"} if prov in ("groq", "cerebras") and "gpt-oss" in model else {}
+
+
+def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18, extra=None):
     """_stream_tools_raw, and the call goes in the usage record whichever way it ends. Tokens are what the provider
     reported when it did; otherwise an estimate (4 characters a token), which the Usage panel says."""
     t0, out, calls_out, real, ok = time.time(), 0, 0, None, True
     try:
-        for kind, val in _stream_tools_raw(prov, model, messages, tools, idle, first_token_timeout):
+        for kind, val in _stream_tools_raw(prov, model, messages, tools, idle, first_token_timeout, extra):
             if kind == "usage":
                 real = val
                 continue
@@ -1789,7 +1847,59 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18)
             pass                               # a usage record must never break an answer
 
 
-def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout=18):
+HEDGE_AFTER = 1.8           # seconds a quick question waits for the first model before a second one is asked too
+
+
+def _quickest(cands, messages, tools, after=None):
+    """_stream_tools from whichever of the first two models speaks first. The second is only asked once the first has been
+    silent for a while (a free provider's queue can hold a request for five seconds and more). Yields ("who", (provider,
+    model)) and then that one's events; the other is told to stop."""
+    q, won = queue.Queue(), {"i": None}
+
+    def pump(i, prov, model):
+        try:
+            for item in _stream_tools(prov, model, messages, tools, **({"extra": _low_effort(prov, model)} if _low_effort(prov, model) else {})):
+                if won["i"] not in (None, i):
+                    return                            # too late: leaving the loop closes the connection
+                q.put((i, "item", item))
+            q.put((i, "end", None))
+        except Exception as e:
+            q.put((i, "raise", e))
+
+    def ask(i):
+        threading.Thread(target=pump, args=(i, *cands[i]), name="quick-model", daemon=True).start()
+
+    ask(0)
+    running, spare = {0}, len(cands) > 1
+    try:
+        while True:
+            try:
+                i, kind, val = q.get(timeout=(HEDGE_AFTER if after is None else after) if spare and won["i"] is None else None)
+            except queue.Empty:
+                spare = False
+                running.add(1)
+                ask(1)
+                continue
+            if won["i"] is None:
+                if kind == "raise" and len(running) > 1:      # one of two gave up: the other may still answer
+                    running.discard(i)
+                    if isinstance(val, providers.RateLimited):
+                        providers.cool(cands[i][0], min(max(val.retry_after, 30), 1800))
+                    continue
+                won["i"] = i
+                yield "who", cands[i]
+            if i != won["i"]:
+                continue
+            if kind == "raise":
+                raise val
+            if kind == "end":
+                return
+            yield val
+    finally:
+        won["i"] = -1                                 # whoever still talks stops at its next word
+
+
+def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout=18, extra=None):
     """Stream one turn with tools. Yields ('delta', text) as the answer
     arrives and finally ('calls', [...]) if the model asked for tools."""
     if providers.is_offline() and not providers._is_local_provider(prov):
@@ -1801,7 +1911,7 @@ def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout
         except Exception as e:
             raise ProviderError(str(e))
     payload = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto",
-               "temperature": 0.3, "stream": True}
+               "temperature": 0.3, "stream": True, **(extra or {})}
     req = providers._request(providers.PROVIDERS[prov]["url"] + "/chat/completions", payload,
                              providers.key_for(prov), True)
     calls = {}
@@ -2533,6 +2643,8 @@ def summary(name, args, result):
     if name == "todo":
         items = result.get("items") or []
         return f"checklist · {sum(i['status'] == 'done' for i in items)}/{len(items)} done"
+    if name == "find_tools":
+        return f"looked for tools: {args.get('query', '')} · {len(result.get('tools') or [])} found"
     if name == "search_chats":
         return f"searched past chats for “{args.get('query', '')}” · {result.get('count', 0)} found"
     if name == "delegate":
@@ -2754,7 +2866,27 @@ def classify_question(messages, mode=None):
     return "quick"
 
 
-def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=None, models=None):
+def request_words(messages, last=3):
+    """The words of the last few user messages: what decides which outside tools are offered."""
+    out = []
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            c = m.get("content")
+            out.append(" ".join(p.get("text", "") for p in c if isinstance(p, dict)) if isinstance(c, list) else str(c or ""))
+            if len(out) == last:
+                break
+    return " ".join(o[:2000] for o in out)
+
+
+def find_tools_schema(table):
+    srv = sorted({v[1] for v in table.values()})
+    return _fn("find_tools", f"Look up more tools from the user's connected tool servers ({', '.join(srv)}; {len(table)} tools "
+               "in all). Call it when the job needs one that is not in your list.",
+               {"query": {"type": "string", "description": "what the tool should do, in a few words"}}, ["query"])
+
+
+def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=None, models=None,
+        system=None):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
     allowed). Yields ('model', name), ('tool', {...}) as tools start,
@@ -2763,7 +2895,8 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
     unless an `approve` callback is given, and project_note unless a
     `project` is open; with a project, files are its folder's. mode "plan"
     keeps to read-only tools. `ctx` carries the chat's checklist and earlier
-    tool steps between turns (the todo tool updates ctx["todo"])."""
+    tool steps between turns (the todo tool updates ctx["todo"]). `system` stands in for the usual instructions (voice
+    has short ones of its own)."""
     rec = get_project(project) if project else None
     if rec:
         cwd = rec["files"]
@@ -2776,19 +2909,25 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
     mcp = {}
     if mcpclient and (tools is None or "mcp" in names):        # outside tool servers the user connected
         try:
-            mcp = mcpclient.schemas()
+            mcp = mcpclient.schemas_soon(request_words(messages))
         except Exception:
             mcp = {}
     names = [n for n in names if n != "mcp"]
     if mode == "plan":
         names = [n for n in names if n in PLAN_TOOLS]
         mcp = {k: v for k, v in mcp.items() if v[3]}           # plan mode: only tools that change nothing
+    table = mcp
+    if table and len(table) > mcpclient.KEEP_ALL:      # many outside tools: only the ones this is about
+        mcp = mcpclient.pick(table, request_words(messages))
     names += list(mcp)
     schemas = [TOOLS[n] for n in names if n in TOOLS] + [v[0] for v in mcp.values()]
+    if len(mcp) < len(table):
+        names.append("find_tools")
+        schemas.append(find_tools_schema(table))
     extra = "\n".join(str(m.get("content")) for m in messages if m.get("role") == "system" and m.get("content"))
     brief = project_brief(rec["slug"]) if rec else ""
     earlier = _context(ctx)
-    convo = [{"role": "system", "content": system_prompt(cwd, names) + (f"\n\n{brief}" if brief else "")
+    convo = [{"role": "system", "content": (system or system_prompt(cwd, names)) + (f"\n\n{brief}" if brief else "")
               + (f"\n\n{earlier}" if earlier else "") + (f"\n\n{PLAN_PROMPT}" if mode == "plan" else "")
               + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
         m for m in messages if m.get("role") in ("user", "assistant")]
@@ -2804,10 +2943,17 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
             convo.append({"role": "user", "content": "(You have used this turn's tool steps. Do not call tools "
                           "now: say briefly what is done and what is left, and that I can say 'go on'.)"})
         for prov, model in list(candidates):
+            if (prov, model) not in candidates:           # already tried, as the second of a pair
+                continue
             got_text, calls, t0 = False, None, time.time()
             said, shown, held = "", 0, False
             try:
-                for kind, val in _stream_tools(prov, model, convo, schemas if step < max_steps - 1 else []):
+                offered = schemas if step < max_steps - 1 else []
+                for kind, val in (_quickest([(prov, model)] + [c for c in candidates if c != (prov, model)][:1], convo, offered)
+                                  if use_quick else _stream_tools(prov, model, convo, offered)):
+                    if kind == "who":
+                        prov, model = val
+                        continue
                     if announced != (prov, model):
                         announced = (prov, model)
                         if not got_text:
@@ -2826,15 +2972,17 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                 break
             except providers.RateLimited as e:
                 providers.cool(prov, min(max(e.retry_after, 30), 1800))
-                candidates.remove((prov, model))
+                if (prov, model) in candidates:
+                    candidates.remove((prov, model))
             except ProviderError as e:
                 if got_text:
                     yield "error", f"the reply was cut off: {str(e)[:120]}"
                     return
                 providers.rest_model(prov, model, providers.STUCK_REST if "timed out" in str(e) else providers.BUSY_REST)
-                candidates.remove((prov, model))
+                if (prov, model) in candidates:
+                    candidates.remove((prov, model))
         else:
-            yield "error", "every tool-capable model failed just now; try again in a minute"
+            yield "error", providers.first_steps() or "every model that can use tools is busy or resting; try again in a minute"
             return
         rest = said[shown:]
         if step >= max_steps - 1 and calls:          # tools were not offered: a call now is ignored
@@ -2874,6 +3022,15 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                          "search_chats", "knowledge_search", "trend_watch"}
 
         def _exec_one(name, args):
+            if name == "find_tools" and len(mcp) < len(table):
+                hit = mcpclient.pick(table, str(args.get("query") or ""), 8)
+                for k, v in hit.items():                          # callable from the next step on
+                    if k not in mcp:
+                        mcp[k] = v
+                        names.append(k)
+                        schemas.append(v[0])
+                return {"tools": [{"name": k, "about": v[0]["function"]["description"][:200]} for k, v in hit.items()],
+                        "note": "You can call these now." if hit else "Nothing matches; try other words."}
             try:
                 return run_tool(name, args, approve, cwd, slug, ctx)
             except Exception as e:

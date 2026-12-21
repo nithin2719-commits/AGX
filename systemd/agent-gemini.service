@@ -3,4 +3,4 @@ Description=Autonomous Gemini worker (one backlog task)
 
 [Service]
 Type=oneshot
-ExecStart=/home/nithin/agent-team/run.sh gemini
+ExecStart=%h/agent-team/run.sh gemini

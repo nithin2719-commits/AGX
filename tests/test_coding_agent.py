@@ -42,6 +42,8 @@ class Loop(unittest.TestCase):
         self.tmp = tempfile.mkdtemp()
         mock.patch.object(agent, "tool_models", return_value=[("fake", "m")]).start()
         mock.patch.object(agent.providers, "note_latency").start()
+        if agent.mcpclient:                        # not the tool servers this computer happens to have
+            mock.patch.object(agent.mcpclient, "schemas_soon", return_value={}).start()
 
     def tearDown(self):
         mock.patch.stopall()

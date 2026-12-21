@@ -105,6 +105,34 @@ const clock = () => new Date().toISOString().slice(11, 23); // HH:MM:SS.mmm
 const note = (...a) => process.stderr.write(`[wa ${clock()}] ` + a.join(' ') + '\n');
 const emit = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
 
+// The encryption library prints a stack trace for every message it cannot read, and whole sessions (with their keys) for the
+// rest. Here it is one line a minute with a count; the sessions are never written anywhere.
+const muffled = { n: 0, at: 0 };
+function muffle(...a) {
+  if (!/decrypt|Session error|Bad MAC/i.test(String(a[0] || ''))) return;
+  muffled.n++;
+  if (Date.now() - muffled.at < 60000) return;
+  note(`${muffled.n} message part(s) could not be decrypted; a resend is asked for each`);
+  muffled.at = Date.now();
+  muffled.n = 0;
+}
+for (const k of ['log', 'info', 'warn', 'error', 'debug', 'trace']) console[k] = muffle;
+
+// A request WhatsApp refuses (asking again for a message it no longer has, say) is no reason to go down: the restart would get
+// the same message, ask again and go down again, all night. The connection itself has its own reconnect below.
+const refused = new Map();
+function survive(e) {
+  const why = String((e && e.message) || e);
+  const n = (refused.get(why) || 0) + 1;
+  refused.set(why, n);
+  if (n < 4 || n % 100 === 0) note(`carried on after: ${why}${n > 1 ? ` (${n} times)` : ''}`);
+}
+process.on('unhandledRejection', survive);
+process.on('uncaughtException', (e) => {
+  survive(e);
+  if (!(e && e.isBoom)) process.exit(1);          // not WhatsApp saying no but a fault of ours: start again clean
+});
+
 // Baileys wants a pino-shaped logger; a silent no-op keeps stdout clean.
 const logger = {
   level: 'silent',

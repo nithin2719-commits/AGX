@@ -75,17 +75,61 @@ def is_question_query(text: str) -> bool:
     return bool(re.match(r"^(?:what|who|where|when|why|how|is|are|can|could|would|do|does|tell me)\b", low))
 
 
+_LEAD = re.compile(r"^(?:(?:hey|ok|okay|hi|hello|so|and|please|agx|wait|stop|no|well|um|uh|actually|can you|could you|would you|will you)\s+)+")
+_TAIL = re.compile(r"(?:\s+(?:please|for me|right now|now|agx|thanks|thank you))+$")
+_PCT = r"(?:to |at |by )?(\d{1,3})\s*(?:%|percent)?"
+_SAID = (                                        # what was said, what it means, what to answer
+    (r"(?:what time is it|what(?:s| is) the time|current time|tell me the time)", "time", None, None),
+    (r"(?:what date is it|what day is it(?: today)?|what(?:s| is) (?:the date|todays date|today s date)(?: today)?|today ?s date|current date)", "date", None, None),
+    (r"(?:stop|stop (?:it|talking|speaking)|be quiet|quiet|shut up|mute|cancel(?: voice| that)?|never mind|nevermind)", "barge_in", None, "Stopped."),
+    (r"(?:bye|bye bye|goodbye|good night|thats all|that is all|stop listening|(?:end|close) (?:the )?(?:call|voice|session|voice mode))", "end", None, "Talk to you later."),
+    (rf"(?:(?:set|turn|put|make) )?(?:the |my )?(?:volume|sound)(?: up| down)? {_PCT}", "computer", {"action": "volume"}, "Volume {n} percent."),
+    (r"(?:turn (?:it|the volume|the sound|volume|the music) up|turn up (?:the )?(?:volume|sound|music)|volume up|louder)", "computer", {"action": "volume", "step": 10}, "Volume {n} percent."),
+    (r"(?:turn (?:it|the volume|the sound|volume|the music) down|turn down (?:the )?(?:volume|sound|music)|volume down|quieter|softer)", "computer", {"action": "volume", "step": -10}, "Volume {n} percent."),
+    (rf"(?:(?:set|turn|put|make) )?(?:the |my )?(?:screen )?brightness(?: up| down)? {_PCT}", "computer", {"action": "brightness"}, "Brightness {n} percent."),
+    (r"(?:brighter|brightness up|make (?:it|the screen) brighter|turn (?:the )?brightness up|turn up the brightness)", "computer", {"action": "brightness", "step": 10}, "Brightness {n} percent."),
+    (r"(?:dimmer|brightness down|dim (?:it|the screen)|make (?:it|the screen) (?:dimmer|darker)|turn (?:the )?brightness down|turn down the brightness)", "computer", {"action": "brightness", "step": -10}, "Brightness {n} percent."),
+    (r"(?:pause|play|resume|unpause)(?: (?:it|the music|music|the song|the video|playback))", "computer", {"action": "play_pause"}, "Okay."),
+    (r"(?:next|skip)(?: (?:this )?(?:song|track|one|the song|this))", "computer", {"action": "next"}, "Next one."),
+    (r"(?:previous|last)(?: (?:song|track))|go back (?:a|one) (?:song|track)", "computer", {"action": "previous"}, "Going back."),
+    (r"lock (?:the screen|my screen|the computer|my computer|it)", "computer", {"action": "lock"}, "Locked."),
+    (r"(?:(?:what(?:s| is)|hows|how is|check|tell me) (?:the |my )?battery(?: level| percentage| status| life| doing| like)?"
+     r"|how much (?:battery|charge|power) (?:do i have|have i got|is there|is)?(?: ?left)?|battery(?: level| status| percentage)?)", "facts", {"what": "battery"}, None),
+    (r"(?:how much (?:storage|disk|disk space|space|storage space) (?:do i have|have i got|is there|is)?(?: ?(?:left|free))?|(?:check|whats|what is) (?:the |my )?(?:storage|disk space|free space))", "facts", {"what": "disk"}, None),
+    (r"(?:how much (?:memory|ram) (?:is (?:being )?used|am i using|do i have left|is left|is free)|(?:check|whats|what is) (?:the |my )?(?:memory|ram)(?: usage| use)?)", "facts", {"what": "memory"}, None),
+    (r"(?:(?:whats|what is|how is|hows|check) (?:the |my )?(?:cpu|processor)(?: usage| use| load| temperature| doing)?|how hot is (?:the |my )?(?:cpu|processor|computer|laptop))", "facts", {"what": "cpu"}, None),
+    (r"(?:am i (?:connected to (?:the )?(?:wifi|wi fi|internet)|online)|(?:what|which) (?:wifi|wi fi|network) am i (?:on|connected to)|(?:check|hows|how is) (?:the |my )?(?:wifi|wi fi)(?: signal)?)", "facts", {"what": "wifi"}, None),
+)
+_SAID = tuple((re.compile(rf"^(?:{p})$"), intent, args, reply) for p, intent, args, reply in _SAID)
+
+
 def match_fast_path(text: str) -> dict[str, Any] | None:
-    """Instant pre-LLM local fast-path for unambiguous deterministic commands (OpenUltron pattern)."""
+    """What needs no model: the time, stop, goodbye, the plain controls (volume, brightness, music, lock) and this computer's
+    readings (battery, storage, memory, processor, Wi-Fi). Only when the whole sentence is that and nothing else; anything more
+    goes to the model."""
     import time
 
-    low = str(text or "").strip().lower().rstrip(".!")
-    if not low or is_question_query(low) and "what time" not in low and "what date" not in low:
-        return None
-    if low in ("what time is it", "current time", "tell me the time"):
-        return {"matched": True, "intent": "time", "reply": time.strftime("It is %I:%M %p."), "bypass_llm": True}
-    if low in ("what date is it", "what is today s date", "today s date", "current date"):
-        return {"matched": True, "intent": "date", "reply": time.strftime("Today is %A, %B %d, %Y."), "bypass_llm": True}
-    if low in ("stop speaking", "be quiet", "mute", "cancel voice", "stop listening"):
-        return {"matched": True, "intent": "barge_in", "reply": "Stopped.", "bypass_llm": True}
+    low = re.sub(r"[^a-z0-9%\s]+", " ", re.sub(r"['\u2019]", "", str(text or "").lower()))
+    low = re.sub(r"\s+", " ", low).strip()
+    whole = _TAIL.sub("", low).strip()
+    bare = _TAIL.sub("", _LEAD.sub("", low)).strip()        # "wait, stop, what time is it" is about the time
+    for pat, intent, args, reply in _SAID:
+        m = pat.match(whole) or (pat.match(bare) if bare else None)
+        if not m:
+            continue
+        out = {"matched": True, "intent": intent, "reply": reply, "bypass_llm": True}
+        if intent == "time":
+            out["reply"] = time.strftime("It is %I:%M %p.").replace("It is 0", "It is ")
+        elif intent == "date":
+            out["reply"] = time.strftime("Today is %A, %B %d, %Y.").replace(" 0", " ")
+        elif intent == "facts":
+            out["args"] = dict(args)
+        elif intent == "computer":
+            out["args"] = dict(args)
+            if m.groups() and m.group(1):
+                n = int(m.group(1))
+                if n > 100:
+                    return None
+                out["args"]["value"] = n
+        return out
     return None

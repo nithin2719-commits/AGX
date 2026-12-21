@@ -468,10 +468,13 @@ def _execute_plan(plan, approve=None, runner=None, cwd=None, project=None, max_w
             ok_lock, conflicts = WORKSPACE_LOCKS.claim(sid, step_paths, task_id=sid)
             if not ok_lock:
                 return False, "", f"workspace file conflict: {', '.join(conflicts)}", {}
-        ok_turn, turn_reason = DEFAULT_LEDGER.acquire_turn(role, hops=0)
+        ok_turn, turn_reason = DEFAULT_LEDGER.acquire_turn(
+            role, hops=0, wait=float(step.get("timeout_s") or step_timeout), cancelled=lambda: security.is_cancelled(rid))
         if not ok_turn:
             if step_paths:
                 WORKSPACE_LOCKS.release(sid)
+            if security.is_cancelled(rid):
+                return False, "", security.cancel_reason(rid) or "cancelled", {"cancelled": True}
             return False, "", f"agent budget limit: {turn_reason}", {}
         try:
             with state_lock:

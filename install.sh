@@ -34,11 +34,23 @@ PY=$(command -v python3 || true)
 [ -n "$PY" ] || { warn "python3 is required"; exit 1; }
 "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))' || { warn "python 3.10 or newer is required"; exit 1; }
 ok "python $("$PY" -c 'import platform; print(platform.python_version())')"
-missing=$("$PY" -c 'import importlib.util as u; print(" ".join(m for m in ("rich", "prompt_toolkit", "PIL") if not u.find_spec(m)))')
-if [ -n "$missing" ]; then
-  warn "the terminal client looks best with: ${missing/PIL/pillow}"
-  hint "pip install --user rich prompt_toolkit pillow"
-  hint "Arch: sudo pacman -S python-rich python-prompt_toolkit python-pillow"
+# The terminal needs rich, prompt_toolkit and pillow. Where this Python lacks one, AGX gets a
+# Python of its own in .venv (the launcher prefers it), so nothing is installed system-wide.
+VPY="$DIR/.venv/bin/python"
+lacks() { "$1" -c 'import importlib.util as u, sys; sys.exit(all(u.find_spec(m) for m in ("rich", "prompt_toolkit", "PIL")))'; }
+RUN="$PY"; [ ! -x "$VPY" ] || RUN="$VPY"
+if lacks "$RUN"; then
+  if [ ! -x "$VPY" ]; then
+    echo "  getting the terminal's packages (rich, prompt_toolkit, pillow)"
+    "$PY" -m venv "$DIR/.venv" >/dev/null 2>&1 || rm -rf "$DIR/.venv"        # half a venv would be picked up by the launcher
+  fi
+  if [ -x "$VPY" ] && "$VPY" -m pip install -q --disable-pip-version-check -r "$DIR/requirements.txt" pillow >/dev/null 2>&1 && ! lacks "$VPY"; then
+    ok "rich, prompt_toolkit and pillow (in .venv)"
+  else
+    warn "could not get rich, prompt_toolkit and pillow; the terminal works, but plainly"
+    hint "Debian and Ubuntu: sudo apt install python3-venv, then run install.sh again"
+    hint "Arch: sudo pacman -S python-rich python-prompt_toolkit python-pillow"
+  fi
 else
   ok "rich, prompt_toolkit and pillow"
 fi
@@ -59,7 +71,7 @@ if [ -n "${AGX_NO_SERVICE:-}" ]; then
   ok "no service (AGX_NO_SERVICE): start the dashboard with  python3 $DIR/dashboard.py"
 elif [ -f "$UNIT" ]; then
   ok "dashboard service already installed"
-elif command -v systemctl >/dev/null 2>&1; then
+elif systemctl --user show-environment >/dev/null 2>&1; then      # systemd is there and running for this user
   PYD="$DIR/.venv/bin/python"; [ -x "$PYD" ] || PYD="$PY"
   mkdir -p "$(dirname "$UNIT")"
   cat > "$UNIT" <<UNIT
@@ -84,22 +96,23 @@ UNIT
     warn "could not start the dashboard service"; hint "python3 $DIR/dashboard.py"
   fi
 else
-  warn "no systemd: start the dashboard with  python3 $DIR/dashboard.py"
+  warn "no systemd: start the dashboard with  agx up"
 fi
 
 # ---------------------------------------------------------------- models
 if command -v opencode >/dev/null 2>&1 || [ -x "$HOME/.opencode/bin/opencode" ]; then
   ok "opencode: nine free models with no key"
-else
-  warn "opencode not found (it adds nine free models with no key)"
-  hint "curl -fsSL https://opencode.ai/install | bash"
+  FREE=1
 fi
 if [ -f "$DIR/config.env" ] && grep -q '_API_KEY=\|_TOKEN=' "$DIR/config.env"; then
   ok "API keys in config.env"
+elif [ -n "${FREE:-}" ] || command -v ollama >/dev/null 2>&1; then
+  ok "no API key needed to start; a free one adds faster models:  agx key nvidia"
 else
-  warn "no API keys yet: AGX already works on OpenCode and Pollinations"
-  hint "a free NVIDIA key (build.nvidia.com) adds fast Nemotron chat and FLUX images:"
-  hint "open the dashboard → Models & keys, paste it, press Test"
+  warn "one thing left: AGX needs a model to talk to. A free key takes a minute:"
+  hint "agx key nvidia      from build.nvidia.com (quick chat models and FLUX pictures)"
+  hint "agx key groq        from console.groq.com (the fastest answers)"
+  hint "Without a key: opencode (curl -fsSL https://opencode.ai/install | bash) or Ollama"
 fi
 
 echo

@@ -248,8 +248,9 @@ class TestAGX2OS(unittest.TestCase):
         self.assertEqual(vx["mode"], "supervisor")
 
         # Computer workspace_switch permission/args + live /api/os endpoint
-        self.assertEqual(agent.computer({"action": "launch", "text": "kitty"}, approve=lambda *_: False)["error"],
-                         "user did not approve launching kitty")
+        with mock.patch("agx_env.platforms.desktop_guard.lock_state", return_value=("unlocked", "")):      # whatever this screen does
+            self.assertEqual(agent.computer({"action": "launch", "text": "kitty"}, approve=lambda *_: False)["error"],
+                             "user did not approve launching kitty")
         srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.H)
         port = srv.server_address[1]
         th = threading.Thread(target=srv.serve_forever, daemon=True)

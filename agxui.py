@@ -98,7 +98,50 @@ def _mix(a, b, t):
     return "#%02x%02x%02x" % tuple(round(x[i] + (y[i] - x[i]) * t) for i in range(3))
 
 
+# The lit edge, as on the web page: a box is warm at its left end and cool at its right. set_edge() gives it the
+# desktop wallpaper's own two colours.
+EDGE = ["#e0567f", BLUE]
+GLITCH = "▓▒░▚▞▟▙╳/\\<>#=+01"
+
+
+def set_edge(hot, cool):
+    """Light the edges with these two colours. Too dark or too grey ones are left alone: an edge must show."""
+    for i, c in enumerate((hot, cool)):
+        try:
+            r, g, b = _hex(c)
+        except (TypeError, ValueError, AttributeError, IndexError):
+            continue
+        if max(r, g, b) >= 120 and max(r, g, b) - min(r, g, b) >= 40:
+            EDGE[i] = "#%02x%02x%02x" % (r, g, b)
+
+
+def edge(x, width, lit=1.0):
+    """The colour of column x of a box this wide; lit 0 is a plain line, 1 fully lit."""
+    c = _mix(EDGE[0], EDGE[1], round(24 * x / max(1, width - 1)) / 24)
+    return c if lit >= 1 else _mix(LINE, c, lit)
+
+
+def edge_run(ch, x0, n, width, lit=1.0, spark=None):
+    """[(text, colour)] for n characters of a horizontal edge from column x0; spark is a column where a passing
+    light is, with its tail behind it (to the left, or to the right when it is negative)."""
+    out = []
+    for x in range(x0, x0 + n):
+        c = edge(x, width, lit)
+        if spark is not None:
+            d = (spark - x) if spark >= 0 else (x + spark)
+            if 0 <= d < 14:
+                c = _mix("#ffffff", c, d / 14)
+        if out and out[-1][1] == c:
+            out[-1][0] += ch
+        else:
+            out.append([ch, c])
+    return [(t, c) for t, c in out]
+
+
 # ------------------------------------------------------------------ the logo
+GHOST = 0.46          # seconds a letter takes to come together out of its two colours
+
+
 def _colour(ch, letter, row, glow):
     """Colour of one character of the logo; glow 0..1 brightens it."""
     if ch == " ":
@@ -114,8 +157,10 @@ def _colour(ch, letter, row, glow):
 class Logo:
     """The AGX wordmark. With t set it plays the intro, as in the first agx:
     the letters jump in from below one after another, bob in a wave that dies
-    away, and a light sweeps across. With idle set (seconds into an idle
-    beat) the wave and the light play again, so the home screen stays alive."""
+    away, and a light sweeps across. Each arrives as noise, split into the two
+    edge colours, and comes together as it lands. With idle set (seconds into
+    an idle beat) the wave and the light play again, after a short slip of the
+    same split, so the home screen stays alive."""
     DURATION = 1.7
     IDLE = 1.3                            # one idle beat
     W = 28
@@ -154,14 +199,28 @@ class Logo:
             elif idle is not None:
                 off = self.wave(idle, i, amp=1.2, span=1.1)
             if visible:
+                noise = max(0.0, 1 - dt / GHOST) if t is not None else 0.0
+                split = round(3 * noise + 0.4) if noise else 1 if idle is not None and idle < 0.16 else 0
+                tear = [random.choice((-1, 1)) if split and random.random() < 0.18 + 0.3 * noise else 0 for _ in art]
                 for r, line in enumerate(art):
                     rr = hr + r + off
-                    if 0 <= rr < rows:
+                    if not 0 <= rr < rows:
+                        continue
+                    for side, col in ((-split, EDGE[0]), (split, EDGE[1])) if split else ():
                         for c, ch in enumerate(line):
-                            glow = 0.0
-                            if band is not None:
-                                glow = max(0.0, 1 - abs((x + c) - band - r * 0.6) / 3.2)
-                            grid[rr][x + c] = (ch, _colour(ch, name, r, glow))
+                            xx = x + c + side
+                            if ch == "█" and max(0, x - 1) <= xx <= min(self.W - 1, x + w):
+                                grid[rr][xx] = (ch, _mix("#0b0f16", col, 0.45 + 0.4 * noise))
+                    for c, ch in enumerate(line):
+                        glow, xx = 0.0, x + c + tear[r]
+                        if ch == " " and split or not x <= xx < x + w:
+                            continue                      # the two colours show through the gaps
+                        if band is not None:
+                            glow = max(0.0, 1 - abs((x + c) - band - r * 0.6) / 3.2)
+                        if noise and ch != " " and random.random() < 0.75 * noise:
+                            grid[rr][xx] = (random.choice(GLITCH), _mix(EDGE[c % 2], FG, 1 - noise))
+                        else:
+                            grid[rr][xx] = (ch, _colour(ch, name, r, glow))
             x += w + 1
         return grid
 
@@ -245,6 +304,166 @@ class Shimmer:
         yield self.line()
 
 
+# ------------------------------------------------------------------ boxes
+class Frame:
+    """A rounded box with a title at the left of its top edge and a note at the right. lit > 0 lights its edges."""
+
+    def __init__(self, body, title=None, note=None, width=None, lit=0.0, colour=None):
+        self.body, self.title, self.note, self.width, self.lit, self.colour = body, title, note, width, lit, colour
+
+    def __rich_console__(self, console, options):
+        w = max(12, min(self.width or options.max_width, options.max_width))
+        style = lambda c: Style(color=c)
+        run = lambda ch, x, n: [Segment(t, style(self.colour or c)) for t, c in edge_run(ch, x, n, w, self.lit)] if n > 0 else []
+        segs = lambda t: [x for x in console.render(t, options.update(width=w, no_wrap=True)) if x.text != "\n"]
+        note = self.note.copy() if self.note else None
+        used = 5 + (cell_len(note.plain) + 2 if note else 0)
+        if note and used + 8 > w:
+            note, used = None, 5
+        top, x = run("╭", 0, 1) + run("─", 1, 1), 2
+        if self.title:
+            title = self.title.copy()
+            title.truncate(max(4, w - used - 3), overflow="ellipsis")
+            top += [Segment(" ")] + segs(title) + [Segment(" ")]
+            x += cell_len(title.plain) + 2
+        end = w - 2 - (cell_len(note.plain) + 2 if note else 0)
+        top += run("─", x, end - x)
+        if note:
+            top += [Segment(" ")] + segs(note) + [Segment(" ")]
+        yield from top + run("─", w - 2, 1) + run("╮", w - 1, 1)
+        yield Segment.line()
+        left, right = run("│", 0, 1), run("│", w - 1, 1)
+        for ln in console.render_lines(self.body, options.update(width=w - 4, height=None), pad=True):
+            yield from left + [Segment(" ")] + ln + [Segment(" ")] + right
+            yield Segment.line()
+        yield from run("╰", 0, 1) + run("─", 1, w - 2) + run("╯", w - 1, 1)
+        yield Segment.line()
+
+
+def secs(x):
+    """0.04 s · 12.3 s · 2 min 5 s"""
+    x = max(0.01, float(x or 0))
+    return f"{int(x // 60)} min {int(x % 60)} s" if x >= 60 else f"{x:.2f} s" if x < 1 else f"{x:.1f} s"
+
+
+def clean_output(text):
+    """Program output as it would look on a screen: a line redrawn with \\r shows its last state."""
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\\\)", "", text or "").replace("\r\n", "\n")
+    lines = [ln.rstrip("\r").rsplit("\r", 1)[-1].expandtabs(4) for ln in text.rstrip().split("\n")]
+    return ["".join(c for c in ln if c >= " ") for ln in lines] if text.strip() else []
+
+
+def fold_lines(lines, head, tail, full=False, hint=""):
+    """(first lines, "… N more lines", last lines): the ends of a long output, where a program says what it did."""
+    if full or len(lines) <= head + tail + 2:
+        return lines, "", []
+    return lines[:head], f"… {len(lines) - head - tail} more lines{hint}", lines[-tail:]
+
+
+def output_card(what, lines, ok=True, note="", full=False, width=None, hint="", room=(3, 9)):
+    """What a command printed, under the command itself."""
+    title = Text.assemble(("✓ " if ok else "! ", "bold #4ade80" if ok else "bold #f87171"), (" ".join(what.split()), FG2))
+    note = Text(note, style=DIM if ok else "#f87171")
+    if not lines:
+        title.append("  ·  no output" + (f" · {note.plain}" if note.plain else ""), style=DIM if ok else "#f87171")
+        return title
+    a, more, b = fold_lines(lines, *room, full=full, hint=hint)
+    body = Text("\n".join(a), style=MUTE)
+    if more:
+        body.append("\n" + more, style=DIM)
+        body.append("\n" + "\n".join(b), style=MUTE)
+    return Frame(body, title, note, width=width, colour=LINE if ok else "#7a3540")
+
+
+ADD_BG, DEL_BG = "#0e2a1d", "#33161d"
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def diff_rows(diff):
+    """[(sign, line number, text)] of a unified diff; ("…", 0, "") stands between two places in the file."""
+    rows, old, new = [], 0, 0
+    for ln in diff.split("\n"):
+        m = _HUNK.match(ln)
+        if m:
+            if rows:
+                rows.append(("…", 0, ""))
+            old, new = int(m.group(1)), int(m.group(2))
+        elif not old and not new or not ln or ln.startswith("\\"):
+            continue                                       # the header, and "No newline at end of file"
+        elif ln[0] == "-":
+            rows.append(("-", old, ln[1:])); old += 1
+        elif ln[0] == "+":
+            rows.append(("+", new, ln[1:])); new += 1
+        else:
+            rows.append((" ", new, ln[1:])); old += 1; new += 1
+    return rows
+
+
+def _highlight(path, texts):
+    """These lines of a file, coloured as its language."""
+    src = "\n".join(t.expandtabs(4) for t in texts)
+    try:
+        lexer = Syntax.guess_lexer(path, src[:4000])
+        done = Syntax("", lexer, theme="monokai", background_color="default").highlight(src).split("\n", allow_blank=True)
+    except Exception:
+        done = []
+    return [done[i] if i < len(done) and done[i].plain == t.expandtabs(4) else Text(t.expandtabs(4), style=FG2)
+            for i, t in enumerate(texts)]
+
+
+class Code:
+    """Numbered lines of a file: rows are (sign, number, text), and + and - rows are tinted across the box."""
+
+    def __init__(self, path, rows):
+        self.rows = rows
+        new, old = [i for i, r in enumerate(rows) if r[0] in " +"], [i for i, r in enumerate(rows) if r[0] == "-"]
+        self.text = dict(zip(new, _highlight(path, [rows[i][2] for i in new])))
+        self.text.update(zip(old, _highlight(path, [rows[i][2] for i in old])))
+        self.signs = any(r[0] in "+-" for r in rows)
+
+    def __rich_console__(self, console, options):
+        num = max([len(str(r[1])) for r in self.rows] + [2])
+        gut, w = num + (3 if self.signs else 2), options.max_width
+        for i, (sign, n, _) in enumerate(self.rows):
+            if sign == "…":
+                yield Text(" " * (num - 1) + "⋯", style=DIM)
+                continue
+            bg = {"+": ADD_BG, "-": DEL_BG}.get(sign)
+            col = {"+": "#4ade80", "-": "#f87171"}.get(sign, DIM)
+            line = self.text[i].copy()
+            line.no_wrap, line.end = False, ""
+            for j, part in enumerate(line.wrap(console, max(8, w - gut), overflow="fold") or [Text("")]):
+                part.rstrip()
+                row = Text.assemble((f"{n if not j else '':>{num}} ", col if bg else DIM),
+                                    *([(f"{sign if not j else ' '} ", col)] if self.signs else [" "]), part)
+                row.append(" " * max(0, w - cell_len(row.plain)))
+                row.no_wrap = True
+                if bg:
+                    row.stylize(f"on {bg}")
+                yield row
+
+
+def diff_card(path, diff, note="", ok=True, full=False, width=None, hint="", room=24):
+    """An edit: the lines that changed, numbered, red and green, in the file's own colours."""
+    rows = diff_rows(diff)
+    more = 0 if full or len(rows) <= room + 2 else len(rows) - room
+    plus, minus = sum(r[0] == "+" for r in rows), sum(r[0] == "-" for r in rows)
+    title = Text.assemble(("± ", f"bold {BLUE_HI}"), (path, FG2))
+    tail = Text.assemble((f"+{plus}", "#4ade80"), " ", (f"−{minus}", "#f87171"), (f" · {note}" if note else "", DIM if ok else "#f87171"))
+    body = Code(path, rows[:room] if more else rows)
+    return Frame(Group(body, Text(f"… {more} more lines{hint}", style=DIM)) if more else body, title, tail, width=width)
+
+
+def file_card(path, content, note="", ok=True, full=False, width=None, hint="", room=10):
+    """A file that was just written: how it starts."""
+    lines = (content or "").rstrip("\n").split("\n")
+    more = 0 if full or len(lines) <= room + 2 else len(lines) - room
+    title = Text.assemble(("+ ", "bold #4ade80"), (path, FG2), ("  new file", DIM))
+    tail = Text.assemble((f"{len(lines)} line{'s' if len(lines) != 1 else ''}", DIM), (f" · {note}" if note else "", DIM if ok else "#f87171"))
+    body = Code(path, [(" ", i, t) for i, t in enumerate(lines[:room] if more else lines, 1)])
+    return Frame(Group(body, Text(f"… {more} more lines{hint}", style=DIM)) if more else body, title, tail, width=width)
+
+
 # ------------------------------------------------------------------ welcome
 NAMES = {"nvidia": "NVIDIA", "opencode": "OpenCode", "openrouter": "OpenRouter", "ollama": "Ollama",
          "ovh": "OVH", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
@@ -277,6 +496,30 @@ def _chat_label(c):
     return title or last or "untitled"
 
 
+def _pick_up(first, width):
+    """How to get back into a chat, as much of it as fits: a command cut in half helps nobody."""
+    line = Text(no_wrap=True, overflow="ellipsis")
+    for i, (cmd, what) in enumerate((("/resume", "the last one"), (f"/load {first}", "any of these"), ("/history", "all"))):
+        part = Text.assemble((" · " if i else "", DIM), (cmd, FG2), (" " + what, DIM))
+        if i and line.cell_len + part.cell_len > width:
+            break
+        line.append_text(part)
+    return line
+
+
+class PickUp:
+    """The same line where the width is only known once it is drawn (inside a card's column)."""
+    def __init__(self, first):
+        self.first = first
+
+    def __rich_console__(self, console, options):
+        yield _pick_up(self.first, options.max_width)
+
+    def __rich_measure__(self, console, options):
+        from rich.measure import Measurement
+        return Measurement(min(12, options.max_width), min(60, options.max_width))
+
+
 def recent_rows(recent, width, n=5):
     """Your last chats, numbered as /load knows them, so picking one up is one short command away."""
     rows = []
@@ -288,8 +531,7 @@ def recent_rows(recent, width, n=5):
         title = title if len(title) <= room else title[:room - 1] + "…"
         rows.append(Text.assemble((f"{num:>2} ", f"bold {BLUE}"), (title, FG2), (meta, DIM), overflow="ellipsis", no_wrap=True))
     first = str(recent[0].get("n") or 1) if recent else "1"
-    rows.append(Text.assemble(("   /resume", FG2), (" picks up the last one · ", DIM), (f"/load {first}", FG2),
-                              (" any of these · ", DIM), ("/history", FG2), (" all", DIM), overflow="ellipsis", no_wrap=True))
+    rows.append(Text.assemble("   ", _pick_up(first, width - 3), overflow="ellipsis", no_wrap=True))
     return rows
 
 
@@ -345,9 +587,7 @@ def chat_list(chats, rows=None, hint=True):
     if hint and chats:
         first = str(chats[0].get("n") or 1)
         out.append(Text(""))
-        out.append(Text.assemble(("/resume", FG2), (" picks up the last one · ", DIM), (f"/load {first}", FG2),
-                                 (" any of these · ", DIM), ("/history", FG2), (" all", DIM),
-                                 overflow="ellipsis", no_wrap=True))
+        out.append(PickUp(first))
     return Group(*out)
 
 
@@ -491,8 +731,12 @@ def home(info, t=None, idle=None, width=100, height=None):
     for k, v in TIPS + [("drop a file", "attach a picture"), ("esc", "stop a reply")]:
         tips.add_row(k, v)
     rw = 38 if wide else cw - 6
-    left = [head("Start here"), tips, Text(""), head("Ready"), ready(info, rw, lines=2)]
-    phone = info.get("phone")
+    left = [head("Start here"), tips]
+    # a small window has no room for everything one under the other: how to start and your chats are what stays
+    tight = not wide and height and height < HOME_FIXED - 6 + 9 + _ready_rows(info, rw, 2) + 2 + 9
+    if not tight:
+        left += [Text(""), head("Ready"), ready(info, rw, lines=2)]
+    phone = None if tight else info.get("phone")
     if phone:                                         # the phone links, so a dropped WhatsApp is seen at once
         bits = []
         for name, state in (("WhatsApp", phone.get("wa")), ("Telegram", phone.get("tg"))):
@@ -502,7 +746,7 @@ def home(info, t=None, idle=None, width=100, height=None):
             bits += [("● ", col), (name + " ", FG2), (state + ("  /phone link" if state == "unlinked" else ""), DIM), ("   ", "")]
         left += [Text(""), head("Phone"), Text.assemble(*bits[:-1], overflow="ellipsis", no_wrap=True)]
     recent = info.get("recent") or []
-    left_rows = 1 + len(TIPS) + 2 + 1 + 1 + _ready_rows(info, rw, 2) + (3 if phone else 0)
+    left_rows = 1 + len(TIPS) + 2 + (0 if tight else 2 + _ready_rows(info, rw, 2)) + (3 if phone else 0)
     fixed = HOME_FIXED
     if height and height < fixed + left_rows + (0 if wide else 8):
         logo, fixed = Group(Text(""), small_mark()), HOME_FIXED - 6     # a short screen: the mark, not the big logo
@@ -513,8 +757,8 @@ def home(info, t=None, idle=None, width=100, height=None):
         rows = max(6, inner - left_rows - 2)          # under the left side's rows, stacked
     right = [head("Your chats"), chat_list(recent, rows=rows)] if recent else \
         [head("Your chats"), Text("Nothing yet. What you ask here and in the web app shows up here.", style=DIM)]
-    title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
-                          (f" {info['version']} " if info.get("version") else " ", MUTE))
+    title = Text.assemble(("✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
+                          (f" {info['version']}" if info.get("version") else "", MUTE))
     if wide:
         body = Table(box=DIVIDER, show_header=False, show_edge=False, padding=(0, 1), expand=True, border_style=LINE)
         body.add_column(width=40)
@@ -522,7 +766,7 @@ def home(info, t=None, idle=None, width=100, height=None):
         body.add_row(Group(*left), Group(*right))
     else:
         body = Group(*left, Text(""), *right)
-    card = Panel(body, box=rbox.ROUNDED, border_style=LINE, padding=(0, 1), width=cw, title=title, title_align="left")
+    card = Frame(body, title, width=cw, lit=0.75)
     where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
     remote = info.get("where") not in (None, "this machine")
     room = cw - len(info.get("model", "auto")) - len("remote " + info["where"] if remote else "local") - 8

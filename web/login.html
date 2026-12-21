@@ -6,16 +6,13 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
 <title>Sign in to AGX</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@700;800&family=Atkinson+Hyperlegible+Next:wght@400;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <main class="signin">
   <h1>AGX</h1>
-  <p>Sign in once on this device with the dashboard token. On the AGX machine,
-    <code>bash ~/agent-team/tailnet.sh link</code> prints it.</p>
+  <p>Sign in once on this device with the dashboard token. On the AGX machine, run
+    <code>bash tailnet.sh link</code> in the AGX folder to see it.</p>
   <p class="is-bad" id="err" hidden>That token is not right. Check it and try again.</p>
   <form method="post" action="/login" id="f">
     <label for="token">Token</label>

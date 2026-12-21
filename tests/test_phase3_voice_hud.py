@@ -168,7 +168,7 @@ class TestPipecatVoicePipeline(unittest.TestCase):
         with mock.patch.object(agent, "run", side_effect=fake_run), \
              mock.patch.object(agent, "tool_models", return_value=[("fake", "tool-model")]), \
              mock.patch.object(voice, "synthesize", return_value=(b"WAV", "audio/wav", "wav")):
-            res = workspace.ACTIONS["ws_voice_turn"]({"text": "check battery", "speak": True})
+            res = workspace.ACTIONS["ws_voice_turn"]({"text": "will the battery last until tonight", "speak": True})
 
         self.assertTrue(res["ok"])
         self.assertEqual(res["text"], "Battery is at 88 percent.")

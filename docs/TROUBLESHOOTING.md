@@ -1,4 +1,4 @@
-# AGX 4.0 Troubleshooting & Recovery
+# AGX Troubleshooting & Recovery
 
 ## Quick Health Diagnostics
 Run built-in cross-platform diagnostics from the repository root:
@@ -13,15 +13,15 @@ Or inspect live HTTP endpoints when the dashboard/API server is running:
 
 ### 1. Debian / Ubuntu `externally-managed-environment` (PEP 668)
 - **Cause**: Calling system `/usr/bin/python3` outside the AGX `.venv`.
-- **Fix**: Run `bash installers/debian/install.sh` (or `installers/ubuntu/install.sh`) and always launch via `./agx` (which prioritizes `.venv/bin/python3` first in AGX 4.0).
+- **Fix**: Run `bash installers/debian/install.sh` (or `installers/ubuntu/install.sh`) and always launch via `./agx` (which prioritizes `.venv/bin/python3` first in AGX).
 
 ### 2. Dashboard Shows `"degraded"` or Provider Fails Mid-Stream
 - Check `providers.py status --json` or `curl http://127.0.0.1:8765/api/health`.
-- AGX 4.0 releases `HALF_OPEN` circuit probes automatically if a stream closes early (`abort_probe()`), preventing permanent stuck circuits.
+- AGX releases `HALF_OPEN` circuit probes automatically if a stream closes early (`abort_probe()`), preventing permanent stuck circuits.
 - Ensure at least one local backend (`ollama serve`) or API key in `config.env` (`0600`) is active, and verify `AGX_OFFLINE` is not set to `1` if expecting cloud inference.
 
 ### 3. Container / Non-Systemd Linux `agx up` Errors
-- In AGX 4.0, `./agx up|down|restart` checks `/run/systemd/system`; if systemd is unavailable, it automatically supervises `dashboard.py` using `$AGX_STATE_DIR/dashboard.pid`.
+- In AGX, `./agx up|down|restart` checks `/run/systemd/system`; if systemd is unavailable, it automatically supervises `dashboard.py` using `$AGX_STATE_DIR/dashboard.pid`.
 
 ### 4. Voice CUDA OOM / Missing Mic / Missing Kokoro Weights
 - Check `agx.py diagnose` under `"cuda_runtime"` and `"binaries"`.

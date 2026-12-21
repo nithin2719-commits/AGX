@@ -8,9 +8,8 @@
 <meta name="agx-token" content="__AGX_TOKEN__">
 <title>AGX</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23ffffff'/><stop offset='.5' stop-color='%236a6a74'/><stop offset='1' stop-color='%23ffffff'/></linearGradient></defs><rect x='1.5' y='1.5' width='29' height='29' rx='8' fill='%23000' stroke='url(%23g)' stroke-width='3'/><path d='M11 11l10 10M21 11l-10 10' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' fill='none'/></svg>">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@500;600;700;800&family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<link rel="preload" href="/fonts/orbitron.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/atkinson.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
 <script>
 // The look, set before the first paint so a reload never flashes the wrong
@@ -106,7 +105,7 @@ try {
 </svg>
 
 <!-- the desktop's wallpaper, under the glass look -->
-<div class="wall" id="wall" aria-hidden="true"></div>
+<div class="wall" id="wall" aria-hidden="true"><video id="wallv" muted loop playsinline disablepictureinpicture disableremoteplayback tabindex="-1"></video></div>
 
 <!-- the opening: pixels gather out of the dark into AGX while a ring closes
      round it; the word locks in, says hello, and a real check of this machine
@@ -128,7 +127,7 @@ try {
       <g class="br-ticks" id="bootticks"></g>
       <circle class="br-orbit" r="76" pathLength="100"/>
     </svg>
-    <div class="boot-mark"><span>A</span><span>G</span><span>X</span></div>
+    <div class="boot-mark"><span data-c="A">A</span><span data-c="G">G</span><span data-c="X">X</span></div>
     <i class="boot-flare"></i>
   </div>
   <div class="boot-info">
@@ -165,6 +164,7 @@ try {
       <a class="nav" href="#/phone" data-nav="phone" aria-label="Phone" data-tip="Phone · Alt 8" aria-keyshortcuts="Alt+8"><svg class="i"><use href="#i-phone"/></svg><span class="nav-dot" id="phonedot" hidden></span></a>
       <a class="nav" href="#/remote" data-nav="remote" aria-label="Remote" data-tip="Remote · Alt 9" aria-keyshortcuts="Alt+9"><svg class="i"><use href="#i-term"/></svg><span class="nav-badge" id="rcbadge" hidden></span></a>
       <a class="nav" href="#/workers" data-nav="workers" aria-label="Workers" data-tip="Workers"><svg class="i"><use href="#i-branch2"/></svg></a>
+      <a class="nav" href="#/ctf" data-nav="ctf" aria-label="CTF solver" data-tip="CTF · solve a challenge"><svg class="i"><use href="#i-target"/></svg></a>
       <a class="nav" href="#/api" data-nav="api" aria-label="API &amp; terminal" data-tip="API &amp; terminal · Alt 0" aria-keyshortcuts="Alt+0"><svg class="i"><use href="#i-code"/></svg></a>
     </div>
     <span class="grow"></span>
@@ -234,6 +234,8 @@ try {
           </div>
           <a class="deck-stats" id="gauges" href="#/computer" title="Open Computer" hidden></a>
           <nav class="deck-recent" id="deckrecent" aria-label="Recent chats" hidden></nav>
+          <p class="deck-first" id="firstrun" hidden><span>One step left: AGX needs a model to talk to. A free key takes a minute.</span>
+            <button class="btn primary" data-do="openKeys">Add a key</button></p>
         </div>
         <div class="wslog" id="wslog" aria-live="polite"></div>
       </div>
@@ -513,6 +515,60 @@ try {
     </div>
   </section>
 
+  <section class="view" id="view-ctf" aria-label="CTF solver" hidden>
+    <header class="vbar">
+      <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
+      <div class="vtitle"><b>CTF solver</b><span>Paste a challenge, get the flag</span></div>
+    </header>
+    <div class="vscroll">
+      <div class="ctf-wrap">
+        <section class="card ctf-solve" id="ctfform" aria-label="The challenge">
+          <textarea id="ctfnote" rows="6" aria-label="Challenge description" placeholder="Paste the challenge here: its description, links, nc command, hints"></textarea>
+          <div class="ctf-files" id="ctffilelist" hidden></div>
+          <div class="ctf-fields">
+            <label class="grow">Address<input type="text" id="ctftarget" placeholder="Found in the text, or type it" autocomplete="off" spellcheck="false"></label>
+            <label>Category<select id="ctfcat_sel">
+              <option value="auto">Work it out</option><option value="web">Web</option><option value="pwn">Pwn</option>
+              <option value="rev">Reversing</option><option value="crypto">Crypto</option><option value="forensics">Forensics</option>
+              <option value="osint">OSINT</option><option value="misc">Misc</option></select></label>
+            <label>Flag format<input type="text" id="ctfflagrx" placeholder="flag{}" autocomplete="off" spellcheck="false"></label>
+          </div>
+          <div class="ctf-bar">
+            <label class="btn ctf-file"><input type="file" id="ctffiles" multiple><svg class="i"><use href="#i-plus"/></svg>Add files</label>
+            <label class="ctf-check" for="ctflocal"><input type="checkbox" id="ctflocal"><span>Only models on this computer (private, much weaker)</span></label>
+            <span class="grow"></span>
+            <button class="btn primary ctf-gobtn" data-do="ctfEngineSolve" id="ctfgo">Find the flag</button>
+          </div>
+          <p class="hint" id="ctfsetup" hidden>This computer has no CTF tools for Python yet. <code>agx ctf setup</code> in a terminal gets them, once.</p>
+        </section>
+
+        <section class="card ctf-run" id="ctfrun" aria-label="Progress" hidden>
+          <div class="ctf-h">
+            <span class="ctf-dot" id="ctfdot"></span><b id="ctfstate" role="status"></b>
+            <span class="hint grow" id="ctfmeta"></span>
+            <button class="btn sm" data-do="ctfStop" id="ctfstop">Stop</button>
+            <button class="btn sm" data-do="ctfContinue" id="ctfcont" hidden>Keep going</button>
+          </div>
+          <div class="ctf-flag" id="ctfflag" hidden></div>
+          <div class="ctf-maybe" id="ctfmaybe" hidden></div>
+          <pre class="ctf-log" id="ctflog" tabindex="0" aria-label="What it is doing"></pre>
+          <details class="ctf-cat" id="ctfrep" hidden><summary>How it was done</summary><pre class="ctf-log" id="ctfrepbody" tabindex="0"></pre></details>
+        </section>
+
+        <section class="card" id="ctfpast" aria-labelledby="h-ctfpast" hidden>
+          <h2 id="h-ctfpast">Earlier challenges</h2>
+          <div id="ctfreports"></div>
+        </section>
+
+        <details class="card ctf-fold">
+          <summary>Models on this computer</summary>
+          <div id="ctfmodels"><p class="hint">Loading</p></div>
+          <details class="ctf-cat"><summary>Get more</summary><div id="ctfcat"></div></details>
+        </details>
+      </div>
+    </div>
+  </section>
+
   <section class="view" id="view-compare" aria-label="Compare models" hidden>
     <header class="vbar">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
@@ -681,7 +737,7 @@ try {
     <div id="detail"></div>
   </section>
 
-  <!-- AGX 3.0 Command Center: supervisor, specialist agents, workspaces, workflows, memory, security -->
+  <!-- AGX Command Center: supervisor, specialist agents, workspaces, workflows, memory, security -->
   <section class="view" id="view-os" aria-label="Command Center" hidden>
     <header class="vbar">
       <button class="ibtn menu" data-do="toggleSide" aria-label="Open sidebar"><svg class="i"><use href="#i-panel"/></svg></button>
@@ -713,6 +769,7 @@ try {
       <button class="look-card" role="radio" data-do="setLook" data-bg="glass"><i class="lk-wall"></i><span>Wallpaper glass<small id="lookwall">your desktop's wallpaper</small></span></button>
       <button class="look-card" role="radio" data-do="setLook" data-bg="black"><i class="lk-black"></i><span>Black<small>the desktop's HUD, no wallpaper</small></span></button>
     </div>
+    <label class="mm-toggle look-move" id="lookmove" hidden><input type="checkbox" id="wallmove"><span>Let the wallpaper move<small>It moves behind the home page, as it does on your desktop</small></span></label>
     <p class="look-l">Accent</p>
     <div class="swatches" id="swatches" role="radiogroup" aria-label="Accent"></div>
   </section>
@@ -727,7 +784,7 @@ try {
   <div id="assist"><p class="hint">Loading…</p></div>
   <h3 class="keys-h">Each size now</h3>
   <div class="tiers" id="tiers"></div>
-  <h3 class="keys-h">Providers</h3>
+  <h3 class="keys-h" id="h-provs">Providers</h3>
   <div id="provs"></div>
   <h3 class="keys-h">Image engines</h3>
   <div class="engines" id="imgengines"><p class="hint">Loading…</p></div>

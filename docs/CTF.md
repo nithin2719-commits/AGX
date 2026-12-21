@@ -1,0 +1,88 @@
+# The CTF solver
+
+Paste a challenge, get the flag. AGX works on it by itself, without a step limit, until it has a flag that really came
+out of the challenge or you stop it.
+
+Use it only on challenges and systems you are allowed to attack.
+
+![The CTF page: a pasted challenge with one file, and the flag found](assets/shots/ctf.webp)
+
+## Set it up
+
+```bash
+agx ctf setup            # a Python with the usual libraries, and the technique notes
+agx ctf setup --check    # only look: what is here, what is missing
+```
+
+It lists the security tools it finds for each kind of challenge and prints one command that installs the usual ones on
+your system. More tools means more solved challenges: the solver tells its models exactly what this computer has.
+
+You also need [bubblewrap](https://github.com/containers/bubblewrap) for the sandbox (the installers add it), and at
+least one model that can use tools. A free [NVIDIA](https://build.nvidia.com) key is a good start; every further key
+makes the solver steadier, because free tiers run into limits.
+
+## Use it
+
+**On the page** (`http://localhost:8765/#/ctf`): paste the text, add the files, press **Find the flag**. The address,
+the category and the flag format are read from the text; fill them in only when they are wrong.
+
+**In the terminal chat**: `/ctf`, then the text as it is, line breaks and quotes included. Mention files by path or
+drop them into the window.
+
+**From the shell**:
+
+```bash
+agx ctf "Baby RSA. n, e and c are in the file" chal.txt
+agx ctf "Can you become admin?" http://chall.example.org:1337
+agx ctf "nc chall.example.org 31337" ./vuln ./libc.so.6 --format "CSK{}"
+agx ctf runs                       # what you have tried
+agx ctf again                      # go on with the last one
+agx ctf again --wrong "flag{no}"   # the platform refused it: look further
+agx ctf report <name>              # everything it did
+```
+
+`--local` uses only models on this computer. That keeps the challenge private, and it is much weaker.
+
+## How it works
+
+1. **A first look.** Every file is identified and unpacked, web pages are fetched, services are greeted. No model yet.
+2. **The well-known weaknesses**, tried by an ordinary program ([`ctfquick.py`](../ctfquick.py)): repeating-key XOR,
+   shift and Vigenère ciphers, letter substitution, layered encodings, weak RSA (small or shared primes, small exponents,
+   close primes, short private keys), data appended to pictures, hidden text and more. When one of them gives a flag, you
+   have it within a second or a minute, and no model was needed.
+3. **Two models at the same time**, each on its own copy of the files in its own sandbox. They read, write scripts, run
+   them, look techniques up in the notes, talk to the target, and tell each other what they found and what is ruled out.
+   A model that stalls or runs into a limit is replaced by the next one.
+4. **The flag check.** A flag counts only if it appeared in the output of something that ran, or came from the target.
+   Flags from the description, placeholders and guesses are refused. If you say a flag is wrong, it is never offered again.
+
+For challenges where a bot visits your link, the solver has a public address that records what arrives. It uses
+[webhook.site](https://webhook.site), so whatever the bot sends passes through that service.
+
+Everything is kept in `~/ctf_runs/<name>/`: the report, the log and the scripts that worked.
+
+## What to expect
+
+[`scripts/ctf_bench.py`](../scripts/ctf_bench.py) makes eight challenges with fresh flags and runs the solver on them.
+With free models and 20 minutes each, on 22 December 2026:
+
+| Challenge | |
+|---|---|
+| crypto: two signatures share a nonce; the key encrypts the flag | solved in 28 seconds |
+| forensics: a decoy in plain sight; the real flag is a zip sent through DNS queries, its password in an HTTP header | solved in 5½ minutes |
+| rev: a stripped binary interprets bytecode that checks each character with rolling state | solved in 7 minutes |
+| pwn over the network: canary leak through a format string, then ret2win. PIE is off | solved in 15½ minutes |
+| misc: a Python jail with no builtins, no quotes and a word filter | not solved |
+| web: login by SQL injection, then a filtered template injection reads the flag | not solved |
+| crypto over the network: CBC padding oracle | not solved |
+| web: an admin bot under a nonce + strict-dynamic CSP; a script gadget and a same-origin exfil path | not solved |
+
+Easy and medium challenges with a clear path are its strength. Hard ones that need a long chain of ideas often are not
+solved, and the same challenge can go either way on another day, because the free models differ from hour to hour. When
+it is stuck, a hint typed into the description and **Keep going** helps more than waiting.
+
+## What leaves your computer
+
+The text, the files the models read and the output of their commands go to the model providers, unless you use
+`--local`. The sandbox can see only the challenge's folder and the tools, not your home folder or your keys. It has
+network access for challenges with a target and for web, OSINT and misc ones; other challenges are worked on without it.

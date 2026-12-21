@@ -81,6 +81,7 @@ def build_bwrap_argv(
     allow_network: bool = False,
     work_mount: str = "/work",
     extra_env: dict[str, str] | None = None,
+    extra_ro: list[str] | tuple[str, ...] | None = None,
 ) -> list[str]:
     """Construct bubblewrap argv cleanly with --clearenv, minimal binds, and real usrmerge symlinks."""
     mount_target = work_mount or "/work"
@@ -105,9 +106,20 @@ def build_bwrap_argv(
         elif os.path.isdir(host_p):
             args += ["--ro-bind", host_p, host_p]
 
-    for extra_ro in ("/opt", "/etc/alternatives", "/etc/java-openjdk", "/etc/ssl", "/etc/ca-certificates", "/etc/ld.so.cache"):
-        if os.path.exists(extra_ro):
-            args += ["--ro-bind", extra_ro, extra_ro]
+    for extra_p in ("/opt", "/etc/alternatives", "/etc/java-openjdk", "/etc/ssl", "/etc/ca-certificates", "/etc/ld.so.cache"):
+        if os.path.exists(extra_p):
+            args += ["--ro-bind", extra_p, extra_p]
+
+    if allow_network:                     # without these a host name never resolves inside
+        for net_p in ("/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf"):
+            if os.path.exists(net_p):
+                args += ["--ro-bind", os.path.realpath(net_p), net_p]
+
+    if extra_ro:
+        for ro_p in extra_ro:
+            ap = os.path.abspath(os.path.expanduser(str(ro_p)))
+            if os.path.exists(ap):
+                args += ["--ro-bind", ap, ap]
 
     args += [
         "--dev", "/dev",
@@ -158,6 +170,8 @@ def run_sandboxed_command(
     stdin_data: str = "",
     allow_network: bool = False,
     prefer_bwrap: bool = True,
+    extra_ro: list[str] | tuple[str, ...] | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Execute command inside bwrap on Linux when available, or isolated workdir on Windows/fallback."""
     created_tmp: tempfile.TemporaryDirectory[str] | None = None
@@ -169,7 +183,8 @@ def run_sandboxed_command(
     try:
         use_bwrap = bool(prefer_bwrap and sys.platform.startswith("linux") and shutil.which("bwrap"))
         if use_bwrap:
-            argv = build_bwrap_argv(cwd, cmd, allow_network=allow_network)
+            argv = build_bwrap_argv(cwd, cmd, allow_network=allow_network,
+                                    extra_ro=extra_ro, extra_env=extra_env)
             sandboxed = True
             backend = "bwrap"
         else:
@@ -184,6 +199,7 @@ def run_sandboxed_command(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",             # commands print binary too
             env=minimal_sandbox_env(cwd),
             **popen_kwargs(hide_window=True, new_group=True),
         )
@@ -199,11 +215,15 @@ def run_sandboxed_command(
             }
         except subprocess.TimeoutExpired:
             kill_tree(proc)
+            try:                          # keep what it printed before the limit
+                out, err = proc.communicate(timeout=3)
+            except Exception:
+                out, err = "", ""
             return {
                 "ok": False,
                 "returncode": -1,
-                "stdout": "",
-                "stderr": f"timed out after {timeout}s",
+                "stdout": (out or "")[:20000],
+                "stderr": (err or "")[:7900] + f"timed out after {timeout}s",
                 "sandboxed": sandboxed,
                 "backend": backend,
                 "timed_out": True,

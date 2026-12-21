@@ -223,7 +223,7 @@ def _sys_metrics():
             l1, _, _ = os.getloadavg()
             cores = os.cpu_count() or 1
             out["cpu_pct"] = round(min(100.0, (l1 / cores) * 100.0), 1)
-        except OSError:
+        except (OSError, AttributeError):                    # Windows has no load average
             pass
         try:
             mem = {}
@@ -241,7 +241,15 @@ def _sys_metrics():
                 out["mem_used_gb"] = round(used / (1024 ** 2), 2)
                 out["mem_total_gb"] = round(tot / (1024 ** 2), 2)
         except OSError:
-            pass
+            try:                                             # no /proc: ask the system the way each platform does
+                from agx_env.platforms import system
+                m = system.memory_info()
+                if m.get("total_mb"):
+                    used_mb = m["total_mb"] - (m.get("available_mb") or 0)
+                    out["mem_pct"] = round(used_mb / m["total_mb"] * 100.0, 1)
+                    out["mem_used_gb"], out["mem_total_gb"] = round(used_mb / 1024, 2), round(m["total_mb"] / 1024, 2)
+            except Exception:
+                pass
     try:
         du = shutil.disk_usage(os.path.expanduser("~"))
         out["disk_pct"] = round(du.used / du.total * 100.0, 1) if du.total else 0.0

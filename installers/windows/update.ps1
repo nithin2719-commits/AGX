@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Safe AGX 4.0 Windows updater — backs up state/memory/config before refreshing code & venv deps.
+Safe AGX Windows updater — backs up state/memory/config before refreshing code & venv deps.
 #>
 [CmdletBinding()]
 param(

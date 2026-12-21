@@ -120,6 +120,7 @@ function route() {
   }
   else if (raw === '/routines') VIEW = 'routines';
   else if (raw === '/compare') VIEW = 'compare';
+  else if (raw === '/ctf') VIEW = 'ctf';
   else if (raw === '/workers') VIEW = 'workers';
   else if (raw === '/remote') VIEW = 'remote';
   else if (raw === '/phone') VIEW = 'phone';
@@ -132,7 +133,7 @@ function route() {
     VIEW = 'chat';
     if (raw.startsWith('/c/')) openChat(decodeURIComponent(raw.slice(3)));
   }
-  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'workers', 'remote', 'phone', 'computer', 'os'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
+  ['chat', 'images', 'crew', 'api', 'proj', 'projects', 'project', 'routines', 'compare', 'ctf', 'workers', 'remote', 'phone', 'computer', 'os'].forEach(v => { $('#view-' + v).hidden = v !== VIEW; });
   const nav = VIEW === 'project' ? 'projects' : VIEW;
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
   closeMenu(); closeModal();
@@ -147,6 +148,7 @@ function route() {
   if (VIEW === 'phone') phLoad();
   if (VIEW === 'computer') pcLoad();
   if (VIEW === 'workers') wkLoad();
+  if (VIEW === 'ctf') ctfLoad(); else ctfStopPoll();
   if (VIEW === 'compare') { wsRefresh(); renderComparePicked(); if (WIDE.matches) $('#cmpq').focus({preventScroll: true}); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
@@ -294,7 +296,7 @@ function renderCycle() {
 function renderCrew() {
   if (!DATA.length) {
     setHTML($('#now'), 'No repos yet');
-    setHTML($('#nowsub'), 'Press <b>Add repo</b>, or run <code>bash ~/agent-team/add-project.sh /path/to/repo</code>.');
+    setHTML($('#nowsub'), `Press <b>Add repo</b>, or run <code>bash ${esc((WS.state && WS.state.dir) || '~/agx')}/add-project.sh /path/to/repo</code>.`);
   } else {
     const crew = [];
     DATA.forEach(p => working(p).forEach(a => crew.push({a, p: p.name, t: p.agents[a].task})));
@@ -831,6 +833,7 @@ async function wsRefresh() {
 }
 function renderWsState() {
   const s = WS.state;
+  $('#firstrun').hidden = !s.setup;
   setHTML($('#tiers'), ['small', 'big', 'vision'].map(t => {
     const v = s.tiers[t] || {};
     return `<div><span>${t[0].toUpperCase() + t.slice(1)}</span>${v.provider
@@ -1347,7 +1350,7 @@ function msgHTML(m, i) {
   }
   const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
   const body = m.streaming && !m.content ? thinkHTML(m)
-    : m.err ? esc(m.content) : m.content ? mdLite(m.content) + (m.streaming ? '<span class="caret"></span>' : '') : '';
+    : m.err ? esc(m.content) : m.content ? (m.streaming ? caretIn(mdLite(m.content)) : mdLite(m.content)) : '';
   const last = i === lastOf('assistant');
   const meta = [m.model ? esc(viaRef(m.model)) : '', m.tier ? esc(m.tier) : '', m.secs ? m.secs + ' s' : ''].filter(Boolean).join(' · ');
   return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx${m.streaming ? ' busy' : ''}" aria-hidden="true">${ic('ai')}</span><div>
@@ -1362,16 +1365,29 @@ function msgHTML(m, i) {
       ${m.kind === 'gen' && m.image ? `<a class="btn art-btn" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}</div>` : ''}
   </div></div>`;
 }
+// The caret of a reply still being written sits at the end of its last line, not on a line of its own.
+function caretIn(html) {
+  const c = '<span class="caret"></span>', at = html.search(/<\/(?:p|li|h[1-6])>\s*(?:<\/[ou]l>\s*)*$/);
+  return at < 0 ? html + c : html.slice(0, at) + c + html.slice(at);
+}
+// The first message: the chat box glides from the home down to its place while the glass frosts over.
+function boxGlide(was) {
+  const el = $('.cwrap'), dy = was.top - el.getBoundingClientRect().top;
+  if (Math.abs(dy) < 24 || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  el.animate([{transform: `translateY(${dy}px)`}, {transform: 'none'}], {duration: 520, easing: 'cubic-bezier(.65,0,.2,1)'});
+}
 function renderWsLog() {
   const el = $('#wslog'), seen = WS.rendered || 0;
-  const home = WS.log.length === 0;
+  const home = WS.log.length === 0, was = !home && $('#chat').classList.contains('is-empty') ? $('.cwrap').getBoundingClientRect() : null;
   $('#chat').classList.toggle('is-empty', home);
   $('#chatmore').hidden = home;
   if ($('#view-chat').classList.contains('home') !== home) {
     $('#view-chat').classList.toggle('home', home);
     if (home && typeof hudFetch === 'function') { deckClock(); hudFetch(); }
+    if (typeof wallPlay === 'function') { wallPlay(); homeShade(); }
   }
   el.innerHTML = WS.log.map(msgHTML).join('');
+  if (was) boxGlide(was);
   $$('[data-i]', el).forEach(x => { if (+x.dataset.i >= seen && x.parentNode === el) x.classList.add('enter'); });
   $$('.youwrap', el).forEach(x => { const m = x.querySelector('[data-i]'); if (m && +m.dataset.i >= seen) x.classList.add('enter'); });
   WS.rendered = WS.log.length;
@@ -1746,6 +1762,7 @@ async function wsSend() {
   } else if (!got) {
     pending.content = unreachable()
       ? 'Can’t reach AGX right now. Check that it is running, then press Regenerate to send this again.'
+      : WS.state && WS.state.setup ? 'AGX has no model to talk to yet. Add a free key in Settings, under Providers: NVIDIA (build.nvidia.com) or Groq (console.groq.com). opencode and Ollama work without one.'
       : 'No model could answer just now. Give it another go, or switch models under Models & keys.';
     pending.err = true;
   }
@@ -1877,7 +1894,7 @@ function codeBlock(code, lang) {
 function renderApi() {
   const box = $('#apidoc'), base = location.origin + '/v1', s = WS.state;
   const tok = TOKEN, masked = tok.slice(0, 4) + '•'.repeat(18) + tok.slice(-4);
-  const hdr = '-H "Authorization: Bearer $(cat ~/agent-team/state/token)"';
+  const tokFile = (s && s.token_file) || '~/agx/state/token', hdr = `-H "Authorization: Bearer $(cat ${tokFile})"`;
   const ex = {
     curl: ['bash', `# chat, streamed, best free model with fallback
 curl ${base}/chat/completions ${hdr} \\
@@ -1888,10 +1905,11 @@ curl ${base}/chat/completions ${hdr} \\
 curl ${base}/images/generations ${hdr} \\
   -H "Content-Type: application/json" \\
   -d '{"prompt":"a red fox in snow, golden hour","aspect":"16:9","response_format":"url"}'`],
-    python: ['python', `from openai import OpenAI   # pip install openai
+    python: ['python', `import os
+from openai import OpenAI   # pip install openai
 
 agx = OpenAI(base_url="${base}",
-             api_key=open("/home/nithin/agent-team/state/token").read().strip())
+             api_key=open(os.path.expanduser("${tokFile}")).read().strip())
 
 # any model from /v1/models; agx/* names pick and fall back on their own
 for chunk in agx.chat.completions.create(model="agx/code", stream=True,
@@ -1926,7 +1944,7 @@ AGX_URL=https://<this-machine>.ts.net AGX_TOKEN=<token> agx`],
       "name": "AGX",
       "options": {
         "baseURL": "${base}",
-        "apiKey": "{file:~/agent-team/state/token}"
+        "apiKey": "{file:${tokFile}}"
       },
       "models": {
         "agx/auto": {"name": "AGX auto"},
@@ -1962,7 +1980,7 @@ AGX_URL=https://<this-machine>.ts.net AGX_TOKEN=<token> agx`],
       <div class="kvrow"><span>API key</span><code id="apitok" data-shown="0">${esc(masked)}</code>
         <button class="art-btn" data-do="showToken">${ic('eye')}Show</button>
         <button class="art-btn" data-do="copyText" data-copy="${esc(tok)}">${ic('copy')}Copy</button></div>
-      <p class="hint">The same token the dashboard uses (<code>~/agent-team/state/token</code>). Anyone with it can use your
+      <p class="hint">The same token the dashboard uses (<code>${esc(tokFile)}</code>). Anyone with it can use your
         models and keys, so keep it private. Remote use goes over your tailnet (<code>bash tailnet.sh on</code>).</p>
     </section>
     <section class="api-card">
@@ -2024,6 +2042,7 @@ function unattach() {
   syncSend();
 }
 function syncSend() {
+  document.documentElement.toggleAttribute('data-busy', !!WS.busy);      // the chat box's edge runs while AGX works
   const b = $('#composer .c-send'), stop = !!(WS.busy && WS.ctrl);
   b.disabled = !stop && (WS.busy || !($('#wsq').value.trim() || WS.image || (WS.files || []).length));
   if (b.classList.contains('stop') !== stop) {
@@ -2217,7 +2236,7 @@ function renderRoutines() {
     setHTML($('#rtlist'), `<div class="rt-empty">
       <p>Try one of these:</p>
       <div class="rt-ideas">${ideas.map((x, k) => `<button class="rt-idea" data-do="rtIdea" data-k="${k}">
-        <b>${esc(x.name)}</b><small>${esc(x.when)}</small><span>${esc(x.prompt)}</span></button>`).join('')}</div></div>`);
+        <b>${esc(x.name)}</b><small>${esc(x.when)}</small><span>${esc(x.about || x.prompt)}</span></button>`).join('')}</div></div>`);
     return;
   }
   setHTML($('#rtlist'), list.map(r => `<article class="rcard${r.enabled ? '' : ' off'}${r.running ? ' running' : ''}" data-slug="${esc(r.slug)}">
@@ -2248,7 +2267,7 @@ const RT_IDEAS = [
   {name: 'Weekend plan', when: 'every friday at 18:00', prompt: 'Check the weather for my city this weekend and suggest a plan for Saturday and Sunday.'},
 ];
 function rtIdeas() {
-  return RT_IDEAS.concat((RT.templates || []).map(t => ({name: t.name, when: t.schedule, prompt: t.prompt})));
+  return RT_IDEAS.concat((RT.templates || []).map(t => ({name: t.name, when: t.schedule, prompt: t.prompt, about: t.about})));
 }
 const RT_EG = ['every day at 8am', 'weekdays at 9:30', 'every monday at 18:00', 'every 2 hours', 'manual'];
 function rtOpen(r, preset) {
@@ -2503,7 +2522,7 @@ function renderCompareCols() {
         ${c.done ? `<span class="cmp-col-meta">${c.empty ? 'no answer' : c.secs + 's · ~' + c.tokens + ' tok'}</span>`
           : '<span class="cmp-col-meta"><span class="xspin"></span></span>'}</header>
       <div class="cmp-body md">${c.empty && c.done ? `<p class="cmp-none">${esc(c.note || 'This model did not answer. Try Compare again.')}</p>`
-        : c.text ? mdLite(c.text) + (c.done ? '' : '<span class="caret"></span>') : '<span class="dots"><i></i><i></i><i></i></span>'}</div>
+        : c.text ? (c.done ? mdLite(c.text) : caretIn(mdLite(c.text))) : '<span class="dots"><i></i><i></i><i></i></span>'}</div>
     </section>`).join('')}</div>`);
 }
 async function runCompare() {
@@ -2928,7 +2947,186 @@ function phRender() {
       <div class="ph-meta"><span>${plural(tg.paired || 0, 'chat')} paired</span><span>Commands ${tg.commands ? 'on' : 'off'}</span></div>`);
 }
 
+// ====================================================================== CTF
+let CTF = {job: null, runId: '', poll: null, autoTarget: '', autoRx: '', files: []};
+function ctfStopPoll() { if (CTF.poll) { clearInterval(CTF.poll); CTF.poll = null; } }
+const ctfGb = mb => ((mb || 0) / 1000).toFixed(1) + ' GB';
+const ctfTime = s => s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + s % 60 + 's' : Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm';
+
+// The address and flag format are read out of the pasted text; anything typed by hand is left alone.
+function ctfAutoParse() {
+  const note = $('#ctfnote').value, tgt = $('#ctftarget'), rx = $('#ctfflagrx');
+  const url = note.match(/https?:\/\/[^\s"'<>)\]]+/i);
+  const nc = note.match(/\b(?:nc|ncat|netcat)\s+(?:-\S+\s+)*([a-zA-Z0-9.-]+)\s+(\d{2,5})\b/i);
+  const found = nc ? `${nc[1]}:${nc[2]}` : url ? url[0].replace(/[.,;]+$/, '') : '';
+  if (!tgt.value.trim() || tgt.value === CTF.autoTarget) tgt.value = CTF.autoTarget = found;
+  const m = note.match(/\b([A-Za-z][A-Za-z0-9_]{1,24})\{(?:\.{2,3}|flag|secret|xxx|\s*)\}/i);
+  if (!rx.value.trim() || rx.value === CTF.autoRx) rx.value = CTF.autoRx = m ? `${m[1]}{}` : '';
+}
+
+function ctfAddFiles(list) {
+  for (const f of list) if (CTF.files.length < 8 && !CTF.files.some(x => x.name === f.name)) CTF.files.push(f);
+  ctfShowFiles();
+}
+function ctfShowFiles() {
+  const el = $('#ctffilelist');
+  el.hidden = !CTF.files.length;
+  setHTML(el, CTF.files.map((f, i) => `<button class="btn sm" data-do="ctfDropFile" data-i="${i}" aria-label="Remove ${esc(f.name)}">${esc(f.name)}<svg class="i"><use href="#i-x"/></svg></button>`).join(''));
+}
+function ctfDropFile(el) { CTF.files.splice(+el.dataset.i, 1); ctfShowFiles(); }
+
+document.addEventListener('change', e => {
+  if (e.target && e.target.id === 'ctffiles') { ctfAddFiles(e.target.files || []); e.target.value = ''; }
+});
+document.addEventListener('input', e => { if (e.target && e.target.id === 'ctfnote') ctfAutoParse(); });
+document.addEventListener('keydown', e => {
+  if (e.target && e.target.id === 'ctfnote' && (e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); ctfEngineSolve(); }
+});
+document.addEventListener('dragover', e => { if (VIEW === 'ctf') e.preventDefault(); });
+document.addEventListener('drop', e => {
+  if (VIEW !== 'ctf' || !e.dataTransfer || !e.dataTransfer.files.length) return;
+  e.preventDefault(); ctfAddFiles(e.dataTransfer.files);
+});
+
+async function ctfCopyFlag(el) {
+  try { await navigator.clipboard.writeText(el.dataset.flag); toast('Flag copied'); }
+  catch (e) { toast('Could not copy. Select it by hand.', true); }
+}
+
+async function ctfLoad() {
+  const d = await post({action: 'ctf_overview'});
+  if (!d || !d.ok) return;
+  const ms = d.models || [];
+  $('#ctfsetup').hidden = !(d.engine && d.engine.ctf_venv && !d.engine.ctf_venv.ready);
+  setHTML($('#ctfmodels'), ms.length ? ms.map(m => `<div class="ctf-mrow"><span class="ctf-mname">${esc(m.name)}</span><span class="ctf-size">${ctfGb(m.size_mb)}</span></div>`).join('')
+    : '<p class="hint">None yet.</p>');
+  setHTML($('#ctfcat'), (d.catalog || []).filter(m => !m.installed).map(m => `<div class="ctf-crow">
+    <div class="ctf-cmeta"><span class="ctf-mname">${esc(m.label || m.name)}</span><small class="hint">${esc(m.note || '')}${m.fits ? '' : ' Too big for the graphics card, so slow.'}</small></div>
+    <span class="ctf-size">${ctfGb(m.size_mb)}</span><button class="btn sm" data-do="ctfPull" data-name="${esc(m.name)}">Get</button></div>`).join(''));
+  const live = (d.jobs || []).find(j => !j.done);
+  const rows = (d.runs || []).filter(r => !live || r.id !== live.run_id);
+  $('#ctfpast').hidden = !rows.length;
+  setHTML($('#ctfreports'), rows.map(r => `<div class="ctf-rep"><span class="ctf-rtarget">${esc(r.name || r.id)}</span>
+    ${r.flag ? `<button class="ctf-flagpill" data-do="ctfCopyFlag" data-flag="${esc(r.flag)}" title="Copy">${esc(r.flag)}</button>` : '<span class="hint">No flag</span>'}
+    <small class="hint">${esc(r.at || '')}</small>
+    ${r.report_ready ? `<button class="btn sm" data-do="ctfOpenRun" data-rid="${esc(r.id)}">Open</button>` : ''}
+    ${!r.flag && r.can_continue ? `<button class="btn sm" data-do="ctfContinue" data-rid="${esc(r.id)}">Keep going</button>` : ''}</div>`).join(''));
+  if (live && !CTF.job) ctfStartJob(live.id, live.run_id || '');
+}
+
+function ctfStartJob(jid, runId) {
+  CTF.job = jid; CTF.runId = runId || '';
+  $('#ctfrun').hidden = false;
+  $('#ctflog').textContent = ''; $('#ctflog').hidden = false;
+  $('#ctfflag').hidden = $('#ctfmaybe').hidden = $('#ctfrep').hidden = $('#ctfcont').hidden = true;
+  $('#ctfstop').hidden = !runId;
+  $('#ctfstate').textContent = 'Starting'; $('#ctfmeta').textContent = '';
+  $('#ctfdot').className = 'ctf-dot on';
+  ctfStopPoll();
+  CTF.poll = setInterval(() => ctfPoll(jid), 1200);
+  ctfPoll(jid);
+}
+
+function ctfShowFlag(flag, wrongOk) {
+  $('#ctfflag').hidden = !flag;
+  setHTML($('#ctfflag'), flag ? `<code>${esc(flag)}</code><span><button class="btn sm primary" data-do="ctfCopyFlag" data-flag="${esc(flag)}">Copy</button>
+    ${wrongOk ? `<button class="btn sm" data-do="ctfContinue" data-wrong="${esc(flag)}">Wrong flag, keep going</button>` : ''}</span>` : '');
+}
+function ctfShowMaybe(list) {
+  $('#ctfmaybe').hidden = !list.length;
+  setHTML($('#ctfmaybe'), list.length ? 'Possible, not proven: ' + list.map(f => `<button class="ctf-flagpill" data-do="ctfCopyFlag" data-flag="${esc(f)}" title="Copy">${esc(f)}</button>`).join(' ') : '');
+}
+
+async function ctfPoll(jid) {
+  const j = await post({action: 'ctf_job', id: jid});
+  if (jid !== CTF.job) return;
+  if (!j || !j.ok) { if (j) { ctfStopPoll(); CTF.job = null; } return; }      // a dropped request is not the end of the run
+  const log = $('#ctflog'), end = log.scrollTop + log.clientHeight >= log.scrollHeight - 30, st = j.state || {};
+  log.textContent = (j.lines || []).join('\n');
+  if (end) log.scrollTop = log.scrollHeight;
+  const flag = (j.flags || [])[0] || '', pull = j.kind === 'pull';
+  $('#ctfstate').textContent = pull ? (j.done ? 'Download finished' : 'Downloading') : flag ? 'Flag found' : j.done ? (j.rc === 1 ? 'Something went wrong' : 'Stopped, no flag yet')
+    : st.phase === 'TRIAGE' || !st.phase ? 'Looking at the challenge' : 'Working on it';
+  $('#ctfmeta').textContent = [ctfTime(j.seconds || 0), st.steps ? st.steps + (st.steps === 1 ? ' command' : ' commands') : '', st.model || ''].filter(Boolean).join(' · ');
+  $('#ctfdot').className = 'ctf-dot ' + (flag ? 'ok' : j.done ? '' : 'on');
+  ctfShowFlag(flag, true);
+  ctfShowMaybe(flag ? [] : st.possible || []);
+  if (j.done) {
+    ctfStopPoll(); CTF.job = null;
+    $('#ctfstop').hidden = true; $('#ctfcont').hidden = pull || !!flag;
+    if (!pull) ctfReport(CTF.runId);
+    if (flag) toast('Flag found');
+    ctfLoad();
+  }
+}
+
+async function ctfReport(rid) {
+  const r = await post({action: 'ctf_report', run_id: rid});
+  $('#ctfrep').hidden = !(r && r.ok);
+  if (r && r.ok) $('#ctfrepbody').textContent = r.report;
+}
+
+async function ctfOpenRun(el) {
+  if (CTF.job) { toast('Stop the current challenge first.', true); return; }
+  const rid = el.dataset.rid, r = await post({action: 'ctf_report', run_id: rid});
+  if (!r || !r.ok) { toast('That report is gone.', true); return; }
+  const st = r.state || {};
+  CTF.runId = rid;
+  $('#ctfrun').hidden = false; $('#ctflog').hidden = true; $('#ctfstop').hidden = true;
+  $('#ctfstate').textContent = st.name || rid;
+  $('#ctfmeta').textContent = st.flag ? 'Flag found' : 'No flag';
+  $('#ctfdot').className = 'ctf-dot ' + (st.flag ? 'ok' : '');
+  ctfShowFlag(st.flag || '', r.can_continue); ctfShowMaybe(st.flag ? [] : st.possible || []);
+  $('#ctfcont').hidden = !!st.flag || !r.can_continue;
+  $('#ctfrep').hidden = false; $('#ctfrep').open = true; $('#ctfrepbody').textContent = r.report;
+  $('#ctfrun').scrollIntoView({block: 'start'});
+}
+
+const ctfB64 = f => new Promise((res, rej) => {
+  const r = new FileReader(); r.onload = () => res(String(r.result || '')); r.onerror = () => rej(r.error); r.readAsDataURL(f);
+});
+
+async function ctfEngineSolve() {
+  if (CTF.job) { toast('Stop the current challenge first.', true); return; }
+  const target = $('#ctftarget').value.trim(), description = $('#ctfnote').value.trim();
+  if (!target && !description && !CTF.files.length) { toast('Paste the challenge, or add its files.', true); $('#ctfnote').focus(); return; }
+  const btn = $('#ctfgo'); btn.disabled = true;
+  try {
+    const uploads = [];
+    for (const f of CTF.files) uploads.push({name: f.name, data_b64: await ctfB64(f)});
+    const j = await post({action: 'ctf_engine_solve', category: $('#ctfcat_sel').value, target, description,
+      flag_regex: $('#ctfflagrx').value.trim(), local: $('#ctflocal').checked, uploads});
+    if (!j || !j.ok) { toast((j && j.msg) || 'Could not start.', true); return; }
+    ctfStartJob(j.job, j.run_id);
+  } catch (e) { toast('Could not read an attached file.', true); }
+  finally { btn.disabled = false; }
+}
+
+async function ctfContinue(el) {
+  if (CTF.job) { toast('Stop the current challenge first.', true); return; }
+  const rid = el.dataset.rid || CTF.runId;
+  const j = await post({action: 'ctf_continue', run_id: rid, wrong: el.dataset.wrong || ''});
+  if (!j || !j.ok) { toast((j && j.msg) || 'Could not continue.', true); return; }
+  ctfStartJob(j.job, j.run_id);
+  $('#ctfrun').scrollIntoView({block: 'start'});
+}
+
+async function ctfStop() {
+  if (!CTF.job) return;
+  const r = await post({action: 'ctf_job_ctrl', id: CTF.job, op: 'stop'});
+  if (!r || !r.ok) toast((r && r.msg) || 'Could not stop it.', true); else $('#ctfstate').textContent = 'Stopping';
+}
+
+async function ctfPull(el) {
+  if (CTF.job) { toast('Stop the current challenge first.', true); return; }
+  const j = await post({action: 'ctf_pull', names: [el.dataset.name]});
+  if (!j || !j.ok) { toast((j && j.msg) || 'Could not start the download.', true); return; }
+  ctfStartJob(j.job, '');
+}
+
+
 const DO = {
+  ctfEngineSolve, ctfStop, ctfContinue, ctfOpenRun, ctfDropFile, ctfPull, ctfCopyFlag,
   pcOp: async t => {
     const op = t.dataset.op;
     const ask = {reboot: 'Restart the computer now?', poweroff: 'Shut the computer down now?', sleep: 'Put the computer to sleep?'};
@@ -3637,11 +3835,13 @@ const toneVars = hex => ({'--acc': hex, '--acc-2': `color-mix(in oklab,${hex} 42
   '--acc-3': `color-mix(in oklab,${hex} 55%,#fff)`, '--acc-ink': inkFor(hex)});
 function applyLook() {
   const d = document.documentElement, w = WALL.d;
-  if (w) Object.assign(LOOK, {wallV: w.has ? w.v : null, wallAcc: w.palette && w.palette.accent, wallTint: w.palette && w.palette.tint});
+  if (w) Object.assign(LOOK, {wallV: w.has ? w.v : null, wallAcc: w.palette && w.palette.accent, wallTint: w.palette && w.palette.tint, wallGlow: w.glow || null});
   const hasWall = LOOK.wallV != null;
   const bg = LOOK.bg === 'glass' && (hasWall || !w) ? 'glass' : 'black';
   const accent = LOOK.accent === 'wall' && !LOOK.wallAcc ? 'mono' : LOOK.accent;
   const vars = Object.assign({}, accent === 'mono' ? MONO : accent === 'term' ? TERMV : toneVars(accent === 'wall' ? '#' + LOOK.wallAcc : LOOK.hex));
+  const glow = accent === 'wall' && LOOK.wallGlow;          // the light on the edges: the wallpaper's own two colours, left and right
+  Object.assign(vars, glow ? {'--hot': '#' + glow[0], '--cool': '#' + glow[1]} : {'--hot': vars['--acc'], '--cool': vars['--acc-3']});
   if (hasWall) vars['--wallimg'] = `url("/wall.jpg?v=${LOOK.wallV}")`;
   if (hasWall) wallTone(`/wall.jpg?v=${LOOK.wallV}`); else delete d.dataset.wall;
   if (LOOK.wallTint) vars['--tint'] = '#' + LOOK.wallTint;
@@ -3650,8 +3850,36 @@ function applyLook() {
   d.dataset.look = bg;
   d.dataset.accent = accent;
   STORE.set('agx.look', Object.assign({}, LOOK, {vars}));
+  if (FX.on && FX.ctx) fxTint();                             // the opening is running: its lights change with the look
   renderLook();
+  wallPlay();
 }
+// A wallpaper that moves on the desktop moves here too, behind the home's clear glass. It holds its frame while the glass
+// is frosted (a chat, another page), while the page is hidden, and stays a still with reduced motion.
+const WALLV = {key: '', url: ''};
+function wallPlay() {
+  const v = $('#wallv'), w = WALL.d;
+  if (!v) return;
+  const key = !STILL && LOOK.move !== false && w && w.live && document.documentElement.dataset.look === 'glass' ? String(w.v) : '';
+  if (key !== WALLV.key) {
+    WALLV.key = key;
+    v.classList.remove('on'); v.pause(); v.removeAttribute('src');
+    if (WALLV.url) URL.revokeObjectURL(WALLV.url);
+    WALLV.url = '';
+    if (key) fetch('/wall.webm?v=' + key).then(r => (r.ok ? r.blob() : Promise.reject(r.status))).then(b => {
+      if (WALLV.key !== key) return;
+      WALLV.url = URL.createObjectURL(b);
+      v.src = WALLV.url;
+      wallPlay();
+    }).catch(() => { /* the still picture stays */ });
+    return;
+  }
+  const run = key && WALLV.url && BOOT.done && !document.hidden && VIEW === 'chat' && $('#view-chat').classList.contains('home');
+  if (run && v.paused) v.play().then(() => v.classList.add('on')).catch(() => { /* the browser said no: the still stays */ });
+  else if (!run && !v.paused) v.pause();
+}
+document.addEventListener('visibilitychange', wallPlay);
+document.addEventListener('change', e => { if (e.target.id === 'wallmove') { LOOK.move = e.target.checked; applyLook(); } });
 function renderLook() {
   const w = WALL.d, hasWall = LOOK.wallV != null;
   $$('.look-card').forEach(b => {
@@ -3659,6 +3887,8 @@ function renderLook() {
     b.setAttribute('aria-checked', String(on));
     if (b.dataset.bg === 'glass') b.disabled = !!w && !hasWall;
   });
+  $('#lookmove').hidden = !(w && w.live);
+  $('#wallmove').checked = LOOK.move !== false;
   setText($('#lookwall'), w && !w.has ? 'no wallpaper found (HyDE, awww or swww)' : w && w.name ? `now: ${w.name}` : 'your desktop\'s wallpaper');
   const sw = (key, color, label) => {
     const on = LOOK.accent === key && (key !== 'hex' || LOOK.hex.toLowerCase() === color.toLowerCase());
@@ -3674,26 +3904,53 @@ function renderLook() {
 }
 // A bright wallpaper shows through the glass enough to make grey text unreadable, so the panels get a
 // darker scrim for it (and only for it). Judged on a tiny copy: the 80th percentile of the pixels' brightness.
+// What the picture asks of the glass. --veil: the frost is as thin as keeps the dimmest grey at 4.5:1 over the picture's
+// brightest parts. --shade: the same for the words that stand on the bare picture at home, measured where they stand.
+const TONE = {px: null, iw: 0, ih: 0, W: 96, H: 54};
+const LIN = Float32Array.from({length: 256}, (_, i) => { const v = i / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+function toneAt(cells, a, ink) {                        // the luminance of the brightest 2% of these cells under a cover of ink
+  const lum = cells.map(i => { const c = k => LIN[Math.round(TONE.px[i + k] * (1 - a) + ink * a)]; return 0.2126 * c(0) + 0.7152 * c(1) + 0.0722 * c(2); });
+  return lum.sort((x, y) => x - y)[Math.floor(lum.length * 0.98)] || 0;
+}
 function wallTone(src) {
   const img = new Image();
   img.onload = () => {
-    const c = document.createElement('canvas'); c.width = 32; c.height = 18;
-    const g = c.getContext('2d'); g.drawImage(img, 0, 0, 32, 18);
-    const px = g.getImageData(0, 0, 32, 18).data, lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
-    const lum = [];
-    for (let i = 0; i < px.length; i += 4) lum.push(0.2126 * lin(px[i]) + 0.7152 * lin(px[i + 1]) + 0.0722 * lin(px[i + 2]));
-    lum.sort((a, b) => a - b);
-    if (lum[Math.floor(lum.length * 0.8)] > 0.35) document.documentElement.dataset.wall = 'bright';
-    else delete document.documentElement.dataset.wall;
+    const c = document.createElement('canvas'), d = document.documentElement; c.width = TONE.W; c.height = TONE.H;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0, TONE.W, TONE.H);
+    Object.assign(TONE, {px: g.getImageData(0, 0, TONE.W, TONE.H).data, iw: img.naturalWidth, ih: img.naturalHeight});
+    const all = Array.from({length: TONE.W * TONE.H}, (_, i) => i * 4);
+    let veil = 0.56;
+    while (veil < 0.84 && toneAt(all, veil, 10) > 0.035) veil += 0.02;
+    d.style.setProperty('--veil', Math.round(veil * 100) + '%');
+    const lum = all.map(i => 0.2126 * LIN[TONE.px[i]] + 0.7152 * LIN[TONE.px[i + 1]] + 0.0722 * LIN[TONE.px[i + 2]]).sort((x, y) => x - y);
+    if (lum[Math.floor(lum.length * 0.8)] > 0.35) d.dataset.wall = 'bright';
+    else delete d.dataset.wall;
+    homeShade();
   };
   img.src = src;
 }
+function homeShade() {
+  const view = $('#view-chat'), deck = $('.greet.deck');
+  if (!TONE.px || !deck || !view.classList.contains('home') || !deck.offsetParent) return;
+  const r = deck.getBoundingClientRect(), v = view.getBoundingClientRect(), k = Math.max(innerWidth / TONE.iw, innerHeight / TONE.ih);
+  const gx = x => Math.min(TONE.W - 1, Math.max(0, Math.floor(((x - innerWidth / 2) / k / TONE.iw + 0.5) * TONE.W)));
+  const gy = y => Math.min(TONE.H - 1, Math.max(0, Math.floor(((y - innerHeight / 2) / k / TONE.ih + 0.5) * TONE.H)));
+  const cells = [];
+  for (let y = gy(r.top - 6); y <= gy(r.bottom + 6); y++) for (let x = gx(r.left - 6); x <= gx(r.right + 6); x++) cells.push((y * TONE.W + x) * 4);
+  let shade = 0.4;
+  while (shade < 0.92 && toneAt(cells, shade, 6) > 0.075) shade += 0.02;
+  view.style.setProperty('--shade', shade.toFixed(2));
+  view.style.setProperty('--wide', shade > 0.55 ? '1500px' : '640px');       // a light shade keeps to the words; a dark one runs across, or it would read as a smudge
+  view.style.setProperty('--words', Math.round(r.top - v.top) + 'px');
+}
+if (window.ResizeObserver) { const o = new ResizeObserver(homeShade); o.observe($('.greet.deck')); o.observe($('#view-chat')); }
 async function loadWall() {
   const j = await post({action: 'ws_wall'}).catch(() => null);
   if (!j || !j.ok) return;
   const changed = !WALL.d || WALL.d.v !== j.v;
   WALL.d = j;
-  if (changed) applyLook(); else renderLook();
+  if (changed) applyLook(); else { renderLook(); wallPlay(); }
+  if (j.making && !loadWall.t) loadWall.t = setTimeout(() => { loadWall.t = 0; loadWall(); }, 4000);      // its video is on the way
 }
 document.addEventListener('input', e => {
   if (e.target.id !== 'acccustom') return;
@@ -3706,6 +3963,14 @@ Object.assign(DO, {
   openLook() {
     if ($('#keyspanel').hidden) toggleKeys();
     $('#keyspanel').scrollTop = 0;
+  },
+  openKeys() {                            // straight to the first provider that wants a key
+    if ($('#keyspanel').hidden) toggleKeys();
+    const want = (WS.state ? WS.state.providers : []).find(p => p.signup && !p.local && !p.cli && !p.anon && !p.has_key);
+    const row = want && WS.rows.get(want.id);
+    if (row && row.el.tagName === 'DETAILS') row.el.open = true;
+    $('#h-provs').scrollIntoView({block: 'start'});
+    if (row) { const box = row.el.querySelector('input'); if (box) box.focus({preventScroll: true}); }
   },
 });
 
@@ -3738,14 +4003,14 @@ function statList(d) {
   const b = d.battery, mem = d.mem || {}, disk = d.disk || {}, pct = (u, t) => t ? Math.round(100 * u / t) : 0, t = d.temp;
   const mp = pct(mem.used, mem.total), dp = pct(disk.used, disk.total);
   return [
-    b ? {k: 'bat', l: 'Battery', v: `${b.pct}%${b.status === 'Charging' ? ' charging' : ''}`, st: powerLine(b)[1], tip: powerLine(b)[0]}
-      : {k: 'bat', l: 'Power', v: 'mains', st: 'ok'},
-    {k: 'cpu', l: 'CPU', v: d.cpu == null ? '–' : `${d.cpu}%`, st: d.cpu > 90 ? 'warn' : 'ok', tip: `load ${(d.load || [])[0] || '–'}`},
-    {k: 'mem', l: 'Memory', v: `${mp}%`, st: mp > 90 ? 'warn' : 'ok', tip: `${gb(mem.used || 0)} of ${gb(mem.total || 0)} in use`},
-    {k: 'disk', l: 'Disk', v: `${gb(disk.free || 0)} free`, st: disk.free < 20e9 ? 'bad' : dp >= 95 ? 'warn' : 'ok'},
-    {k: 'wifi', l: 'Wi-Fi', v: d.wifi ? `${d.wifi.signal}%` : 'off', st: d.wifi ? (d.wifi.signal < 35 ? 'warn' : 'ok') : 'warn',
+    b ? {k: 'bat', l: 'Battery', v: `${b.pct}%${b.status === 'Charging' ? ' charging' : ''}`, p: b.pct, st: powerLine(b)[1], tip: powerLine(b)[0]}
+      : {k: 'bat', l: 'Power', v: 'mains', p: 100, st: 'ok'},
+    {k: 'cpu', l: 'CPU', v: d.cpu == null ? '–' : `${d.cpu}%`, p: d.cpu, st: d.cpu > 90 ? 'warn' : 'ok', tip: `load ${(d.load || [])[0] || '–'}`},
+    {k: 'mem', l: 'Memory', v: `${mp}%`, p: mp, st: mp > 90 ? 'warn' : 'ok', tip: `${gb(mem.used || 0)} of ${gb(mem.total || 0)} in use`},
+    {k: 'disk', l: 'Disk', v: `${gb(disk.free || 0)} free`, p: dp, st: disk.free < 20e9 ? 'bad' : dp >= 95 ? 'warn' : 'ok'},
+    {k: 'wifi', l: 'Wi-Fi', v: d.wifi ? `${d.wifi.signal}%` : 'off', p: d.wifi && d.wifi.signal, st: d.wifi ? (d.wifi.signal < 35 ? 'warn' : 'ok') : 'warn',
       tip: d.wifi ? d.wifi.ssid : 'not connected'},
-    ...(t == null ? [] : [{k: 'temp', l: 'Heat', v: `${t}°`, st: t >= 90 ? 'bad' : t >= 80 ? 'warn' : 'ok'}]),
+    ...(t == null ? [] : [{k: 'temp', l: 'Heat', v: `${t}°`, p: t, st: t >= 90 ? 'bad' : t >= 80 ? 'warn' : 'ok'}]),
   ];
 }
 function hudRender() {
@@ -3765,6 +4030,8 @@ function hudRender() {
     setText(el.firstChild, g.l);
     setText($('b', el), g.v);
     if (el.dataset.st !== g.st) el.dataset.st = g.st;
+    const p = Math.min(100, Math.max(0, Math.round(g.p || 0))) + '%';
+    if (el.dataset.p !== p) { el.dataset.p = p; el.style.setProperty('--fill', p); }
     if (el.title !== (g.tip || '')) el.title = g.tip || '';
   });
   [...box.children].forEach(el => { if (!list.some(g => g.k === el.dataset.k)) el.remove(); });
@@ -3820,7 +4087,9 @@ addEventListener('hashchange', fixScrollers.later);
 const HM = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
 function deckClock() {
   const now = new Date();
-  rollText($('#hclock'), now.toLocaleTimeString([], HM));
+  const hm = now.toLocaleTimeString([], HM), clock = $('#hclock');
+  if (clock.dataset.t && clock.dataset.t !== hm && !STILL) { clock.classList.remove('slip'); void clock.offsetWidth; clock.classList.add('slip'); }
+  rollText(clock, hm);
   rollText($('#hsec'), String(now.getSeconds()).padStart(2, '0'));
   setText($('#hdate'), now.toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}));
 }
@@ -3942,7 +4211,7 @@ addEventListener('drop', e => {
   addFiles(e.dataTransfer.files);
 });
 
-// ---------------------------------------------------------------- voice (AGX 3.1)
+// ---------------------------------------------------------------- voice (AGX)
 // Browser AudioContext 16kHz mono WAV + adaptive RMS VAD + live partial STT ->
 // /api/voice/stream (Faster-Whisper CUDA + AGX supervisor/agent + ordered Kokoro/Edge TTS)
 // with synced captions, echo-guarded active barge-in, device selection & session recovery.
@@ -3958,7 +4227,6 @@ const VOICE = {
   ttsEpoch: 0, turnEpoch: 0, turnAbort: null,
   ttsBuf: '', ttsQueue: [], ttsPumping: false, ttsInCode: false, streamOpen: false,
   chunkQueue: [], chunkPlaying: false, bargeStop: null, micPeak: 0,
-  waveHist: new Array(24).fill(0),
 };
 
 function _lvPersistFlag(on, sid) {
@@ -3968,26 +4236,6 @@ function _lvPersistFlag(on, sid) {
     else if (!on) sessionStorage.removeItem('agx.voice.sid');
   } catch {}
 }
-
-function _lvDrawWave(rms) {
-  const cvs = $('#lv-wave');
-  if (!cvs || !cvs.getContext) return;
-  const ctx = cvs.getContext('2d');
-  if (!ctx) return;
-  VOICE.waveHist.push(Math.min(1, Math.max(0.04, (rms || 0) * 16)));
-  if (VOICE.waveHist.length > 24) VOICE.waveHist.shift();
-  const w = cvs.width, h = cvs.height;
-  ctx.clearRect(0, 0, w, h);
-  const bw = Math.max(2, Math.floor((w - 6) / VOICE.waveHist.length) - 1);
-  ctx.fillStyle = VOICE.state === 'SPEAKING' ? '#38bdf8' : (VOICE.muted || VOICE.paused ? '#f59e0b' : '#00f5d4');
-  for (let i = 0; i < VOICE.waveHist.length; i++) {
-    const bh = Math.max(2, Math.round(VOICE.waveHist[i] * (h - 6)));
-    const x = 3 + i * (bw + 1);
-    const y = Math.floor((h - bh) / 2);
-    ctx.fillRect(x, y, bw, bh);
-  }
-}
-
 
 // ---------------------------------------------------------------- the voice sphere
 // A globe of glowing dust: points on a turning sphere whose surface swells in smooth lobes with the voice, dust that
@@ -4001,7 +4249,7 @@ const VSPHERE = (() => {
   const SECOND = {speaking: [160, 140, 255], thinking: [255, 150, 80], listening: [170, 255, 236], speech_detected: [170, 255, 236]};
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const S = {cv: null, cx: null, pts: [], ring: [], dust: [], tone: TONES.idle.slice(), tone2: TONES.idle.slice(), want: TONES.idle,
-             want2: TONES.idle, mode: 'idle', lvl: 0, raw: 0, spin: 0, t: 0, last: 0, raf: 0, size: 0, ringA: 0, pulse: false, acc: 0};
+             want2: TONES.idle, mode: 'idle', bands: new Float32Array(72), heard: null, lvl: 0, raw: 0, spin: 0, t: 0, last: 0, raf: 0, size: 0, ringA: 0, pulse: false, acc: 0};
   const sprites = new Map();
   function sprite(r, g, b) {                        // a soft round dot in one colour, drawn once and reused
     const k = (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3);
@@ -4046,6 +4294,7 @@ const VSPHERE = (() => {
   function frame(now) {
     S.raf = 0;
     if (!S.cv || !S.cv.isConnected || document.hidden || S.cv.closest('[hidden]')) return;
+    if (S.last && now - S.last < 6.5) { S.raf = requestAnimationFrame(frame); return; }      // 120 a second is plenty, on any screen
     const dt = Math.min(.05, (now - (S.last || now)) / 1000); S.last = now; S.t += dt;
     const e = Math.min(1, dt * 5);
     for (let i = 0; i < 3; i++) { S.tone[i] += (S.want[i] - S.tone[i]) * e; S.tone2[i] += (S.want2[i] - S.tone2[i]) * e; }
@@ -4115,6 +4364,26 @@ const VSPHERE = (() => {
         put(q.x - q.vx * k * .045, q.y - q.vy * k * .045, q.z - q.vz * k * .045, .7 - k * .15, a * (1 - k * .32), one);
     }
     c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+    if (W > 380) dial(c, W, R, dt);
+  }
+  // Round the globe on the big stage: the sound's own spectrum, low notes at the top, mirrored left and right. While AGX
+  // thinks, a light runs round it instead.
+  function dial(c, W, R, dt) {
+    const n = S.bands.length, th = S.mode === 'thinking', px = W / (S.cv.clientWidth || W), r0 = R * 1.42, [r, g, b] = S.tone.map(Math.round);
+    c.save(); c.translate(W / 2, W / 2); c.lineCap = 'round';
+    for (let i = 0; i < n * 2; i++) {
+      const k = i < n ? i : n * 2 - 1 - i, a = -Math.PI / 2 + (i + .5) * Math.PI / n;
+      if (i < n) {
+        const to = S.heard ? S.heard[Math.min(S.heard.length - 1, Math.floor(k * S.heard.length / n))] : S.pulse ? .25 + .2 * Math.sin(S.t * 5 + k * .6) : 0;
+        S.bands[k] += (to - S.bands[k]) * (to > S.bands[k] ? .5 : Math.min(1, dt * 7 || 1));
+      }
+      let v = S.bands[k];
+      if (th) { const d = ((i / (n * 2) - S.t * .28) % 1 + 1) % 1; v = Math.max(v * .3, Math.pow(d, 7) * .55); }
+      const long = i % 12 === 0 ? 3 : 0, len = (4 + long + v * 22) * px, x = Math.cos(a), y = Math.sin(a);
+      c.strokeStyle = `rgba(${r},${g},${b},${Math.min(1, .2 + (long ? .16 : 0) + v * 1.1)})`; c.lineWidth = (v > .06 ? 1.6 : 1.1) * px;
+      c.beginPath(); c.moveTo(x * r0, y * r0); c.lineTo(x * (r0 + len), y * (r0 + len)); c.stroke();
+    }
+    c.restore();
   }
   function kick() { if (!S.raf && S.cv) { S.last = 0; S.raf = requestAnimationFrame(frame); } }
   reduced.addEventListener && reduced.addEventListener('change', kick);
@@ -4134,26 +4403,53 @@ const VSPHERE = (() => {
       S.mode = k === 'listening' || k === 'speech_detected' ? 'listening' : k === 'transcribing' ? 'thinking' : k;
       S.want = TONES[k]; S.want2 = SECOND[k] || TONES[k];
       if (k !== 'speaking') S.pulse = false;
-      if (k !== 'listening' && k !== 'speech_detected' && k !== 'speaking') S.raw = 0;
+      if (k !== 'listening' && k !== 'speech_detected' && k !== 'speaking') { S.raw = 0; S.heard = null; }
       if (reduced.matches && S.cv) { size(); S.tone = S.want.slice(); S.tone2 = S.want2.slice(); S.ringA = S.mode === 'thinking' ? 1 : 0; draw(0); } else kick();
     },
-    level(v) { S.raw = Math.max(0, Math.min(1, v)); },
+    level(v) { S.raw = Math.max(0, Math.min(1, v)); if (!v) S.heard = null; },
+    bands(v) { S.heard = v; },
     pulse(on) { S.pulse = !!on; if (on) S.raw = 0; },
     refit() { if (S.cv) { size(); kick(); if (reduced.matches) draw(0); } },
     read: () => ({mode: S.mode, level: S.lvl, dust: S.dust.length, points: S.pts.length, pulse: S.pulse, running: !!S.raf, ring: S.ringA}),
   };
 })();
 
+// The sound's spectrum as LV_BANDS numbers from 0 to 1, low notes first (90 Hz to 7 kHz, spaced the way ears hear).
+const LV_BANDS = 36;
+function _lvBands(an) {
+  const hz = an.context.sampleRate / an.fftSize, d = an._bins || (an._bins = new Uint8Array(an.frequencyBinCount)), out = an._out || (an._out = new Float32Array(LV_BANDS));
+  an.getByteFrequencyData(d);
+  for (let i = 0; i < LV_BANDS; i++) {
+    const a = Math.floor(90 * Math.pow(78, i / LV_BANDS) / hz), b = Math.max(a + 1, Math.floor(90 * Math.pow(78, (i + 1) / LV_BANDS) / hz));
+    let m = 0;
+    for (let k = a; k < b && k < d.length; k++) if (d[k] > m) m = d[k];
+    out[i] = Math.max(0, m / 255 - .3) / .7;
+  }
+  return out;
+}
 // Output loudness of the spoken reply, from a Web Audio analyser on the audio element. Null when it cannot be tapped.
 function _tapSpeech(a) {
   try {
     const ctx = VOICE.outCtx || (VOICE.outCtx = new AC());
     if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const src = ctx.createMediaElementSource(a), an = ctx.createAnalyser();
-    an.fftSize = 512; src.connect(an); an.connect(ctx.destination);
+    an.fftSize = 1024; an.smoothingTimeConstant = .6; src.connect(an); an.connect(ctx.destination);
     const buf = new Uint8Array(an.fftSize);
-    return () => { an.getByteTimeDomainData(buf); let m = 0; for (const v of buf) m += (v - 128) * (v - 128); return Math.min(1, Math.sqrt(m / buf.length) / 128 * 5); };
+    return () => { an.getByteTimeDomainData(buf); let m = 0; for (const v of buf) m += (v - 128) * (v - 128); VSPHERE.bands(_lvBands(an)); return Math.min(1, Math.sqrt(m / buf.length) / 128 * 5); };
   } catch { return null; }
+}
+// Two soft notes when the call opens (up) and closes (down).
+function _lvChime(up) {
+  try {
+    const ctx = VOICE.outCtx || (VOICE.outCtx = new AC()), t = ctx.currentTime + .02;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    (up ? [523.25, 783.99] : [659.25, 440]).forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain(), at = t + i * .09;
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(.05, at + .015); g.gain.exponentialRampToValueAtTime(.0001, at + .32);
+      o.connect(g); g.connect(ctx.destination); o.start(at); o.stop(at + .34);
+    });
+  } catch { /* no sound: nothing lost */ }
 }
 
 const LV_WORDS = {IDLE: 'Ready', CONNECTING: 'Connecting', LISTENING: 'Listening', SPEECH_DETECTED: 'Hearing you', TRANSCRIBING: 'Catching that',
@@ -4180,7 +4476,7 @@ function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
     cap.toggleAttribute('data-same', norm(captionTxt) === norm(badge && badge.textContent) || norm(captionTxt) === norm(LV_WORDS[stUpper]));
   }
   if (uel && userTxt !== undefined) {
-    uel.textContent = userTxt ? ('You: ' + userTxt) : '';
+    uel.innerHTML = userTxt ? `<b>You: </b>${esc(userTxt)}` : '';
     uel.hidden = !userTxt;
   }
   if (mel && metaTxt !== undefined) mel.textContent = metaTxt || '';
@@ -4192,6 +4488,27 @@ function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
   if (pBtn) { pBtn.textContent = VOICE.paused ? 'Resume' : 'Pause'; pBtn.setAttribute('aria-pressed', String(VOICE.paused)); }
 }
 
+// The sentence being spoken, word by word: each lights up when its turn comes. The engines give no timings, so a word's share
+// of the time is its length, and a comma or a full stop counts as the little rest it is.
+function _lvSay(text) {
+  const cap = $('#lv-caption');
+  VOICE.said = null;
+  if (!cap || !text) return;
+  const words = text.trim().split(/\s+/), at = [];
+  let sum = 0;
+  for (const w of words) { at.push(sum); sum += w.replace(/\W/g, '').length + 1.6 + (/[.?!]["')]?$/.test(w) ? 5 : /[,;:\u2014\u2013]$/.test(w) ? 3 : 0); }
+  cap.innerHTML = words.map(w => `<span>${esc(w)}</span>`).join(' ');
+  VOICE.said = {els: [...cap.children], at: at.map(x => x / sum), n: 0};
+}
+function _lvSaid(done) {                        // done: 0 to 1, how much of the sentence has been spoken
+  const s = VOICE.said;
+  if (!s) return;
+  while (s.n < s.els.length && s.at[s.n] <= done) s.els[s.n++].classList.add('on');
+}
+
+const VOICE_NAMES = {af_heart: 'Heart', af_bella: 'Bella', af_nicole: 'Nicole', af_sarah: 'Sarah', af_sky: 'Sky', am_adam: 'Adam', am_michael: 'Michael',
+  bf_emma: 'Emma, British', bf_isabella: 'Isabella, British', bm_george: 'George, British', bm_lewis: 'Lewis, British',
+  'en-US-AriaNeural': 'Aria', 'en-US-GuyNeural': 'Guy', 'en-GB-SoniaNeural': 'Sonia, British', 'en-IN-NeerjaNeural': 'Neerja, Indian'};
 async function _lvPopulateControls() {
   const st = await post({action: 'ws_voice_status'}).catch(() => null);
   const vsel = $('#lv-voice'), rsel = $('#lv-rate'), msel = $('#lv-mic');
@@ -4199,16 +4516,18 @@ async function _lvPopulateControls() {
     const cfg = st.voice_config || {};
     if (!VOICE.voiceName && cfg.voice) VOICE.voiceName = cfg.voice;
     if (cfg.speech_rate) VOICE.speed = Number(cfg.speech_rate) || 1.0;
-    const opts = ['af_heart', 'af_bella', 'af_sarah', 'am_adam', 'am_michael', 'en-US-AriaNeural', 'en-US-GuyNeural'];
-    vsel.innerHTML = opts.map(v => `<option value="${esc(v)}" ${VOICE.voiceName === v ? 'selected' : ''}>${esc(v)}</option>`).join('');
+    const has = st.voices || {}, near = st.kokoro_ready === false ? [] : (has.kokoro || Object.keys(VOICE_NAMES).filter(v => v[2] === '_')), web = st.offline ? [] : (has['edge-tts'] || ['en-US-AriaNeural', 'en-US-GuyNeural']);
+    const opt = v => `<option value="${esc(v)}" ${VOICE.voiceName === v ? 'selected' : ''}>${esc(VOICE_NAMES[v] || v)}</option>`;
+    vsel.innerHTML = (VOICE.voiceName ? '' : '<option value="" selected>Default voice</option>')
+      + (near.length ? `<optgroup label="On this computer">${near.map(opt).join('')}</optgroup>` : '') + (web.length ? `<optgroup label="Online">${web.map(opt).join('')}</optgroup>` : '');
   }
   if (rsel) rsel.value = String(VOICE.speed || 1.0);
   if (msel && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
     try {
       const devs = await navigator.mediaDevices.enumerateDevices();
       const mics = devs.filter(d => d.kind === 'audioinput');
-      msel.innerHTML = `<option value="">Default Mic</option>` +
-        mics.map((d, i) => `<option value="${esc(d.deviceId)}" ${VOICE.micDeviceId === d.deviceId ? 'selected' : ''}>${esc(d.label || ('Mic ' + (i + 1)))}</option>`).join('');
+      msel.innerHTML = `<option value="">System default</option>` +
+        mics.map((d, i) => `<option value="${esc(d.deviceId)}" ${VOICE.micDeviceId === d.deviceId ? 'selected' : ''}>${esc(d.label || ('Microphone ' + (i + 1)))}</option>`).join('');
     } catch {}
   }
 }
@@ -4229,6 +4548,11 @@ async function _lvPopulateControls() {
     VOICE.voiceName = vSel.value;
     STORE.set('agx.voice.voice', VOICE.voiceName);
     post({action: 'ws_voice_config_set', voice: VOICE.voiceName}).catch(() => {});
+    if (VOICE.live && !WS.busy && !VOICE.paused) {                    // hear it straight away; listening goes on by itself after it
+      if (VOICE.captureStop) VOICE.captureStop(true);
+      stopSpeakAudio();
+      _voiceEnqueueSentence(`Hi, I'm ${(VOICE_NAMES[VOICE.voiceName] || 'AGX').split(',')[0]}. This is how I sound.`);
+    }
   });
   if (rSel) rSel.addEventListener('change', () => {
     VOICE.speed = Number(rSel.value) || 1.0;
@@ -4312,10 +4636,14 @@ function _voiceOnQueueDone() {
   if (VOICE.streamOpen || VOICE.ttsQueue.length || VOICE.ttsPumping || VOICE.chunkQueue.length || VOICE.chunkPlaying) return;
   if (VOICE.bargeStop) { VOICE.bargeStop(); VOICE.bargeStop = null; }
   const b = $('#cspeak'); if (b) b.classList.remove('speaking');
+  if (VOICE.live && VOICE.endAfter) { DO.liveVoice(); return; }       // "goodbye" has been answered
   if (VOICE.live && !WS.busy && !VOICE.paused && !VOICE.muted) {
-    _lvUI('LISTENING', 'AGX Voice', 'Listening…');
-    setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop && !VOICE.paused && !VOICE.muted) liveListenStart(); }, 160);
+    _lvListening();
+    setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop && !VOICE.paused && !VOICE.muted) liveListenStart(); }, 60);
   }
+}
+function _lvListening() {                       // an error stays readable for a few seconds; listening goes on meanwhile
+  _lvUI('LISTENING', 'AGX Voice', Date.now() - (VOICE.errAt || 0) < 6000 ? null : 'Listening…');
 }
 async function _voicePump(ep) {
   if (VOICE.ttsPumping) return;
@@ -4330,7 +4658,7 @@ async function _voicePump(ep) {
     const r = await item.prom;
     if (ep !== VOICE.ttsEpoch || !(VOICE.live || VOICE.speak)) break;
     if (r && r.ok && r.audio_b64) {
-      await _playB64Audio(r.audio_b64, r.mime || 'audio/wav', ep);
+      await _playB64Audio(r.audio_b64, r.mime || 'audio/wav', ep, item.text);
     } else if (window.speechSynthesis && item.text) {
       await _playBrowserSpeech(item.text, ep);
     }
@@ -4349,7 +4677,7 @@ async function _voicePlayChunkPump(ep) {
     if (!item || ep !== VOICE.ttsEpoch) break;
     _lvUI('SPEAKING', 'AGX Voice', item.text || 'Speaking…');
     if (item.audio_b64) {
-      await _playB64Audio(item.audio_b64, item.mime || 'audio/wav', ep);
+      await _playB64Audio(item.audio_b64, item.mime || 'audio/wav', ep, item.text, item.el);
     } else if (window.speechSynthesis && item.text) {
       await _playBrowserSpeech(item.text, ep);
     }
@@ -4357,10 +4685,10 @@ async function _voicePlayChunkPump(ep) {
   VOICE.chunkPlaying = false;
   if (ep === VOICE.ttsEpoch) _voiceOnQueueDone();
 }
-function _playB64Audio(b64, mime, ep) {
+function _playB64Audio(b64, mime, ep, text, ready) {
   return new Promise(resolve => {
     if (ep !== VOICE.ttsEpoch) { resolve(); return; }
-    const a = new Audio('data:' + mime + ';base64,' + b64);
+    const a = ready || new Audio('data:' + mime + ';base64,' + b64);
     let settled = false;
     const done = () => {
       if (settled) return;
@@ -4371,11 +4699,22 @@ function _playB64Audio(b64, mime, ep) {
     };
     VOICE.audio = a;
     VOICE.audioDone = done;
+    if (VOICE.live) _lvSay(text);
     const loud = _tapSpeech(a);
-    if (loud) {
-      const tick = () => { if (VOICE.audio !== a) { VSPHERE.level(0); return; } VSPHERE.level(loud()); requestAnimationFrame(tick); };
-      a.addEventListener('playing', () => { VSPHERE.pulse(false); tick(); }, {once: true});
-    } else VSPHERE.pulse(true);
+    if (!loud) VSPHERE.pulse(true);
+    const tick = () => {
+      if (VOICE.audio !== a) { if (loud) VSPHERE.level(0); _lvSaid(1); return; }
+      if (loud) VSPHERE.level(loud());
+      if (a.duration) _lvSaid((a.currentTime - .04) / Math.max(.2, a.duration - .25));
+      requestAnimationFrame(tick);
+    };
+    a.addEventListener('playing', () => {
+      if (loud) VSPHERE.pulse(false);
+      if (VOICE.turn) VOICE.turn.spoke = true;
+      if (VOICE.saidEnd && VOICE.live) { _lvUI(null, null, null, undefined, `answered in ${((performance.now() - VOICE.saidEnd) / 1000).toFixed(1)} s`); VOICE.saidEnd = 0; }
+      tick();
+    }, {once: true});
+    VOICE.saying = ((VOICE.saying || '') + ' ' + (text || '')).slice(-600);
     if (VOICE.live && !VOICE.bargeStop && !VOICE.muted && !VOICE.paused) _bargeStart(ep);
     a.onended = done;
     a.onerror = done;
@@ -4459,11 +4798,10 @@ function _encodeWav16k(chunks, srcRate) {
   dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
   wStr(36, 'data'); dv.setUint32(40, outLen * 2, true);
   for (let o = 0; o < outLen; o++) {
-    const pos = o * ratio;
-    const i0 = Math.min(total - 1, Math.floor(pos));
-    const i1 = Math.min(total - 1, i0 + 1);
-    const frac = pos - i0;
-    const sample = (mono[i0] * (1 - frac) + mono[i1] * frac) * gain;
+    const from = Math.floor(o * ratio), to = Math.min(total, Math.max(from + 1, Math.floor((o + 1) * ratio)));
+    let sum = 0;
+    for (let i = from; i < to; i++) sum += mono[i];
+    const sample = sum / Math.max(1, to - from) * gain;
     const v = Math.max(-1, Math.min(1, sample));
     dv.setInt16(44 + o * 2, v < 0 ? v * 0x8000 : v * 0x7FFF, true);
   }
@@ -4527,10 +4865,15 @@ async function _voiceRecover(reason) {
     if (VOICE.live && !VOICE.paused && !VOICE.muted && !WS.busy) liveListenStart();
   }, 450);
 }
+// While AGX thinks or speaks the microphone stays open. Talk over an answer and it stops; add to a question before the answer has
+// begun and the two are taken together. What was said while that was being noticed is kept, so no first word is lost. How loud is
+// "talking" follows the echo of AGX's own voice in this room; its voice drops as soon as something is heard, which tells a person
+// (still there) from the echo (gone).
 function _bargeStart(ep) {
   if (!VOICE.stream || !AC || VOICE.muted || VOICE.paused) return;
-  let stopped = false, hotFrames = 0;
-  const tStart = Date.now();
+  let stopped = false, hot = 0, echo = 0;
+  const keep = [], tStart = Date.now();
+  const duck = on => { if (VOICE.audio) VOICE.audio.volume = on ? .18 : 1; };
   try {
     const ctx = VOICE.actx && VOICE.actx.state !== 'closed' ? VOICE.actx : new AC();
     if (!VOICE.actx || VOICE.actx.state === 'closed') VOICE.actx = ctx;
@@ -4543,24 +4886,26 @@ function _bargeStart(ep) {
       if (stopped) return; stopped = true;
       try { src.disconnect(); proc.disconnect(); gain.disconnect(); } catch {}
     };
-    const bargeThresh = Math.max(0.085, (VOICE.noiseFloor || 0.004) * 5.0);
     proc.onaudioprocess = ev => {
       if (stopped || ep !== VOICE.ttsEpoch || !VOICE.live || VOICE.muted || VOICE.paused) { cleanup(); return; }
-      if (Date.now() - tStart < 280) return;  // guard playback click & AEC warmup
       const inp = ev.inputBuffer.getChannelData(0);
       let ss = 0;
       for (let i = 0; i < inp.length; i++) ss += inp[i] * inp[i];
       const rms = Math.sqrt(ss / inp.length);
-      _lvDrawWave(rms);
-      if (rms >= bargeThresh) {
-        if (++hotFrames >= 4) {
-          cleanup();
-          VOICE.bargeStop = null;
-          _voiceAbortTurn('Stopped. Listening…');
-          liveListenStart();
+      keep.push(new Float32Array(inp)); if (keep.length > 15) keep.shift();
+      if (Date.now() - tStart < 280) { if (VOICE.audio) echo = Math.max(echo, rms); return; }     // the click of playback starting
+      if (rms >= Math.min(.14, Math.max(.022, (VOICE.noiseFloor || .004) * 4, echo * 2.4))) {
+        if (++hot === 2) duck(true);
+        if (hot >= 6) {
+          cleanup(); VOICE.bargeStop = null;
+          const t = VOICE.turn, more = t && !t.spoke && t.text ? t.text : '';
+          _voiceAbortTurn(more ? 'Go on…' : 'Stopped. Listening…');
+          if (more && WS.log[t.at] === t.msg) { WS.log.splice(t.at, 2); renderWsLog(); }
+          liveListenStart({frames: keep, more});
         }
       } else {
-        hotFrames = Math.max(0, hotFrames - 1);
+        if (hot && !--hot) duck(false);
+        if (VOICE.audio) echo = Math.max(rms, echo * .985);
       }
     };
     VOICE.bargeStop = cleanup;
@@ -4580,6 +4925,8 @@ async function _voiceLiveTurn(opts) {
   const pending = {role: 'assistant', content: '', kind: 'text', streaming: true, t0: Date.now()};
   WS.log.push(userMsg, pending);
   const userAt = WS.log.length - 2;
+  VOICE.turn = {msg: userMsg, at: userAt, text: opts.text || '', spoke: false};
+  VOICE.saying = '';
   const at = WS.log.length - 1;
   WS.stick = true;
   renderWsLog();
@@ -4588,6 +4935,8 @@ async function _voiceLiveTurn(opts) {
   syncSend();
   _voiceStreamReset();
   const ttsEp = VOICE.ttsEpoch;
+  _lvUI('THINKING', 'AGX Voice', '', opts.text || undefined, '');
+  _bargeStart(ttsEp);
 
   try {
     const body = {
@@ -4625,25 +4974,26 @@ async function _voiceLiveTurn(opts) {
           _lvPersistFlag(VOICE.live, VOICE.sessionId);
         }
         if (j.run_id) VOICE.activeRunId = j.run_id;
-        if (j.state) _lvUI(j.state, 'AGX Voice', null);
+        if (j.state && !/^(LISTENING|IDLE|SPEAKING)$/.test(j.state)) _lvUI(j.state, 'AGX Voice', null);      // those three follow the sound itself
         if (j.transcript !== undefined) {
           userMsg.content = j.transcript || '(no speech heard)';
+          VOICE.turn.text = j.transcript || '';
           renderWsMsg(userAt);
           if (j.transcript) _lvUI(null, null, null, j.transcript);
         }
         if (j.empty || j.wake_missed) {
           WS.log.splice(userAt, 2);
           renderWsLog();
+          VOICE.saidEnd = 0;
         }
+        if (j.end_voice) VOICE.endAfter = true;
         if (j.model) { pending.model = j.model; renderWsMsg(at); }
         else if (j.delta) {
           pending.content += j.delta; gotReply = true; paint(at);
-          if (!VOICE.chunkPlaying && !VOICE.chunkQueue.length) {
-            _lvUI('THINKING', 'AGX Voice', pending.content.slice(-140));
-          }
         } else if (j.tool) {
           (pending.tools = pending.tools || []).push({name: j.tool.name, label: toolLabel(j.tool), running: true});
           renderWsMsg(at);
+          if (!VOICE.audio) _lvUI('THINKING', 'AGX Voice', toolLabel(j.tool));
         } else if (j.tool_done) {
           const t = (pending.tools || []).find(x => x.running && x.name === j.tool_done.name);
           if (t) Object.assign(t, {running: false, label: j.tool_done.summary, err: !!j.tool_done.error, sources: j.tool_done.sources, media: j.tool_done.media});
@@ -4651,6 +5001,7 @@ async function _voiceLiveTurn(opts) {
         } else if (j.ask) {
           (pending.asks = pending.asks || []).push(Object.assign({}, j.ask));
           renderWsMsg(at);
+          if ($('#livevoice').classList.contains('stage')) DO.liveStage();          // the question to answer is in the chat behind it
         } else if (j.asked) {
           const a = (pending.asks || []).find(x => x.aid === j.asked.aid);
           if (a) a.answer = j.asked.answer || 'none';
@@ -4658,21 +5009,18 @@ async function _voiceLiveTurn(opts) {
           renderWsMsg(at);
         } else if (j.tts_chunk && myEp === VOICE.turnEpoch) {
           gotChunk = true;
-          VOICE.chunkQueue.push(j.tts_chunk);
+          const c = j.tts_chunk;
+          if (c.audio_b64) { c.el = new Audio('data:' + (c.mime || 'audio/wav') + ';base64,' + c.audio_b64); c.el.preload = 'auto'; }     // ready before its turn
+          VOICE.chunkQueue.push(c);
           _voicePlayChunkPump(ttsEp);
         } else if (j.tts_warn && !gotChunk && pending.content) {
           _voiceFeedDelta(pending.content);
         } else if (j.metrics) {
-          const m = j.metrics;
-          const parts = [];
-          if (m.stt_ms) parts.push(`STT ${Math.round(m.stt_ms)}ms`);
-          if (m.llm_first_ms) parts.push(`LLM ${Math.round(m.llm_first_ms)}ms`);
-          if (m.ttfa_ms) parts.push(`TTFA ${Math.round(m.ttfa_ms)}ms`);
-          if (m.stt_model) parts.push(m.stt_model + (m.stt_device ? '/' + m.stt_device : ''));
-          _lvUI(null, null, null, undefined, parts.join(' · '));
+          pending.voice = j.metrics;
         } else if (j.error && myEp === VOICE.turnEpoch) {
           pending.content = pending.content || j.error;
           pending.err = true;
+          VOICE.errAt = Date.now();
           _lvUI('ERROR', 'Voice Error', j.error);
         }
       }
@@ -4703,7 +5051,16 @@ async function _voiceLiveTurn(opts) {
   }
 }
 
-async function _captureSpeechTurn(liveMode) {
+// How long a silence ends the turn, from what was said so far: a finished sentence needs little, "and…" or "the…" asks for patience.
+function _turnWait(text) {
+  const t = String(text || '').trim(), bare = t.replace(/[.…,;:\s]+$/, '');
+  if (!t) return 900;
+  if (/(\.\.\.|…|[,;:-])$/.test(t) || /\b(and|or|but|because|so|then|which|that|if|when|the|a|an|to|of|for|with|in|on|at|from|by|my|your|is|are|was|um|uh|like|about)$/i.test(bare)) return 1400;
+  return /[.?!]$/.test(t) ? 520 : 800;
+}
+// One thing said. Hands-free (liveMode) it listens for as long as it takes, writes the words out in the first quarter second of a
+// pause, and sends them once the pause is long enough for what was said. `seed` is speech caught while interrupting: {frames, more}.
+async function _captureSpeechTurn(liveMode, seed) {
   if (liveMode && (VOICE.paused || VOICE.muted || !VOICE.live)) return;
   const stream = await _ensureMicStream();
   if (!AC) return _captureFallbackRecorder(stream, liveMode);
@@ -4713,45 +5070,63 @@ async function _captureSpeechTurn(liveMode) {
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(2048, 1, 1);
   const gain = ctx.createGain(); gain.gain.value = 0;
+  const an = liveMode ? ctx.createAnalyser() : null;
+  if (an) { an.fftSize = 1024; an.smoothingTimeConstant = .6; src.connect(an); }
   src.connect(proc); proc.connect(gain); gain.connect(ctx.destination);
   VOICE.proc = proc; VOICE.gain = gain;
 
   const capId = ++VOICE.turnEpoch;
   const srcRate = ctx.sampleRate || 48000;
   const frameMs = (2048 / srcRate) * 1000;
-  let preRoll = [], captured = [], noiseSamples = [];
-  let floor = 0.004, speechFrames = 0, heardSpeech = false, silentMs = 0, flatMs = 0, totalMs = 0, peak = 0;
-  let lastPartialMs = 0, partialBusy = false, done = false;
+  const more = (seed && seed.more) || '';
+  let captured = seed && seed.frames ? seed.frames.slice() : [], preRoll = [];
+  let heardSpeech = captured.length > 0, speechFrames = 0, voicedMs = heardSpeech ? 300 : 0, peak = heardSpeech ? .05 : 0;
+  let silentMs = 0, flatMs = 0, totalMs = 0, talkMs = 0, lastPartialMs = 0, partialBusy = false, done = false;
+  let early = null;                                 // the words so far, written out during a pause
+  const quiet = [];                                 // the last two seconds' loudness: its lowest point is the room's own noise
 
+  const relisten = ms => setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop && !VOICE.paused && !VOICE.muted) liveListenStart(); }, ms);
+  const toB64 = frames => _blobToB64(_encodeWav16k(frames, srcRate)).catch(() => '');
+  const writeOut = () => {
+    const e = early = {ok: false, text: ''};
+    e.prom = toB64(captured.slice()).then(b64 => b64 ? post({action: 'ws_voice_stt', audio_b64: b64, mime: 'audio/wav', session_id: VOICE.sessionId}) : null).then(r => {
+      e.ok = !!(r && r.ok); e.text = e.ok ? String(r.text || '').trim() : '';
+      if (early === e && !done && e.text) _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing you', (more + ' ' + e.text).trim());
+    }).catch(() => {});
+  };
   const finish = async (cancelled, forceSubmit) => {
     if (done) return;
     done = true;
     VOICE.captureStop = null;
     VOICE.commitEarly = null;
     setMic(false);
-    try { src.disconnect(); proc.disconnect(); gain.disconnect(); } catch {}
+    try { src.disconnect(); proc.disconnect(); gain.disconnect(); if (an) an.disconnect(); } catch {}
     if (!liveMode) _releaseMicStream();
-    if (cancelled || (!heardSpeech && !forceSubmit) || (!captured.length && !preRoll.length)) {
-      if (liveMode && VOICE.live && !cancelled && !WS.busy && !VOICE.paused && !VOICE.muted) {
-        _lvUI('LISTENING', 'AGX Voice', 'Speak naturally…');
-        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.captureStop && !VOICE.paused && !VOICE.muted) liveListenStart(); }, 150);
-      }
+    const frames = captured.length ? captured : preRoll;
+    if (cancelled || (!heardSpeech && !forceSubmit) || !frames.length || (peak < 0.007 && !forceSubmit)) {
+      if (liveMode && !cancelled) { _lvListening(); relisten(100); }
       return;
     }
-    const audioChunks = captured.length ? captured : preRoll;
-    if (peak < 0.007 && !forceSubmit) {
-      if (liveMode && VOICE.live && !WS.busy && !VOICE.paused && !VOICE.muted) {
-        setTimeout(() => { if (VOICE.live && !WS.busy && !VOICE.paused && !VOICE.muted) liveListenStart(); }, 150);
+    if (liveMode) {
+      VOICE.saidEnd = performance.now() - silentMs;
+      _lvUI('TRANSCRIBING', 'AGX Voice', '');
+      if (!early) writeOut();
+      const e = early;
+      await e.prom;
+      if (!VOICE.live || VOICE.paused || VOICE.muted || WS.busy || capId !== VOICE.turnEpoch) return;
+      const plain = x => String(x || '').toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+      const echoed = seed && !more && plain(e.text) && plain(VOICE.saying).includes(plain(e.text));       // AGX heard itself
+      const text = echoed ? '' : (more + ' ' + e.text).trim();
+      if (text) { await _voiceLiveTurn({text, continuous: true}); return; }
+      if (!e.ok) {                                  // the quick way failed: let the server have the sound itself
+        const b64 = await toB64(frames);
+        if (b64 && VOICE.live && capId === VOICE.turnEpoch) { await _voiceLiveTurn({audio_b64: b64, mime: 'audio/wav', continuous: true}); return; }
       }
+      _lvListening(); relisten(40);                 // a door, a cough: nothing was said
       return;
     }
-    const wav = _encodeWav16k(audioChunks, srcRate);
-    const b64 = await _blobToB64(wav).catch(() => '');
+    const b64 = await toB64(frames);
     if (!b64) return;
-    if (liveMode && VOICE.live) {
-      await _voiceLiveTurn({audio_b64: b64, mime: 'audio/wav', continuous: true});
-      return;
-    }
     const r = await post({action: 'ws_voice_stt', audio_b64: b64, mime: 'audio/wav'}).catch(() => null);
     const text = (r && r.ok && r.text) ? r.text.trim() : '';
     if (!text) {
@@ -4773,86 +5148,67 @@ async function _captureSpeechTurn(liveMode) {
   VOICE.captureStop = cancel => finish(!!cancel, !cancel && heardSpeech);
   VOICE.commitEarly = () => finish(false, true);
   setMic(true);
-  if (liveMode) _lvUI('LISTENING', 'AGX Voice', 'Calibrating mic…', '');
+  if (liveMode) { if (heardSpeech) _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing you', more, ''); else _lvListening(); }
 
   proc.onaudioprocess = ev => {
     if (done) return;
     if (liveMode && (VOICE.paused || VOICE.muted || !VOICE.live)) { finish(true, false); return; }
-    const ch = ev.inputBuffer.getChannelData(0);
-    const copy = new Float32Array(ch);
+    const copy = new Float32Array(ev.inputBuffer.getChannelData(0));
     let ss = 0;
     for (let i = 0; i < copy.length; i++) ss += copy[i] * copy[i];
     const rms = Math.sqrt(ss / copy.length);
     if (rms > peak) peak = rms;
     totalMs += frameMs;
+    if (liveMode) { VSPHERE.level(Math.min(1, rms * 14)); if (an) VSPHERE.bands(_lvBands(an)); }
 
-    if (liveMode) {
-      const orb = $('#lv-orb');
-      if (orb) VSPHERE.level(Math.min(1, rms * 18));
-      _lvDrawWave(rms);
-    }
-
-    if (noiseSamples.length < 4 && !heardSpeech) {
-      noiseSamples.push(rms);
-      floor = noiseSamples.reduce((a, b) => a + b, 0) / noiseSamples.length;
-      VOICE.noiseFloor = floor;
-      if (noiseSamples.length === 4 && liveMode) _lvUI('LISTENING', 'AGX Voice', 'Speak naturally…');
-    }
-    const thresh = Math.max(0.013, floor * 2.5);
-    if (rms < 0.0005 && !heardSpeech) {
+    quiet.push(rms); if (quiet.length > 47) quiet.shift();
+    if (quiet.length > 8) VOICE.noiseFloor = Math.min(.05, Math.max(.0005, Math.min(...quiet)));
+    const start = Math.max(.012, VOICE.noiseFloor * 2.4), hold = start * .75;
+    if (rms > .002) VOICE.micHeard = true;
+    if (liveMode && !VOICE.micHeard && rms < .0002) {                   // a quiet room is not a dead microphone: only when nothing ever came
       flatMs += frameMs;
-      if (flatMs > 3500 && liveMode) _lvUI('LISTENING', 'Mic quiet', 'No signal — check system mic / mute');
-    } else {
-      flatMs = 0;
+      if (flatMs > 6000 && flatMs - frameMs <= 6000) _lvUI('LISTENING', 'Mic quiet', 'No sound from the microphone yet. Is it on in the system settings?');
     }
 
-    if (rms >= thresh) {
+    if (rms >= (heardSpeech ? hold : start)) {
       speechFrames++;
-      silentMs = 0;
-      if (!heardSpeech) {
-        if (speechFrames >= 2) {
-          heardSpeech = true;
+      silentMs = 0; early = null;                   // more words: what was written out is no longer all of it
+      if (heardSpeech) { captured.push(copy); voicedMs += frameMs; }
+      else {
+        preRoll.push(copy);
+        if (speechFrames >= (liveMode ? 3 : 2)) {
+          heardSpeech = true; voicedMs = speechFrames * frameMs; talkMs = 0;
           lastPartialMs = totalMs;
-          captured = preRoll.concat([copy]);
-          preRoll = [];
-          if (liveMode) _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing speech…');
-        } else {
-          preRoll.push(copy);
+          captured = preRoll; preRoll = [];
+          if (liveMode) _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing you', '', '');
         }
-      } else {
-        captured.push(copy);
       }
     } else if (heardSpeech) {
       captured.push(copy);
       silentMs += frameMs;
-      const pauseLimit = liveMode ? 900 : 1250;
-      if (silentMs >= pauseLimit || totalMs >= 20000) {
-        finish(false, false);
+      if (liveMode && voicedMs < 170 && silentMs > 400) {               // a knock, not a word: carry on listening
+        heardSpeech = false; speechFrames = 0; preRoll = captured.slice(-9); captured = []; _lvListening();
         return;
       }
+      if (liveMode && silentMs >= 240 && !early) writeOut();
+      if (silentMs >= (liveMode ? _turnWait(early && early.ok ? early.text : '') : 1250)) { finish(false, false); return; }
     } else {
       speechFrames = 0;
       preRoll.push(copy);
       if (preRoll.length > 9) preRoll.shift();
-      floor = floor * 0.92 + rms * 0.08;
-      VOICE.noiseFloor = floor;
-      if (liveMode && totalMs > 12000) finish(true, false);
       if (!liveMode && totalMs > 12000) { toast('No speech detected.', false); finish(true, false); }
       return;
     }
+    if (heardSpeech) { talkMs += frameMs; if (talkMs > 60000) { finish(false, true); return; } }
 
-    if (liveMode && heardSpeech && !partialBusy && (totalMs - lastPartialMs >= 850) && captured.length >= 6) {
+    if (liveMode && heardSpeech && !silentMs && !partialBusy && (totalMs - lastPartialMs >= 850) && captured.length >= 6) {
       lastPartialMs = totalMs;
       partialBusy = true;
-      const snap = captured.slice();
-      const wav = _encodeWav16k(snap, srcRate);
-      _blobToB64(wav).then(b64 => {
+      toB64(captured.slice()).then(b64 => {
         if (!b64 || done || capId !== VOICE.turnEpoch) return null;
         return post({action: 'ws_voice_stt', audio_b64: b64, mime: 'audio/wav', partial: true, session_id: VOICE.sessionId}).catch(() => null);
       }).then(res => {
-        if (!done && capId === VOICE.turnEpoch && res && res.ok && res.text) {
-          _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing speech…', res.text + ' …');
-        }
+        if (!done && !early && capId === VOICE.turnEpoch && res && res.ok && res.text) _lvUI('SPEECH_DETECTED', 'AGX Voice', 'Hearing you', (more + ' ' + res.text).trim() + ' …');
       }).finally(() => { partialBusy = false; });
     }
   };
@@ -4905,10 +5261,10 @@ async function micStart() {
     toast('Could not start the mic: ' + (e.message || e), true);
   }
 }
-async function liveListenStart() {
+async function liveListenStart(seed) {
   if (!VOICE.live || WS.busy || VOICE.captureStop || VOICE.paused || VOICE.muted) return;
   try {
-    await _captureSpeechTurn(true);
+    await _captureSpeechTurn(true, seed);
   } catch (e) {
     VOICE.live = false;
     _lvPersistFlag(false, '');
@@ -4958,6 +5314,8 @@ DO.mic = () => {
 DO.liveVoice = async () => {
   if (!CAN_REC) { toast('Live Voice requires microphone access.', true); return; }
   VOICE.live = !VOICE.live;
+  VOICE.endAfter = false; VOICE.micHeard = false; VOICE.errAt = 0; VOICE.saidEnd = 0; VOICE.turn = null;
+  _lvChime(VOICE.live);
   if (!VOICE.live) {
     VOICE.paused = false;
     VOICE.muted = false;
@@ -4976,7 +5334,8 @@ DO.liveVoice = async () => {
   VOICE.muted = false;
   _lvUI('CONNECTING', 'AGX Voice', 'Starting session…', '');
   if (STORE.get('agx.voice.stage', true) && !$('#livevoice').classList.contains('stage')) DO.liveStage();
-  const sRes = await post({action: 'ws_voice_session', op: 'start', mode: 'continuous', warmup: true}).catch(() => null);
+  const [sRes] = await Promise.all([post({action: 'ws_voice_session', op: 'start', mode: 'continuous', warmup: true}).catch(() => null), _ensureMicStream().catch(() => {})]);
+  if (!VOICE.live) return;                          // ended before it had begun
   if (sRes && sRes.ok && sRes.session) VOICE.sessionId = sRes.session.session_id || '';
   _lvPersistFlag(true, VOICE.sessionId);
   _lvPopulateControls();
@@ -4987,7 +5346,7 @@ DO.liveMute = async () => {
   VOICE.muted = !VOICE.muted;
   if (VOICE.muted && VOICE.captureStop) VOICE.captureStop(true);
   if (VOICE.muted) _lvUI('IDLE', 'Muted', 'Your microphone is off. Tap the mic to turn it on.');
-  else _lvUI('LISTENING', 'AGX Voice', 'Listening…');
+  else _lvListening();
   await post({action: 'ws_voice_session', op: 'mute', session_id: VOICE.sessionId, muted: VOICE.muted}).catch(() => {});
   if (!VOICE.muted && !WS.busy && !VOICE.paused) liveListenStart();
 };
@@ -5057,7 +5416,7 @@ DO.liveOrb = () => {
 // line fills in as that piece of data arrives. A click or a key skips it.
 const BOOT = {t0: Date.now(), min: 2500, quick: false, done: false};
 const STILL = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const FX = {on: false, dust: [], bits: []};      // the opening's particles (fxStart, below)
+const FX = {on: false, dust: [], bits: [], wires: [], field: [], lit: {}};      // the opening's particles (fxStart, below)
 (function bootStart() {
   const b = $('#boot');
   if (!b) return;
@@ -5131,6 +5490,7 @@ function bootQuarter(li, state) {
   setTimeout(() => {
     if (BOOT.done) return;
     $$(`#bootticks line[data-q="${q}"]`).forEach(l => { l.dataset.s = state; });
+    FX.lit[q] = {at: performance.now(), state};               // and sends a pulse down that quarter's wires
   }, wait);
 }
 function bootHost(host) {
@@ -5151,7 +5511,13 @@ function bootLeave() {
   setText($('#boott'), `ready in ${(performance.now() / 1000).toFixed(2)} s`);
   const ms = BOOT.quick ? 560 : 950;
   if (!STILL && bootPixels(b, ms)) {
-    fxShatter();
+    const digits = VIEW === 'chat' && $('#view-chat').classList.contains('home') ? $$('#hclock .roll') : [], land = ms + (BOOT.quick ? 60 : 180);
+    if (digits.length) {                       // the word's pixels fly to the clock and become the time
+      document.body.classList.add('regroup');
+      fxRegroup(digits, (land - 140) / 1000);
+      setTimeout(() => document.body.classList.replace('regroup', 'regrouped'), land - 120);
+      setTimeout(() => { document.body.classList.remove('regrouped'); wallPlay(); }, land + 700);
+    } else fxShatter();
     b.classList.add('leave');
     setTimeout(() => { document.body.classList.add('arrive'); }, 60);
     setTimeout(() => { FX.on = false; b.remove(); }, ms + 40);
@@ -5241,6 +5607,7 @@ function fxStart(assemble) {
     far: Math.hypot(W, H) / 2, t0: performance.now(), last: 0, leave: 0, tones: fxTones(ctx),
     B: parseFloat(getComputedStyle(b).getPropertyValue('--px')) || 26});
   FX.dust = Array.from({length: W < 700 ? 36 : 72}, () => fxMote(Math.random() * 1.2));
+  if (assemble) { fxWires(r); fxField(r); }
   requestAnimationFrame(fxFrame);
   if (!assemble) return;
   BOOT.fx = true;
@@ -5259,6 +5626,111 @@ function fxStart(assemble) {
       setTimeout(() => decode($('#boothi'), BOOT.hi || ''), 260);
     }, Math.max(0, lock));
   });
+}
+// The wiring: traces that leave the ring along the lattice, like tracks on a circuit board, a quarter of them for each
+// check. They grow out dim; when that check's real answer lands, a pulse runs down them in its colour and they stay lit.
+function fxTint() {
+  const v = k => fxHex(FX.ctx, `var(${k})`, '#ffffff');
+  FX.tint = {ok: v('--acc'), warn: v('--warn'), bad: v('--bad'), hot: v('--hot'), cool: v('--cool')};
+}
+function fxWires(core) {
+  const ring = core.width * 0.505, B = FX.B, small = FX.W < 700, n = small ? 3 : 6;
+  fxTint();
+  FX.wires = [];
+  for (let q = 0; q < 4; q++) {
+    const sx = q < 2 ? 1 : -1, sy = q === 0 || q === 3 ? -1 : 1;           // clockwise from twelve, as the ticks are
+    for (let i = 0; i < n; i++) {
+      const a = (sy < 0 ? 14 : 8) + i * (sy < 0 ? 62 : 40) / Math.max(1, n - 1), rad = a * Math.PI / 180;
+      const x0 = FX.cx + sx * Math.cos(rad) * ring, y0 = FX.cy + sy * Math.sin(rad) * ring;
+      const lead = B * (0.5 + (n - i) * 0.55), drop = B * (sy < 0 ? 0.4 + i * 0.75 : 0.2 + i * 0.12) * (i % 2 ? 1 : 0.6);
+      const x1 = x0 + sx * lead, x2 = x1 + sx * drop, y2 = y0 + sy * drop;
+      const room = (sx > 0 ? FX.W - x2 : x2) - B, x3 = x2 + sx * Math.max(B, room * (0.35 + Math.random() * 0.6));
+      const pts = [[x0, y0], [x1, y0], [x2, y2], [x3, y2]], at = [0];
+      for (let k = 1; k < 4; k++) at.push(at[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+      FX.wires.push({q, pts, at, len: at[3], t: 0.75 + i * 0.05 + Math.random() * 0.15});
+    }
+  }
+}
+function fxAlong(ctx, w, from, to) {          // the piece of a wire between two distances from the ring
+  if (to <= from) return;
+  const p = d => {
+    let k = 1;
+    while (k < 3 && w.at[k] < d) k++;
+    const f = (d - w.at[k - 1]) / Math.max(1, w.at[k] - w.at[k - 1]), a = w.pts[k - 1], b = w.pts[k];
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+  };
+  ctx.moveTo(...p(from));
+  for (let k = 1; k < 3; k++) if (w.at[k] > from && w.at[k] < to) ctx.lineTo(...w.pts[k]);
+  ctx.lineTo(...p(to));
+}
+function fxDrawWires(ctx, now, t, fade) {
+  const out = k => 1 - (1 - Math.min(1, Math.max(0, k))) ** 3;
+  ctx.lineWidth = 1;
+  for (const w of FX.wires) {
+    const grown = out((t - w.t) / 0.8) * w.len;
+    if (grown <= 1) continue;
+    const lit = FX.lit[w.q], c = lit ? (lit.state === 'ok' ? FX.tint[w.q < 2 ? 'cool' : 'hot'] : FX.tint[lit.state]) || FX.tint.ok : FX.tones[1], age = lit ? (now - lit.at) / 1000 : 0;
+    const reach = lit ? out(age / 0.7) * grown : 0;
+    ctx.strokeStyle = FX.tones[1]; ctx.globalAlpha = 0.13 * fade;
+    ctx.beginPath(); fxAlong(ctx, w, reach, grown); ctx.stroke();
+    if (lit) {
+      ctx.strokeStyle = ctx.fillStyle = c; ctx.globalAlpha = 0.42 * fade;
+      ctx.beginPath(); fxAlong(ctx, w, 0, reach); ctx.stroke();
+      const k = age / 0.7;
+      if (k < 1.25) {                         // the pulse: a short bright run at the front, thinning as it arrives
+        ctx.globalAlpha = Math.max(0, 1 - k / 1.25) * fade; ctx.lineWidth = 2;
+        ctx.beginPath(); fxAlong(ctx, w, Math.max(0, reach - 46), reach); ctx.stroke(); ctx.lineWidth = 1;
+      }
+    } else ctx.fillStyle = FX.tones[1];
+    const end = w.pts[3], there = grown >= w.len - 1;                       // its pad
+    if (there) { const z = lit && reach >= w.len - 2 ? 5 : 3; ctx.globalAlpha = (lit ? 0.8 : 0.3) * fade; ctx.fillRect(end[0] - z / 2, end[1] - z / 2, z, z); }
+  }
+}
+// The field: characters on the lattice that a sweep from the ring lights as it turns, each fading until it comes round again.
+const FIELD = '0123456789ABCDEF<>/{}[]#$+=*';
+function fxField(core) {
+  const B = FX.B, z = Math.round(B * 0.5), d = Math.min(2, devicePixelRatio || 1), cv = document.createElement('canvas');
+  cv.width = Math.ceil(B * FIELD.length * d); cv.height = Math.ceil(B * 2 * d);
+  const x = cv.getContext('2d');
+  x.scale(d, d); x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.font = `500 ${z}px ${getComputedStyle($('.boot-hud')).fontFamily}`;
+  [FX.tones[0], FX.tones[1]].forEach((c, row) => { x.fillStyle = c; [...FIELD].forEach((ch, i) => x.fillText(ch, i * B + B / 2, row * B + B / 2)); });
+  const info = $('.boot-info').getBoundingClientRect(), log = $('.boot-log').getBoundingClientRect(), ring = core.width * 0.58, cells = [];
+  for (let gy = B / 2; gy < FX.H; gy += B) for (let gx = B / 2; gx < FX.W; gx += B) {
+    const dx = gx - FX.cx, dy = gy - FX.cy, r = Math.hypot(dx, dy);
+    if (r < ring || Math.random() > 0.42) continue;
+    if (gx > log.left - B && gx < log.right + B && gy > info.top - B && gy < info.bottom + B) continue;      // not behind the readout
+    if ((gy < B * 2.4 || gy > FX.H - B * 2.4) && (gx < 220 || gx > FX.W - 220)) continue;                    // nor the corners
+    cells.push({x: gx, y: gy, a: (Math.atan2(dy, dx) / (Math.PI * 2) + 1.25) % 1, f: Math.max(0, 1 - r / (FX.far * 1.02)) ** 0.8,
+      i: Math.random() * FIELD.length | 0, row: Math.random() < 0.75 ? 0 : 1, turn: -1});
+  }
+  FX.field = cells; FX.atlas = cv; FX.ad = d;
+}
+function fxDrawField(ctx, t, fade) {
+  const turn = (t - 0.35) / 1.7;               // one turn every 1.7 s, from twelve o'clock
+  if (turn <= 0 || !FX.atlas) return;
+  const B = FX.B, A = B * FX.ad;
+  for (const c of FX.field) {
+    const k = turn - c.a;                      // how long ago, in turns, the sweep was here
+    if (k <= 0) continue;
+    const round = Math.floor(k), ago = k - round;
+    if (round !== c.turn) { c.turn = round; c.i = Math.random() * FIELD.length | 0; }
+    const o = Math.exp(-ago * 5.2) * c.f * 0.62 * fade;
+    if (o < 0.02) continue;
+    ctx.globalAlpha = o;
+    ctx.drawImage(FX.atlas, c.i * A, (ago < 0.025 ? 1 : c.row) * A, A, A, c.x - B / 2, c.y - B / 2, B, B);
+  }
+  const a = (turn % 1) * Math.PI * 2 - Math.PI / 2, r0 = FX.hole * 0.93, r1 = FX.far * 0.9;      // the hand itself, faint
+  const g = ctx.createLinearGradient(FX.cx + Math.cos(a) * r0, FX.cy + Math.sin(a) * r0, FX.cx + Math.cos(a) * r1, FX.cy + Math.sin(a) * r1);
+  g.addColorStop(0, FX.tones[1]); g.addColorStop(1, 'transparent');
+  ctx.strokeStyle = g; ctx.globalAlpha = 0.22 * fade * Math.min(1, turn * 4);
+  ctx.beginPath(); ctx.moveTo(FX.cx + Math.cos(a) * r0, FX.cy + Math.sin(a) * r0); ctx.lineTo(FX.cx + Math.cos(a) * r1, FX.cy + Math.sin(a) * r1); ctx.stroke();
+}
+function fxHex(ctx, css, d) {                  // a CSS variable as the canvas wants it
+  const k = (css.match(/--[\w-]+/) || [''])[0];
+  ctx.fillStyle = d;
+  ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(k).trim() || d;
+  return ctx.fillStyle;
 }
 function fxTones(ctx) {                       // the accent, its light tone and white, as the canvas wants them
   const v = k => { ctx.fillStyle = '#ffffff'; ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(k).trim() || '#fff'; return ctx.fillStyle; };
@@ -5302,6 +5774,39 @@ function fxBits({pts, g}, at) {               // pixels that fly in from everywh
       c: Math.random() < 0.6 ? 2 : Math.random() < 0.75 ? 1 : 0, o: 0.6 + Math.random() * 0.4};
   });
 }
+// The same for any text on the page: where its glyphs' cells are on the screen now.
+function fxSampleText(els) {
+  const pts = [], fs = els.length ? parseFloat(getComputedStyle(els[0]).fontSize) : 0, g = Math.max(2, Math.round(fs / 19));
+  const c = document.createElement('canvas'), x = c.getContext('2d', {willReadFrequently: true});
+  els.forEach(el => {
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el), pad = 6;
+    if (!r.width) return;
+    c.width = Math.ceil(r.width) + pad * 2; c.height = Math.ceil(Math.max(r.height, fs)) + pad * 2;
+    x.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; x.fillStyle = '#fff'; x.textAlign = 'center';
+    const m = x.measureText('0'), up = m.actualBoundingBoxAscent;
+    x.fillText(el.textContent, c.width / 2, (c.height + up) / 2);
+    const px = x.getImageData(0, 0, c.width, c.height).data, oy = r.top + r.height / 2 - c.height / 2;
+    for (let yy = 0; yy < c.height; yy += g) for (let xx = 0; xx < c.width; xx += g)
+      if (px[(yy * c.width + xx) * 4 + 3] > 140) pts.push([r.left - pad + xx + g / 2, oy + yy + g / 2]);
+  });
+  return pts.length ? {pts, g} : null;
+}
+function fxRegroup(digits, secs) {            // every pixel of the word finds a place in the time
+  if (!FX.on) return;
+  if (!FX.bits.length) { const g = fxSample(); if (g) fxBits(g, -9); }
+  const to = fxSampleText(digits);
+  if (!FX.bits.length || !to) return fxShatter();
+  const now = (performance.now() - FX.t0) / 1000, n = Math.max(FX.bits.length, to.pts.length), src = FX.bits;
+  const order = to.pts.map((p, i) => i).sort(() => Math.random() - 0.5);
+  FX.bits = Array.from({length: n}, (_, i) => {
+    const p = src[i % src.length], [ex, ey] = to.pts[order[i % order.length]], x = p.x == null ? p.tx : p.x, y = p.y == null ? p.ty : p.y;
+    const a = Math.atan2(y - FX.cy, x - FX.cx) + (Math.random() - 0.5) * 1.6, d = 60 + Math.random() * 190;
+    return {fly: true, x0: x, y0: y, mx: x + Math.cos(a) * d, my: y + Math.sin(a) * d * 0.8, ex, ey, t: now + Math.random() * 0.12,
+      dur: secs - 0.12 - Math.random() * 0.1, end: now + secs, c: p.c, o: Math.max(0.75, p.o), z0: FX.g || 3, z1: to.g};
+  });
+  FX.lockAt = null; FX.hold = secs + 0.3;
+  $('#boot').classList.add('shatter');
+}
 function fxShatter() {                        // the word breaks back into its pixels, which drift out and fade
   if (!FX.on) return;
   if (!FX.bits.length) { const g = fxSample(); if (g) fxBits(g, 0); }
@@ -5324,6 +5829,8 @@ function fxFrame(now) {
   const fade = BOOT.done ? Math.max(0, 1 - FX.leave / 0.45) : Math.min(1, t / 0.6);
   ctx.clearRect(0, 0, FX.W, FX.H);
   ctx.globalCompositeOperation = 'lighter';
+  if (FX.field.length && fade > 0) fxDrawField(ctx, t, fade);
+  if (FX.wires.length && fade > 0) fxDrawWires(ctx, now, t, fade);
   for (const m of FX.dust) {                  // the motes: each glows up and fades on its lattice point
     const k = (t - m.t) / m.dur;
     if (k >= 1) { if (!BOOT.done) Object.assign(m, fxMote(t + Math.random() * 0.8)); continue; }
@@ -5338,7 +5845,12 @@ function fxFrame(now) {
   const ease = k => 1 - (1 - k) ** 3, cl = k => Math.min(1, Math.max(0, k));
   for (const p of FX.bits) {
     let x, y, o = p.o, z = g - 0.6;
-    if (p.vx != null) {                       // released: out from the middle, slowing as it goes, fading
+    if (p.fly) {                              // on its way from the word to the time, by a curve out from the middle
+      const k = cl((t - p.t) / p.dur), e = k * k * (3 - 2 * k), q = 1 - e;
+      x = q * q * p.x0 + 2 * q * e * p.mx + e * e * p.ex; y = q * q * p.y0 + 2 * q * e * p.my + e * e * p.ey;
+      z = p.z0 + (p.z1 - p.z0) * e - 0.6;
+      o *= 1 - cl((t - p.end) / 0.16);
+    } else if (p.vx != null) {                       // released: out from the middle, slowing as it goes, fading
       const k = t - p.bt, d = (1 - Math.exp(-k * 3.4)) / 3.4;
       x = p.tx + p.vx * d; y = p.ty + p.vy * d;
       o *= Math.max(0, 1 - k / 0.6);
@@ -5347,7 +5859,7 @@ function fxFrame(now) {
       const k = cl((t - p.t) / p.dur);
       if (k <= 0) continue;
       const e = ease(k);
-      x = p.sx + (p.tx - p.sx) * e; y = p.sy + (p.ty - p.sy) * e;
+      p.x = x = p.sx + (p.tx - p.sx) * e; p.y = y = p.sy + (p.ty - p.sy) * e;
       o *= Math.min(1, k * 4) * settle;
       z *= 0.55 + 0.45 * e;
       if (k < 1 && o > 0.02) {                // two fainter copies behind it: motion without lines
@@ -5366,7 +5878,7 @@ function fxFrame(now) {
   }
   ctx.globalAlpha = 1;
   ctx.globalCompositeOperation = 'source-over';
-  if (BOOT.done && FX.leave > 0.75) { FX.on = false; return; }   // all faded: stop drawing
+  if (BOOT.done && FX.leave > (FX.hold || 0.75)) { FX.on = false; return; }   // all faded: stop drawing
   requestAnimationFrame(fxFrame);
 }
 setTimeout(bootLeave, 9000);               // backstop if no frame ever comes (bootGo sets the real 4.8 s limit)
@@ -5454,8 +5966,10 @@ function viewIn() {
     v.classList.remove('vin');
     void v.offsetWidth;
     v.classList.add('vin');
+    const m = $('.main'); m.classList.remove('sheen'); void m.offsetWidth; m.classList.add('sheen');       // and a light passes over the glass
   }
   VIEW_WAS = VIEW;
+  wallPlay();
 }
 $$('.view').forEach(v => v.addEventListener('animationend', e => { if (e.target === v) v.classList.remove('vin'); }));
 
@@ -5477,7 +5991,7 @@ function rollText(el, text) {
   });
 }
 
-// ---------------------------------------------------------------- AGX 3.0 Command Center (#/os)
+// ---------------------------------------------------------------- AGX Command Center (#/os)
 const OS = {d: null, tab: 'sup', ws: 'dev', plan: null, supRes: null, nlWf: null, inspectRun: null, events: [], sse: null, sseErrs: 0, cyberOut: '', devOut: '', resOut: '', memScope: ''};
 
 function osCloseStream() {

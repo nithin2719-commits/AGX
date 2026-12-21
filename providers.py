@@ -21,7 +21,7 @@ Commands
   providers.py opencode-config   write state/opencode.json, print its path
   providers.py ollama-setup      create AGX model aliases with a usable context
 """
-import base64, json, os, re, subprocess, sys, threading, time, urllib.error, urllib.request
+import base64, json, os, re, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 from agx_env.core.config import atomic_write_json, set_config_env_value
 from agx_env.core.paths import state_dir as _resolve_state_dir
@@ -371,7 +371,8 @@ RECOMMEND = {
                   "cerebras", "mistral"],
         "blurb": "Security analysis, reverse engineering and CTF, kept local first "
                  "so nothing about a target leaves this machine",
-        "prefer": [r"agx-coder(?!-fast)", r"deepseek-r\d", r"qwen3-coder",
+        "prefer": [r"agx-cyber",     # the CTF solver's local cyber alias, when it fits VRAM
+                   r"agx-coder(?!-fast)", r"deepseek-r\d", r"qwen3-coder",
                    r"glm-5(?!.*flash)", r"nemotron-3-ultra", r"kimi-k\d", r"deepseek-v\d(?!.*flash)"],
     },
     "quick": {
@@ -584,7 +585,29 @@ def _http_error(e):
     return ProviderError(f"HTTP {e.code}: {body}")
 
 
+def _nobody_there(url):
+    """True when nothing listens at an address on this computer. A closed port answers at once on Linux; Windows takes two
+    seconds each time, and one status report asks many times, so it is found out here once, quickly."""
+    u = urllib.parse.urlsplit(url)
+    if (u.hostname or "") not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    memo = getattr(_PROBE_SNAPSHOT, "memo", None)
+    at = (u.hostname, u.port or (443 if u.scheme == "https" else 80))
+    if memo is None or at not in memo:
+        try:
+            socket.create_connection(at, timeout=0.5).close()
+            shut = False
+        except OSError:
+            shut = True
+        if memo is None:
+            return shut
+        memo[at] = shut
+    return memo[at]
+
+
 def _http(url, payload=None, key="", timeout=180):
+    if _nobody_there(url):
+        raise ProviderError("unreachable: nothing is listening there")
     try:
         with urllib.request.urlopen(_request(url, payload, key), timeout=timeout) as r:
             return json.loads(r.read().decode())
@@ -778,6 +801,8 @@ _LOCALAI_NONCHAT_RE = re.compile(r"(?:whisper|piper|tts|bark|kokoro|coqui|xtts|s
 
 def localai_up():
     """True if a LocalAI instance responds on LOCALAI (/readyz or /v1/models)."""
+    if _nobody_there(LOCALAI):
+        return False
     for path in ("/readyz", "/v1/models"):
         try:
             with urllib.request.urlopen(_request(LOCALAI + path, key=key_for("localai")), timeout=2) as r:
@@ -863,6 +888,23 @@ def ready(prov):
     if cfg.get("anon"):           # a free endpoint that takes no key
         return True
     return bool(key_for(prov))
+
+
+def first_steps():
+    """What a new installation still needs before it can talk, or "" once there is a key, opencode or a local model.
+    Without any of them only the anonymous endpoints are left, and those allow a handful of questions."""
+    for prov, cfg in PROVIDERS.items():
+        if cfg.get("anon") and not key_for(prov):
+            continue
+        try:
+            if ready(prov) and (not _is_local_provider(prov, cfg) or models(prov)):
+                return ""
+        except ProviderError:
+            continue
+    if is_offline():
+        return "AGX is in offline mode and no local model is running: start Ollama, or turn offline mode off."
+    return ("AGX has no model to talk to yet. Get a free key at build.nvidia.com or console.groq.com, then run `agx key` "
+            "in a terminal or open Models & keys in the dashboard. (opencode and Ollama work without a key.)")
 
 
 def models(prov, refresh=False):
@@ -1362,7 +1404,7 @@ def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
             errors.append(f"{prov}/{model}: {str(e)[:100]}")
             if re.search(r"HTTP 40[123]\b", str(e)):
                 cool(prov, 3600)
-    yield "error", "no model could answer (" + ("; ".join(errors[-3:]) or "none free") + ")"
+    yield "error", first_steps() or "no model could answer (" + ("; ".join(errors[-3:]) or "none free") + ")"
 
 
 def chat(messages, tier="small", temperature=0.2):

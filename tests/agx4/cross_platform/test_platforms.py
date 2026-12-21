@@ -64,6 +64,7 @@ class TestCrossPlatformAdapters(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # Verify /lib symlink vs real directory both construct valid bwrap arguments
             with mock.patch("agx_env.platforms.sandbox.os.path.islink", side_effect=lambda p: p == "/lib"), \
+                 mock.patch("agx_env.platforms.sandbox.os.readlink", return_value="usr/lib"), \
                  mock.patch("agx_env.platforms.sandbox.os.path.isdir", return_value=True):
                 argv = sandbox.build_bwrap_argv(tmp, "echo hi", allow_network=False)
                 self.assertIn("--unshare-net", argv)

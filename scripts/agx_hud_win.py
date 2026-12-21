@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AGX 4.0 Cross-Platform Desktop HUD & Animated Neural Orb
+AGX Cross-Platform Desktop HUD & Animated Neural Orb
 
 Runs cleanly on Windows 10/11 and Linux desktop sessions using tkinter +
 agx_env.interfaces.desktop_hud (single-instance guard, virtual-screen DPI clamping,
@@ -41,7 +41,7 @@ def _fetch_snapshot(dash_url: str = "") -> dict:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="AGX 4.0 Desktop HUD Orb")
+    ap = argparse.ArgumentParser(description="AGX Desktop HUD Orb")
     ap.add_argument("--dash", default=os.environ.get("AGX_DASH", ""), help="Optional AGX dashboard URL")
     ap.add_argument("--once", action="store_true", help="Print snapshot geometry once and exit (headless test mode)")
     args = ap.parse_args()
@@ -66,7 +66,7 @@ def main() -> int:
         return 1
 
     root = tk.Tk()
-    root.title("AGX 4.0 HUD")
+    root.title("AGX HUD")
     win_w, win_h = 340, 170
     x, y = safe_overlay_position(48, 48, win_w, win_h)
     root.geometry(f"{win_w}x{win_h}+{x}+{y}")
@@ -80,7 +80,7 @@ def main() -> int:
     canvas = tk.Canvas(root, width=96, height=96, bg="#0c1017", highlightthickness=0)
     canvas.place(x=12, y=28)
 
-    title_lbl = tk.Label(root, text="AGX 4.0", fg="#edf1f7", bg="#0c1017", font=("Segoe UI", 12, "bold"))
+    title_lbl = tk.Label(root, text="AGX", fg="#edf1f7", bg="#0c1017", font=("Segoe UI", 12, "bold"))
     title_lbl.place(x=122, y=24)
     state_lbl = tk.Label(root, text="state: idle", fg="#4f8cff", bg="#0c1017", font=("Segoe UI", 10))
     state_lbl.place(x=122, y=52)

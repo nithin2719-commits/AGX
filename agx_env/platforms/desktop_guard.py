@@ -55,7 +55,7 @@ def session_env() -> dict[str, str]:
     env = dict(os.environ)
     if not sys.platform.startswith("linux"):
         return env
-    runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{getattr(os, 'getuid', lambda: 0)()}"
     env["XDG_RUNTIME_DIR"] = runtime
     if not env.get("WAYLAND_DISPLAY"):
         try:

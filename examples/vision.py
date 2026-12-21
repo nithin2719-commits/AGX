@@ -18,12 +18,12 @@ MIME_TYPES = {
 def get_credentials():
     token = os.environ.get("AGX_TOKEN")
     if not token:
-        token_path = os.path.expanduser("~/agent-team/state/token")
+        token_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "token")
         if os.path.isfile(token_path):
             with open(token_path, "r", encoding="utf-8") as f:
                 token = f.read().strip()
     if not token:
-        print("Error: AGX token not found. Set AGX_TOKEN or create ~/agent-team/state/token.", file=sys.stderr)
+        print("Error: AGX token not found. Start the dashboard once (agx up), or set AGX_TOKEN.", file=sys.stderr)
         sys.exit(1)
 
     base = (os.environ.get("AGX_URL") or "http://127.0.0.1:8765").rstrip("/")

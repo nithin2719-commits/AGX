@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AGX 4.0 Installer for Debian GNU/Linux (PEP 668 venv-isolated, preserves existing user data)
+# AGX Installer for Debian GNU/Linux (PEP 668 venv-isolated, preserves existing user data)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -99,4 +99,4 @@ else
 fi
 
 AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/agx.py" diagnose >/dev/null
-echo "[agx-debian] AGX 4.0 Debian setup verified. Launch with: $ROOT/agx up"
+echo "[agx-debian] AGX Debian setup verified. Launch with: $ROOT/agx up"

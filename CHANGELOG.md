@@ -5,9 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.2.0] - 2026-12-19
+## [4.3.0] - 2026-12-22
 
-Installed on this computer from `development/agx-4.2-integration`. Not tagged and not published as a release.
+### Added
+- **The CTF solver works by itself until it has the flag.** Paste the text, add files, press one button (or `/ctf` in the terminal, or `agx ctf …`). There is no step limit: it goes on until a flag really came out of the challenge or you stop it, and "wrong flag" sends it on looking. Two models work side by side in sandboxes of their own (`ctfagent.py`), tell each other what they found, and are replaced when they stall or run into a limit. They look techniques up in local notes (`agx ctf notes get`, `ctfnotes.py`) and are told which security tools this computer has.
+- **Instant solvers (`ctfquick.py`)**: repeating XOR, shift, Vigenère and substitution ciphers, layered encodings, weak RSA and data hidden in files are tried by an ordinary program first, so many easy challenges are solved within a second and without a model.
+- **`agx ctf setup`**: gets the Python libraries and notes the solver works with, and lists which tools are here and which are missing. New guide: [docs/CTF.md](docs/CTF.md).
+- **`/ctf` in the terminal** shows a live card of both solvers; esc stops them, ctrl+o shows everything they did.
+- **`agx key`** lists every provider with where to get its key, and `agx key nvidia` takes one (hidden), saves it and tries it at once. Somebody with nothing set up yet is told what to do, in the terminal and on the page, instead of "try again in a minute".
+- **One command installs AGX**: `install.sh` now sets up the terminal's packages in AGX's own `.venv`. It used to only name what was missing.
+- **Speech on an NVIDIA card** (`scripts/setup-voice.sh --gpu-speech`): a sentence is ready in 0.07 to 0.25 s on an RTX 3070 Ti.
+
+### Changed
+- **The web app**: the glass takes two colours from your wallpaper and uses them on its edges and lights; a wallpaper that moves on your desktop moves behind the home page (it can be turned off); the opening breaks up like the wallpaper and its pixels become the clock. The typefaces are served from your computer, so the page asks nobody else for them.
+- **The voice screen** has its own stage, answers small things (time, volume, battery, opening a page) without a model, asks two quick providers at once when the first is slow, and starts speaking after the first sentence.
+- **The terminal**: changes are shown as coloured cards with line numbers, commands and their output as cards that fold, the command list is easier to read, and the opening is new.
+- **Web search** works without any key through your own SearXNG or DuckDuckGo.
+- **Voice questions carry less**: a question goes to a model with only the readings it is about. The name of your Wi-Fi is never sent, and your place and music only when you ask about them.
+- Short output quoted in an answer is no longer saved as an artifact.
+- Guides rewritten in plain words, new pictures, and a much smaller download (about 9 MB instead of 36).
+
+### Fixed
+- **A fifth specialist working at the same time gave up** after two seconds instead of waiting for a free seat, and a specialist that handed over to another needed a second seat. Both wait properly now and stop when you cancel.
+- **The WhatsApp bridge** went down, and came back, and went down again when WhatsApp refused to resend a message. It carries on now, and its log stays small and holds no session data.
+- **Windows**: status readings without a load average, session handling without `getuid`, and version bumps with forward slashes.
+- The status page waited for local model servers that are not running.
+- The error label under a failed answer showed two broken characters.
+- The API page and `agx api` show this installation's own token path instead of a fixed one, and the example programs find the token by themselves.
+- `scripts/setup-voice.sh` installed nothing on computers without `uv`.
+
+### Tests
+- `scripts/run_tests.py` runs every test file in its own process, side by side; the whole suite takes under five minutes on a laptop. CI uses it and covers Python 3.10, 3.12 and 3.13, Windows, and clean Arch, Debian and Ubuntu.
+
+## [4.2.0] - 2026-12-19
 
 ### Added
 - **Workers**: agents that each work in their own git worktree, run in parallel, stop cleanly, and change nothing until you press Keep. Other command-line agents (for example `claude -p {task}`) can run as workers. An optional careful mode plans, proves each step with a real check, then verifies.
@@ -16,15 +46,16 @@ Installed on this computer from `development/agx-4.2-integration`. Not tagged an
 - **Provider presets, skills packs, bundles** (move skills and tool servers between computers), **search in large tool output**.
 - **Voice**: a full-screen dust sphere on the web that follows the microphone and the spoken reply; `/voice` in the terminal with a dotted globe, space to stop, m to mute, esc to leave.
 - **Your chats where you look first**: the terminal home lists them as the web app's sidebar does (Today, Yesterday, This week, Earlier), numbered for `/load`, with where and when in columns, as many as the window has room for; `/history` uses the same list and `/resume` reopens the last chat. The web home shows the last three. Phone chats are named by the latest thing asked in them, and a run of chats with one name is one line with a count. The assistant is told about your newest chats.
+- **CTF solver**: a first version, replaced in 4.3.0.
 
 ### Changed
 - The terminal chat screen is back to the 4.0 look: no picture floats over the conversation while a reply is written.
 - The Command Center and Workers pages use plain words instead of debug output; controls respond to a press; dates replace "N days ago" after a week.
 - **The web home, pared back**: the clock and the greeting, one line about the computer (it opens Computer), the last chats as a plain list, the chat box. The six dials, the Sound, Crew and Phone cards and the action row are gone from it; the Computer page, the rail and Ctrl+K have all of them. The top bar no longer repeats the mode shown in the chat box, the rail has one Settings button instead of two doors into the same panel, the voice buttons sit beside Send, and a run of chats with one name is one sidebar row with a count.
 
-## [Unreleased]
+## [4.0.1] - 2026-12-14
 
-Planned as **4.0.1**: security, runtime and release stabilization. The version number stays 4.0.0 until the release is approved.
+Security, runtime and release stabilization. Part of 4.2.0.
 
 ### Security
 - **Sandbox isolation (`agx_env/platforms/sandbox.py`, `agent.py`)**: bubblewrap commands start from a cleared environment with an allowlist, see only minimal read-only system paths plus the work folder, and get their own user/PID/IPC/UTS/network namespaces. Host-mode commands that the user approves still get API keys and tokens scrubbed from their environment.

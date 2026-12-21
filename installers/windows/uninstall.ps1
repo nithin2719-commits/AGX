@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-AGX 4.0 Windows uninstaller — preserves user data (state/config) by default unless explicitly requested.
+AGX Windows uninstaller — preserves user data (state/config) by default unless explicitly requested.
 #>
 [CmdletBinding()]
 param(

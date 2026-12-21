@@ -6,7 +6,7 @@ terminal client with --remote) can use AGX as one endpoint that picks the
 best free model and falls back on its own when one is busy:
 
   base_url  http://127.0.0.1:8765/v1   (or the tailnet address)
-  api_key   the token in ~/agent-team/state/token
+  api_key   the token in ~/agx/state/token
 
 Models (GET /v1/models lists them all)
   agx/auto                 the best free model for the job, falls back on its own

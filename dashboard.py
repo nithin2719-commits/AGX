@@ -58,7 +58,8 @@ FORWARDED = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwar
 # The cookie is derived from the token, so a new token signs everyone out.
 SESSION = hmac.new(TOKEN.encode(), b"agx-session-v1", hashlib.sha256).hexdigest()
 SESSION_AGE = 30 * 24 * 3600
-PUBLIC = {"/login", "/app.css"}           # what a signed-out remote browser may load
+FONTS = ("atkinson", "jetbrains-mono", "orbitron")      # the page's own typefaces, web/fonts/*.woff2
+PUBLIC = {"/login", "/app.css", *(f"/fonts/{f}.woff2" for f in FONTS)}      # what a signed-out remote browser may load
 _TAILNET = {"mtime": None, "hosts": frozenset()}
 
 
@@ -383,11 +384,12 @@ def collect():
             todo = re.findall(r"^- \[ \] *(.*)$", t, re.M)
             e["tasks"]["todo"] = len(todo)
             e["next_task"] = todo[0] if todo else ""
-            # Full task list for the project detail window (state + text).
-            e["all_tasks"] = [
-                {"state": st.strip() or " ", "text": txt}
-                for st, txt in re.findall(r"^- \[([ x~])\] *(.*)$", t, re.M)
-            ][:60]
+            # The task lists (state + text): what is open comes first in line, then the latest that got done.
+            # (The first 60 lines of an old backlog are all finished: the queue came up empty with work waiting.)
+            tasks = [{"state": st.strip() or " ", "text": txt}
+                     for st, txt in re.findall(r"^- \[([ x~])\] *(.*)$", t, re.M)]
+            e["all_tasks"] = ([x for x in tasks if x["state"] == "x"][-60:]
+                              + [x for x in tasks if x["state"] != "x"][:60])
 
         pf = os.path.join(mem, "PROGRESS.md")
         if os.path.exists(pf):
@@ -706,10 +708,252 @@ def _spawn_crew_script(script_name, *args):
     return True, ""
 
 
+# ---- CTF solver: background jobs the CTF page starts and polls ----------
+_CTF_JOBS = {}
+_CTF_LOCK = threading.Lock()
+
+
+def _ctf_log(jid, line):
+    with _CTF_LOCK:
+        j = _CTF_JOBS.get(jid)
+        if not j:
+            return
+        for ln in (str(line).splitlines() or [""]):
+            j["lines"].append(ln)
+        if len(j["lines"]) > 800:
+            j["lines"] = j["lines"][-800:]
+
+
+def _ctf_new(kind, target=""):
+    jid = f"{kind}-{int(time.time() * 1000)}"
+    with _CTF_LOCK:
+        for old in [k for k, v in _CTF_JOBS.items() if v["done"]][:-15]:   # keep the last few finished jobs
+            _CTF_JOBS.pop(old, None)
+        _CTF_JOBS[jid] = {"id": jid, "kind": kind, "target": target, "lines": [],
+                          "flags": [], "done": False, "rc": None, "started": time.time()}
+    return jid
+
+
+def _ctf_finish(jid, rc=None):
+    with _CTF_LOCK:
+        j = _CTF_JOBS.get(jid)
+        if j:
+            j["done"], j["ended"] = True, time.time()
+            if rc is not None:
+                j["rc"] = rc
+
+
+def _ctf_pull_job(jid, names):
+    try:
+        import ctf
+        res = ctf.pull(names or None, verbose=lambda m: _ctf_log(jid, m))
+        if any(ok for _, ok in res):
+            ctf.ensure_alias(verbose=lambda m: _ctf_log(jid, m))
+        _ctf_log(jid, "— " + (", ".join(("ok " if ok else "failed ") + n for n, ok in res) or "nothing to pull"))
+    except Exception as e:
+        _ctf_log(jid, f"error: {e}")
+    finally:
+        _ctf_finish(jid)
+
+
+def _ctf_engine_job(jid, run, opts):
+    """Work on one challenge until the flag is confirmed or the user presses Stop (see ctfagent)."""
+    try:
+        import ctfagent
+        res = ctfagent.solve(run, verbose=lambda m: _ctf_log(jid, m), **opts)
+        if res.get("flag"):
+            with _CTF_LOCK:
+                if jid in _CTF_JOBS:
+                    _CTF_JOBS[jid]["flags"].append(res["flag"])
+        _ctf_finish(jid, 0 if res.get("solved") else 2)
+    except Exception as e:
+        _ctf_log(jid, f"error: {e}")
+        _ctf_finish(jid, 1)
+
+
+def _ctf_start(run, opts):
+    jid = _ctf_new("engine", run.bb.name)
+    with _CTF_LOCK:
+        _CTF_JOBS[jid].update(run=run, run_id=run.id)
+    threading.Thread(target=_ctf_engine_job, args=(jid, run, opts), daemon=True).start()
+    return {"ok": True, "job": jid, "run_id": run.id}
+
+
+def _save_ctf_uploads(run_id, uploads):
+    """Safely save base64-encoded uploaded files under ~/ctf_runs/<run_id>/uploads/."""
+    import base64 as _b64
+    import ctfengine
+    if not uploads or not isinstance(uploads, list):
+        return []
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", run_id)[:48] or "challenge"
+    up_dir = os.path.join(ctfengine.RUNS_ROOT, safe_id, "uploads")
+    os.makedirs(up_dir, exist_ok=True)
+    saved = []
+    for item in uploads[:8]:
+        if not isinstance(item, dict):
+            continue
+        raw_name = os.path.basename(str(item.get("name") or "file.bin"))
+        clean_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_name)[:80] or "file.bin"
+        data_b64 = str(item.get("data_b64") or "")
+        if not data_b64:
+            continue
+        if "," in data_b64 and data_b64.startswith("data:"):
+            data_b64 = data_b64.split(",", 1)[1]
+        if len(data_b64) > 28 * 1024 * 1024:   # ~20 MB decoded cap
+            continue
+        try:
+            blob = _b64.b64decode(data_b64)
+        except Exception:
+            continue
+        dst = os.path.join(up_dir, clean_name)
+        with open(dst, "wb") as fh:
+            fh.write(blob)
+        saved.append(dst)
+    return saved
+
+
 def do_action(body):
     act = body.get("action", "")
     name = body.get("project", "")
     proj = proj_by_name(name) if name else None
+
+    if act == "ctf_overview":
+        import ctf
+        import browser
+        with _CTF_LOCK:
+            jobs = [{"id": j["id"], "kind": j["kind"], "target": j["target"],
+                     "run_id": j.get("run_id", ""), "done": j["done"],
+                     "flags": list(j["flags"])} for j in _CTF_JOBS.values()]
+        engine = mcp = runs = None
+        try:
+            import ctfengine
+            engine = ctfengine.capabilities()
+            runs = ctfengine.list_runs(20)
+        except Exception:
+            engine = runs = None
+        try:
+            import mcpclient
+            mcp = [{"id": r["id"], "title": r["title"], "category": r["category"],
+                    "ready": r["runtime_ready"], "staged": r["staged"],
+                    "requires": r["requires"], "installed": r["installed"]}
+                   for r in mcpclient.catalog() if r["category"] in ("Security", "Browser")]
+        except Exception:
+            mcp = None
+        return {"ok": True,
+                "models": [{"name": n, "size_mb": m.get("size_mb"),
+                            "tools": "tools" in (m.get("caps") or [])} for n, m in ctf.cyber_models()],
+                "brain": ctf.brain(), "catalog": ctf.catalog(), "reports": ctf.reports(20),
+                "runs": runs or [],
+                "budget_mb": ctf.vram_budget_mb(), "browser_ready": browser.available() == "",
+                "engine": engine, "mcp": mcp, "jobs": jobs}
+    if act == "ctf_pull":
+        import ctf
+        if body.get("recommended"):
+            names = ctf.recommended_pulls()[:2]        # a small working pack, not every multi-GB model
+        else:
+            names = [s for s in (body.get("names") or []) if isinstance(s, str) and s.strip()]
+        jid = _ctf_new("pull")
+        threading.Thread(target=_ctf_pull_job, args=(jid, names), daemon=True).start()
+        return {"ok": True, "job": jid}
+    if act == "ctf_engine_solve":
+        import ctfagent
+        import ctfengine
+        target = (body.get("target") or "").strip()
+        description = (body.get("description") or "").strip()
+        category = (body.get("category") or "auto").strip().lower()
+        flag_regex = (body.get("flag_regex") or "").strip()
+        try:
+            re.compile(ctfengine.normalize_flag_regex(flag_regex))
+        except re.error as e:
+            return {"ok": False, "msg": f"that flag format is not valid: {e}"}
+        uploads = body.get("uploads") or []
+        if not any([target, description, uploads]):
+            return {"ok": False, "msg": "paste the challenge, give an address, or attach its files"}
+        first = next((ln.strip() for ln in description.splitlines() if ln.strip()), "")
+        name = ((body.get("name") or "").strip() or first or target or "challenge")[:70]
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:36].strip("_.") or "challenge"
+        run_id = f"{slug}-{int(time.time() * 1000) % 100000000}"
+        files = _save_ctf_uploads(run_id, uploads)
+        if len(files) < len(uploads):
+            return {"ok": False, "msg": "a file could not be attached (8 files, 20 MB each at most)"}
+        if target and os.path.isfile(os.path.expanduser(target)):
+            files.append(os.path.expanduser(target))
+            target = ""
+        run = ctfengine.CTFRun(run_id, category=category, description=description, target=target,
+                               flag_regex=flag_regex, files=files, name=name)
+        return _ctf_start(run, {"local": bool(body.get("local"))})
+    if act == "ctf_continue":
+        import ctfagent
+        rid = (body.get("run_id") or "").strip()
+        with _CTF_LOCK:
+            if any(j.get("run_id") == rid and not j["done"] for j in _CTF_JOBS.values()):
+                return {"ok": False, "msg": "it is still working on this one"}
+        got = ctfagent.reopen(rid, (body.get("wrong") or ""))
+        if not got:
+            return {"ok": False, "msg": "that run cannot be continued: its challenge was not kept"}
+        return _ctf_start(*got)
+    if act == "ctf_job_ctrl":
+        op = (body.get("op") or "").strip().lower()
+        with _CTF_LOCK:
+            j = _CTF_JOBS.get(body.get("id", ""))
+            if not j:
+                return {"ok": False, "msg": "no such job"}
+            run = j.get("run")
+            pid = j.get("pid")
+        if run is not None:
+            if op == "pause":
+                run.pause()
+                _ctf_log(j["id"], "[ctrl] paused by operator")
+                return {"ok": True, "msg": "paused"}
+            if op == "resume":
+                run.resume()
+                _ctf_log(j["id"], "[ctrl] resumed by operator")
+                return {"ok": True, "msg": "resumed"}
+            if op == "stop":
+                run.stop()
+                _ctf_log(j["id"], "[ctrl] stop requested by operator")
+                return {"ok": True, "msg": "stopping"}
+            if op == "escalate":
+                run.request_escalate()
+                _ctf_log(j["id"], "[ctrl] escalation requested by operator")
+                return {"ok": True, "msg": "escalation queued"}
+            return {"ok": False, "msg": f"unknown op: {op}"}
+        if pid and op == "stop":
+            try:
+                import signal
+                os.kill(pid, signal.SIGTERM)
+                _ctf_log(j["id"], "[ctrl] sent SIGTERM to solver subprocess")
+                return {"ok": True, "msg": "stopping"}
+            except Exception as e:
+                return {"ok": False, "msg": str(e)}
+        return {"ok": False, "msg": "control not supported for this job"}
+    if act == "ctf_report":
+        import ctfengine
+        rid = (body.get("run_id") or "").strip()
+        txt = ctfengine.read_report(rid)
+        if txt is None:
+            return {"ok": False, "msg": "report not found"}
+        d = ctfengine._safe_run_dir(rid)
+        return {"ok": True, "run_id": rid, "report": txt, "state": ctfengine.load_state(rid) or {},
+                "can_continue": os.path.isfile(os.path.join(d, "challenge.json"))}
+    if act == "ctf_job":
+        import ctfengine
+        with _CTF_LOCK:
+            j = _CTF_JOBS.get(body.get("id", ""))
+            if not j:
+                return {"ok": False, "msg": "no such job"}
+            rid = j.get("run_id", "")
+            snap = {
+                "ok": True, "id": j["id"], "kind": j["kind"], "target": j["target"],
+                "run_id": rid, "done": j["done"], "rc": j["rc"], "seconds": int((j.get("ended") or time.time()) - j["started"]),
+                "flags": list(j["flags"]), "lines": j["lines"][-400:],
+            }
+        if rid:
+            st = ctfengine.load_state(rid)
+            if st:
+                st["mcp_tools"] = ctfengine.active_mcp_servers(st.get("category", "misc"))
+                snap["state"] = st
+        return snap
 
     # The chat, image and assistant actions live in workspace.py.
     if act.startswith("ws_") or act in ("chat_list", "chat_get", "chat_save", "chat_delete", "chat_search", "run_code",
@@ -1196,6 +1440,22 @@ class H(http.server.BaseHTTPRequestHandler):
             self._send(json.dumps(workspace.os_overview({})).encode(), "application/json")
         elif u.path == "/api/health":
             return self._json(_dashboard_health())
+        elif u.path == "/api/ctf/report":
+            import ctfengine
+            rid = (parse_qs(u.query).get("id") or [""])[0].strip()
+            txt = ctfengine.read_report(rid)
+            if txt is None:
+                return self._send(b"report not found", "text/plain; charset=utf-8", 404)
+            safe_fn = re.sub(r"[^A-Za-z0-9_.-]+", "_", rid) or "ctf"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_fn}-report.md"')
+            self.send_header("Cache-Control", "no-store")
+            body_b = txt.encode("utf-8")
+            self.send_header("Content-Length", str(len(body_b)))
+            self.end_headers()
+            self.wfile.write(body_b)
+            return
         elif u.path == "/api/os/stream":
             import queue
             import security
@@ -1276,6 +1536,19 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path in STATIC:
             body, ok = web_asset(u.path[1:])
             self._send(body.encode(), STATIC[u.path] if ok else "text/html; charset=utf-8", 200 if ok else 503)
+        elif u.path.startswith("/fonts/") and u.path in PUBLIC:
+            try:
+                with open(os.path.join(WEB or "", "fonts", os.path.basename(u.path)), "rb") as fh:
+                    body = fh.read()
+            except OSError:                        # the page falls back to the system's typefaces
+                self._send(b"not found", "text/plain", 404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "font/woff2")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            self.end_headers()
+            self.wfile.write(body)
         elif u.path.startswith("/media/"):
             import images
             f = images.path_for(u.path[len("/media/"):])
@@ -1327,6 +1600,20 @@ class H(http.server.BaseHTTPRequestHandler):
                 body = fh.read()
             self.send_response(200)                # the address carries ?v=<wallpaper>, so it may be kept
             self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=604800")
+            self.end_headers()
+            self.wfile.write(body)
+        elif u.path == "/wall.webm":               # the same wallpaper moving, when the desktop's does
+            import workspace
+            f = workspace.wall_video()
+            if not f:
+                self._send(b"this wallpaper does not move", "text/plain", 404)
+                return
+            with open(f, "rb") as fh:
+                body = fh.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "video/webm")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "private, max-age=604800")
             self.end_headers()

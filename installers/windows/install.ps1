@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-AGX 4.0 native Windows 10/11 installer (no WSL required; preserves existing state/config).
+AGX native Windows 10/11 installer (no WSL required; preserves existing state/config).
 #>
 [CmdletBinding()]
 param(
@@ -79,7 +79,7 @@ Invoke-NativeChecked -Exe $venvPy -CmdArgs @((Join-Path $root "agx.py"), "diagno
 if ($CreateShortcut) {
     try {
         $desktop = [Environment]::GetFolderPath("Desktop")
-        $lnkPath = Join-Path $desktop "AGX 4.0.lnk"
+        $lnkPath = Join-Path $desktop "AGX.lnk"
         $wsh = New-Object -ComObject WScript.Shell
         $sc = $wsh.CreateShortcut($lnkPath)
         $sc.TargetPath = Join-Path $PSScriptRoot "agx.cmd"
@@ -92,4 +92,4 @@ if ($CreateShortcut) {
     }
 }
 
-Write-Host "[agx-win] AGX 4.0 Windows setup completed cleanly! Run installers\windows\agx.cmd up" -ForegroundColor Green
+Write-Host "[agx-win] AGX Windows setup completed cleanly! Run installers\windows\agx.cmd up" -ForegroundColor Green

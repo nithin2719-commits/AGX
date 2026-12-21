@@ -1,4 +1,4 @@
-# AGX 4.0 on Linux (Shared Guide)
+# AGX on Linux (Shared Guide)
 
 AGX supports **Arch Linux**, **Debian**, and **Ubuntu** through platform-aware adapters under `agx_env/platforms/`:
 - **Process Management (`agx_env/platforms/process.py`)**: Uses POSIX process groups (`start_new_session=True`, `os.killpg`) and `agx_env/core/locks.py` (`fcntl.flock` + PID liveness checks).

@@ -1,25 +1,58 @@
-# Installing AGX 4.0
+# Installing AGX
 
-AGX 4.0 provides dedicated, data-preserving installers across all five supported desktop/server platforms without overwriting existing user `config.env` or `state/` databases.
+You need Python 3.10 or newer and git. Nothing you already have is overwritten: keys (`config.env`), settings and chats
+stay as they are when an installer runs again.
 
-## Core Requirements
-- **Python**: `>= 3.10` (`python-venv` / standard library `venv`)
-- **Required runtime packages**: `rich >= 13.7`, `prompt-toolkit >= 3.0` (`requirements.txt`)
-- **Optional subsystems** (`requirements-optional.txt`):
-  - **Voice (STT/TTS)**: `faster-whisper`, `kokoro-onnx`, `soundfile`, `sounddevice` (`--with-voice` / `-WithVoice`)
-  - **Browser Automation**: `playwright`, `pillow` (`--with-browser` / `-WithBrowser`)
-  - **Desktop Companion HUD**: `pillow`, `pystray`, plus `uiautomation` on Windows 10/11 (`--with-desktop` / `-WithDesktop`)
-  - **Vector Search**: `chromadb`
-- **Local LLM Engine (optional)**: [Ollama](https://ollama.com/) — AGX 4.0 never auto-downloads large weights without user action.
+## Linux, in one command
 
-## Quick Start by Operating System
+```bash
+curl -fsSL https://raw.githubusercontent.com/nithin2719-commits/AGX/main/install.sh | bash
+```
 
-| Platform | Command | Guide |
+This puts AGX in `~/agx` (set `AGX_HOME` for another place), gets the terminal's packages, links the `agx` command, and
+installs a user service that starts the dashboard with your session. It needs no root and changes nothing outside your
+home folder. Tried on clean Arch, Debian 12 and Ubuntu 24.04 systems on 22 December 2026.
+
+## With the system packages too
+
+These installers use your package manager (they ask for your password) and can add the optional parts:
+
+| | Command | Guide |
 |---|---|---|
-| **Arch Linux** | `bash installers/arch/install.sh` | [ARCH.md](ARCH.md) |
-| **Debian 12 / 13** | `bash installers/debian/install.sh` | [DEBIAN.md](DEBIAN.md) |
-| **Ubuntu 22.04 / 24.04+** | `bash installers/ubuntu/install.sh` | [UBUNTU.md](UBUNTU.md) |
-| **Windows 10 / 11** | `.\installers\windows\setup.ps1` | [WINDOWS.md](WINDOWS.md) |
+| Arch Linux | `bash installers/arch/install.sh` | [ARCH.md](ARCH.md) |
+| Debian 12, 13 | `bash installers/debian/install.sh` | [DEBIAN.md](DEBIAN.md) |
+| Ubuntu 22.04, 24.04 and newer | `bash installers/ubuntu/install.sh` | [UBUNTU.md](UBUNTU.md) |
+| Windows 10, 11 | `.\installers\windows\setup.ps1` | [WINDOWS.md](WINDOWS.md) |
+
+| Option (Linux / Windows) | Adds |
+|---|---|
+| `--with-voice` / `-WithVoice` | listening and speaking |
+| `--with-browser` / `-WithBrowser` | a browser AGX can use |
+| `--with-desktop` / `-WithDesktop` | the small desktop display |
+
+[bubblewrap](https://github.com/containers/bubblewrap) is worth having on Linux: with it, commands and code run in a
+sandbox. The installers above add it.
+
+## The first model
+
+AGX needs one model to talk to. The quickest way is a free key:
+
+```bash
+agx key              # every provider, where to get its key, and which ones you have
+agx key nvidia       # paste one; it is hidden while you type and tried at once
+```
+
+[opencode](https://opencode.ai) and [Ollama](https://ollama.com) work without a key.
+
+## Check it
+
+```bash
+agx --version
+agx diagnose         # what works here and what is missing
+agx up               # then open http://localhost:8765
+```
+
+On Windows: `.\installers\windows\agx.cmd --version` and `.\installers\windows\diagnose.ps1`.
 
 ## Installing from a wheel (pip)
 
@@ -27,7 +60,7 @@ The installers above set up the full environment: systemd units or the process l
 
 ```bash
 python -m venv ~/.venvs/agx && . ~/.venvs/agx/bin/activate     # Windows: ~\.venvs\agx\Scripts\Activate.ps1
-pip install agx-4.0.0-py3-none-any.whl                          # or the .tar.gz source distribution
+pip install agx-4.3.0-py3-none-any.whl                          # or the .tar.gz source distribution
 agx --version
 agx up            # starts the dashboard on http://127.0.0.1:8765 (AGX_PORT changes the port)
 agx status
@@ -50,16 +83,13 @@ Verified on Linux: a wheel on Python 3.10 and the sdist on Python 3.14, each in 
 
 See [docs/PACKAGING.md](../PACKAGING.md) for how the packages are built and verified.
 
-## Verification After Install
+## Updating, and going back
+
+`agx upgrade` gets the newest version and restarts AGX (`--check` only looks). On Windows, `update.ps1` also makes a
+backup of the memory first. To make one yourself:
+
 ```bash
-./agx --version
-./agx diagnose
-```
-On Windows PowerShell / CMD:
-```powershell
-.\installers\windows\agx.cmd --version
-.\installers\windows\diagnose.ps1
+python3 -c "import memory_os; print(memory_os.backup_memory())"      # in the AGX folder
 ```
 
-## Safe Upgrades & Rollback
-All installers preserve `config.env`, `settings.json`, and `state/memory_os.db`. Before upgrading major versions, back up your memory DB using `python -c "import memory_os; print(memory_os.backup_memory())"` (or run `.\installers\windows\update.ps1` on Windows, which automatically backs up to `state/backups/`).
+To go back, `git log --oneline` lists the versions and `git switch --detach <version>` opens one.

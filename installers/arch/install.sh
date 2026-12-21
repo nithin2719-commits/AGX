@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AGX 4.0 Installer for Arch Linux (safe, idempotent, preserves existing user data/configs)
+# AGX Installer for Arch Linux (safe, idempotent, preserves existing user data/configs)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -113,5 +113,5 @@ else
 fi
 
 AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/agx.py" diagnose >/dev/null
-echo "[agx-arch] AGX 4.0 Arch installation verified cleanly."
+echo "[agx-arch] AGX Arch installation verified cleanly."
 echo "[agx-arch] Rollback guidance: backup $STATE_DIR before pulling new releases; restore with memory_os.restore_memory()."

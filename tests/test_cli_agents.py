@@ -1,6 +1,7 @@
 """Another command-line agent as a worker: registered by command, run in its own worktree as a real process,
 stopped like any worker, its changes returned as a branch."""
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -91,6 +92,7 @@ class CliAgents(unittest.TestCase):
         r = W.run_worker(self.repo, "anything", command=cli_agents.worker_command("ghost"))
         self.assertIn("was not found", r["error"])
 
+    @unittest.skipUnless(shutil.which("pgrep"), "looks for the processes with pgrep")
     def test_stop_ends_the_agent_and_what_it_started(self):
         self.register()
         cancel = threading.Event()

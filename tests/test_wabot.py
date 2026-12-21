@@ -2,6 +2,8 @@
 yes / always / no approval over text, who it answers, pairing, and the little
 formatting helpers. WhatsApp itself (the Node bridge) is never started."""
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -348,6 +350,41 @@ class QuickWords(Base):
             W.Chat("x@s.whatsapp.net").handle({"text": "lock"})
         self.assertEqual(ran, ["loginctl lock-session"])
         self.assertTrue(any("Locked" in t for _, t in self.texts))
+
+
+class BridgeFaults(unittest.TestCase):
+    """The Node helper's own safety net, tried without WhatsApp: its first lines are run, then a fault is thrown at them."""
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_a_refused_request_is_survived_a_real_fault_is_not_and_keys_are_never_logged(self):
+        with open(W.BRIDGE_JS, encoding="utf-8") as f:
+            src = f.read()
+        head = src[src.index("const clock = "):src.index("// Baileys wants a pino-shaped logger")]
+        with tempfile.TemporaryDirectory() as d:
+            def run(js):
+                p = os.path.join(d, "t.mjs")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(head + js)
+                return subprocess.run(["node", p], capture_output=True, text=True, timeout=20)
+            r = run("""for (let i = 0; i < 9; i++) Promise.reject(Object.assign(new Error('bad-request'), { isBoom: true }));
+                console.error('Session error:Error: Bad MAC', 'stack'); console.error('Session error:again');
+                console.info('Closing session:', { privKey: 'SECRET' }); setTimeout(() => emit({ alive: 1 }), 50);""")
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, '{"alive":1}'))
+            self.assertEqual(r.stderr.count("carried on after: bad-request"), 3)
+            self.assertEqual(r.stderr.count("could not be decrypted"), 1)
+            self.assertNotIn("SECRET", r.stderr + r.stdout)
+            self.assertEqual(run("setTimeout(() => { undefined.x; }, 5); setTimeout(() => {}, 2000);").returncode, 1)
+
+    def test_a_long_log_keeps_its_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "bridge.log")
+            with open(p, "w") as f:
+                f.write("".join(f"line {i}\n" for i in range(3000)))
+            W._trim_log(p, limit=5000, keep=300)
+            with open(p) as f:
+                kept = f.read().splitlines()
+        self.assertEqual(kept[-1], "line 2999")
+        self.assertLess(len(kept), 40)
+        self.assertTrue(all(k.startswith("line ") for k in kept))
 
 
 class FakeBridge:

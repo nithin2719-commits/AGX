@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agx"
-version = "4.2.0"
-description = "AGX 4.0 Cross-Platform Local-First AI Operating Environment"
+version = "4.3.0"
+description = "Your own AI assistant, on your own computer, running on free models"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -55,12 +55,16 @@ py-modules = [
     "agent",
     "agentsys",
     "agx",
+    "agxctf", "ctfnotes", "ctfquick",
     "agxtui",
     "agxui",
     "api",
     "browser",
     "checks",
     "crews",
+    "ctf",
+    "ctfagent",
+    "ctfengine",
     "dashboard",
     "fileanalyze",
     "hud",
@@ -109,4 +113,4 @@ include-package-data = false
 "agx_env.web" = "web"
 
 [tool.setuptools.package-data]
-"agx_env.web" = ["*.html", "*.css", "*.js"]
+"agx_env.web" = ["*.html", "*.css", "*.js", "fonts/*"]

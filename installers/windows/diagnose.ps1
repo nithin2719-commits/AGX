@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Print AGX 4.0 cross-platform & Windows 10/11 diagnostics cleanly.
+Print AGX cross-platform & Windows 10/11 diagnostics cleanly.
 #>
 [CmdletBinding()]
 param()

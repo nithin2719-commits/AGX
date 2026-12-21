@@ -1,4 +1,4 @@
-# AGX 4.0 on Ubuntu Linux
+# AGX on Ubuntu Linux
 
 ## Supported Releases
 - **Ubuntu 22.04 LTS (Jammy)** and **Ubuntu 24.04 LTS (Noble)**+.

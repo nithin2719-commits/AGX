@@ -1,6 +1,6 @@
-# AGX 4.0 on Windows 10 & Windows 11
+# AGX on Windows 10 & Windows 11
 
-AGX 4.0 runs **natively on Windows 10 and Windows 11** without requiring WSL. (WSL may optionally be used by developers inside Linux workflows, but core AGX AI reasoning, coding tools, memory, dashboard, TUI, voice, browser automation, and the floating desktop orb run natively on Win32.)
+AGX runs **natively on Windows 10 and Windows 11** without requiring WSL. (WSL may optionally be used by developers inside Linux workflows, but core AGX AI reasoning, coding tools, memory, dashboard, TUI, voice, browser automation, and the floating desktop orb run natively on Win32.)
 
 ## Installer Suite (`installers/windows/`)
 | Script | Purpose |

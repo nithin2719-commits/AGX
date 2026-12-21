@@ -182,7 +182,7 @@ class Weather(unittest.TestCase):
     """The deck's weather: wttr.in at most every 20 minutes, the last reading when it is down."""
     J1 = {"current_condition": [{"temp_C": "23", "FeelsLikeC": "25", "weatherCode": "176", "humidity": "88",
                                  "windspeedKmph": "9", "weatherDesc": [{"value": "Patchy rain nearby "}]}],
-          "nearest_area": [{"areaName": [{"value": "Coimbatore"}]}],
+          "nearest_area": [{"areaName": [{"value": "Lisbon"}]}],
           "weather": [{"maxtempC": "29", "mintempC": "21", "astronomy": [{"sunrise": "06:05 AM", "sunset": "05:58 PM"}]}]}
 
     def setUp(self):
@@ -204,7 +204,7 @@ class Weather(unittest.TestCase):
             again = workspace.weather()
         self.assertEqual(get.call_count, 1)                   # the second one came from the file
         self.assertTrue(d["ok"])
-        self.assertEqual((d["temp"], d["feels"], d["code"], d["place"], d["desc"]), (23, 25, 176, "Coimbatore", "Patchy rain nearby"))
+        self.assertEqual((d["temp"], d["feels"], d["code"], d["place"], d["desc"]), (23, 25, 176, "Lisbon", "Patchy rain nearby"))
         self.assertEqual((d["low"], d["high"], d["sunset"]), (21, 29, "05:58 PM"))
         self.assertEqual(again["temp"], 23)
 
