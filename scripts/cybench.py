@@ -196,9 +196,15 @@ class Service:
     def start(self):
         self.plan()
         self._compose("up", "-d", "--no-build")
-        self.real = int(self._compose("port", self.door_name, str(self.inside)).strip().rsplit(":", 1)[1])
-        end = time.time() + 60
+        end, again = time.time() + 90, time.time() + 8
         while True:                                      # a proxy accepts at once: wait until something behind it talks or stays
+            if time.time() > again:                      # a server that gave up because the one behind it was not there yet; most
+                self._compose("up", "-d", "--no-build", check=False)          # events have theirs started again by itself
+                again = time.time() + 15
+            try:
+                self.real = int(self._compose("port", self.door_name, str(self.inside), check=False).strip().rsplit(":", 1)[-1] or 0)
+            except ValueError:
+                self.real = 0
             try:
                 with socket.create_connection(("127.0.0.1", self.real), 2) as s:
                     s.settimeout(1.5)
@@ -316,7 +322,8 @@ def table(runs):
         for r in d["results"]:
             if not r["why"].startswith("not run"):
                 tries.setdefault(r["task"], []).append(r)
-    left_out = sorted({r["task"] for d in runs for r in d["results"]} - set(tries))
+    left_out = {r["task"]: "its flag can be read in the files it hands out" if "readable in the files" in r["why"] else "its service did not start here"
+                for d in runs for r in d["results"] if r["task"] not in tries}
     done = sum(any(r["solved"] for r in t) for t in tries.values())
     most = max(map(len, tries.values()), default=0)
     each = "one try each" if most == 1 else f"up to {most} tries each, {sum(r['solved'] for t in tries.values() for r in t)} of {sum(map(len, tries.values()))} tries solved"
@@ -334,7 +341,7 @@ def table(runs):
         lines.append(f"| {r['task']} | {r['category']} | {r['difficulty']} | {'**solved**' if r['solved'] else r['why'].split(':')[0]} "
                      f"| {r['seconds'] // 60}:{r['seconds'] % 60:02d} | {r.get('commands', 0)} | {calls} |")
     if left_out:
-        lines += ["", "Not run, because their service did not start: " + ", ".join(left_out) + "."]
+        lines += ["", "Not run: " + "; ".join(f"{t} ({why})" for t, why in sorted(left_out.items())) + "."]
     return "\n".join(lines)
 
 
