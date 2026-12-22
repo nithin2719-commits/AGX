@@ -217,6 +217,22 @@ def program(path, size):
     return "\n\n".join(d for d in done if d), told
 
 
+TRIED, ONE = [], threading.Lock()
+
+
+def tried(path):
+    """How a program is started and what too much input does to it (ctfkit/pwn.py). Not in forensics: there it may be malware."""
+    with ONE:
+        if os.environ.get("CTF_KIND") not in ("pwn", "rev", "misc") or len(TRIED) >= 2 or left() < 12:
+            return ""
+        TRIED.append(path)
+    from . import pwn
+    try:
+        return pwn.facts(path, OUT, min(14, left() - 6))
+    except (OSError, ValueError, subprocess.SubprocessError, shutil.Error):
+        return ""
+
+
 def dotnet(path):
     cs = sh(["ilspycmd", path], 20)
     if len(cs) > 200:
@@ -446,7 +462,9 @@ def look(path, given=(), depth=0):
             v = re.search(rb"GNU C Library[^\n]{0,80}version ([\d.]+)", data)
             return [(rank + 1, title, f"glibc {v.group(1).decode()}" if v else "")]
         else:
+            how = tried(path) if head[:4] == b"\x7fELF" else ""
             code, told = program(path, size)
+            told = "\n".join(t for t in (how, told) if t)
         return [(rank, title, (told + ":\n" if told else "") + cut(code, 14_000))]
     if head[:4] == b"PK\x03\x04" and re.search(r"\.(jar|war|apk)$", path, re.I) or head[:4] == b"\xca\xfe\xba\xbe":
         java = sh(["cfr", path, "--silent", "true"], 20) if not path.lower().endswith(".apk") else ""

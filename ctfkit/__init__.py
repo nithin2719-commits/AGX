@@ -21,12 +21,15 @@ usually go wrong (a prompt that never ends, a reconnect, the bit order of a Mers
     plain = crypto.padding_oracle(ct, ask)      # ask(list_of_cts) -> list of bools (good padding?)
     key = crypto.crack_token(io.ask_all, token) # a CBC token service, broken without knowing its words
 
+    from ctfkit import pwn
+    print(pwn.facts("./chal"))                  # how to start it, its protections, what overflows and where, format strings
+
 Everything here has tests in tests/test_ctfkit.py and was checked against real services and ciphers.
 `Stuck` is raised when no form of an attack passes the target's filter."""
-from . import crypto
+from . import crypto, pwn
 from .box import address
 from .jail import Stuck, pyjail
 from .net import Conn
 from .ssti import ssti, template_signs
 
-__all__ = ["Conn", "address", "pyjail", "ssti", "template_signs", "crypto", "Stuck"]
+__all__ = ["Conn", "address", "pyjail", "ssti", "template_signs", "crypto", "pwn", "Stuck"]

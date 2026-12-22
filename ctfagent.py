@@ -1217,7 +1217,7 @@ class Solve:
             return
         box = self.open_box(self.run.workspace, False)
         try:
-            rc, out, _ = box.run("$CTF_PY -m ctfkit.look " + " ".join(shlex.quote(n if n[:1] != "-" else "./" + n) for n in names), 45, self.stopped)
+            rc, out, _ = box.run(f"CTF_KIND={shlex.quote(self.run.bb.category)} $CTF_PY -m ctfkit.look " + " ".join(shlex.quote(n if n[:1] != "-" else "./" + n) for n in names), 45, self.stopped)
         finally:
             box.close()
         if rc == 0 and out.strip():
