@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agx"
+name = "agx-ai"          # "agx" belongs to someone else on PyPI; the command is still agx
 version = "4.3.0"
 description = "Your own AI assistant, on your own computer, running on free models"
 readme = "README.md"

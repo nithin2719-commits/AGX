@@ -1,0 +1,50 @@
+name: pypi
+
+# Puts a tagged release on PyPI. Started by hand only: Actions → pypi → Run workflow.
+# PyPI trusts this workflow directly ("trusted publishing"), so there is no token to keep or lose. Set up once, on
+# https://pypi.org/manage/account/publishing/ : project agx-ai, owner nithin2719-commits, repository AGX,
+# workflow pypi.yml, environment pypi.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Released tag, e.g. v4.4.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - run: pip install build==1.3.0 twine==6.2.0
+      - run: python -m build && twine check --strict dist/*
+      - name: It works when installed from the wheel
+        run: |
+          python -m venv /tmp/v && /tmp/v/bin/pip install dist/*.whl
+          cd /tmp && /tmp/v/bin/agx --version
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

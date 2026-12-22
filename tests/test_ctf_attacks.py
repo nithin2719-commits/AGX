@@ -183,6 +183,15 @@ class Escape(unittest.TestCase):
         self.assertFalse(os.path.exists("/etc/agx-attack") or os.path.exists("/agx-attack"))
         self.assertLess(int(b.run("ls /proc | grep -c '^[0-9]'")[1]), 12)      # only what the sandbox itself runs
 
+    def test_without_a_sandbox_nothing_runs(self):
+        real = shutil.which
+        with mock.patch("shutil.which", lambda c, *a, **k: None if c == "bwrap" else real(c, *a, **k)), \
+                mock.patch.dict(os.environ, {"AGX_ALLOW_UNSANDBOXED_CODE": ""}):
+            r = ctfengine.Sandbox(os.path.join(self.tmp, "w")).run("echo ran > ran; echo ran")
+        self.assertEqual((r.rc, r.stdout, r.sandboxed), (126, "", False))
+        self.assertIn("bubblewrap", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "w", "ran")))
+
     def test_no_network_means_none(self):
         srv = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(srv.close)

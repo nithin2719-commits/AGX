@@ -748,6 +748,10 @@ def ctf_venv_info() -> dict:
     }
 
 
+NO_SANDBOX = ("not run: commands of a challenge need the bubblewrap sandbox (Linux: install the package bubblewrap). "
+              "AGX_ALLOW_UNSANDBOXED_CODE=1 runs them unprotected.")
+
+
 class Sandbox:
     """Per-challenge isolated executor. Network is OFF by default (rev/crypto/
     forensics/local pwn); turn it on only for live web / remote pwn. Full output
@@ -771,6 +775,9 @@ class Sandbox:
             timeout: Optional[int] = None, stdin_data: str = "") -> ExecResult:
         if run_sandboxed_command is None:
             raise RuntimeError("AGX sandbox not importable")
+        if not shutil.which("bwrap") and os.environ.get("AGX_ALLOW_UNSANDBOXED_CODE") != "1":
+            # without it the command would run as you, with your files and keys in reach
+            return ExecResult(cmd=cmd, rc=126, stdout="", stderr=NO_SANDBOX, backend="none", sandboxed=False, timed_out=False, full_path="")
         net = self.allow_network if allow_network is None else allow_network
         to = self.timeout if timeout is None else timeout
         # Hard CPU-time cap inside the shell (wall-clock cap is `timeout` below);
