@@ -138,6 +138,27 @@ class VoiceUnitTests(unittest.TestCase):
         self.assertTrue(calls[0][2])
 
 
+class PlainWords(unittest.TestCase):
+    """What somebody hears or reads when they talk to AGX: one answer, and errors in plain words."""
+
+    def test_the_words_before_a_tool_are_not_said_twice(self):
+        for events, want in (
+                ([("model", "groq/m"), ("delta", "I'll set that up."), ("tool", {"name": "remind"}), ("tool_done", {}),
+                  ("delta", "I'll remind you "), ("delta", "at seven.")], "I'll remind you at seven."),
+                ([("model", "groq/m"), ("delta", "Setting it to 40."), ("tool", {"name": "computer"}), ("tool_done", {})], "Setting it to 40.")):
+            with patch.object(voice, "stream_fast", lambda *a, _e=events, **kw: iter(_e)):
+                self.assertEqual(voice.ask_fast([], "x")[0], want)
+
+    def test_a_refused_recording_is_explained(self):
+        import urllib.error
+        for code, said in ((400, "could not be read"), (401, "Models & keys"), (429, "used up for the moment"), (503, "HTTP 503")):
+            err = urllib.error.HTTPError("https://x", code, "no", {}, io.BytesIO(b'{"error":{"message":"could not process file"}}'))
+            with patch("urllib.request.urlopen", side_effect=err), self.assertRaises(RuntimeError) as e:
+                voice._multipart_audio_stt("https://x", "k", "whisper", b"RIFF", "a.wav", "audio/wav")
+            self.assertIn(said, str(e.exception))
+            self.assertNotIn("{", str(e.exception).split("HTTP 503")[0])
+
+
 if __name__ == "__main__":
     unittest.main()
 

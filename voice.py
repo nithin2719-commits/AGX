@@ -1463,7 +1463,10 @@ def _multipart_audio_stt(url, api_key, model, audio_bytes, filename, content_typ
             return (data.get("text") or "").strip()
     except urllib.error.HTTPError as e:
         msg = e.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError(f"STT HTTP {e.code}: {msg}") from e
+        plain = {400: "That recording could not be read. Please say it again.", 401: "The key for listening was refused. Check it under Models & keys.",
+                 403: "The key for listening was refused. Check it under Models & keys.", 413: "That recording is too long.",
+                 429: "The free listening time is used up for the moment. Try again in a minute."}.get(e.code)
+        raise RuntimeError(plain or f"Listening failed (HTTP {e.code}): {msg[:120]}") from e
 
 
 def _parse_host_port(spec, default_port=10300):
@@ -1725,7 +1728,7 @@ def transcribe_incremental(audio_bytes, partial=False, filename="audio.wav", con
             except RuntimeError as e:
                 last_err = e
                 continue
-        raise RuntimeError(f"Groq {last_err}" if str(last_err).startswith("STT HTTP") else str(last_err)) from last_err
+        raise last_err
 
     if errors:
         raise RuntimeError("No STT backend ready: " + "; ".join(errors))
@@ -2608,7 +2611,7 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
     if local_only:
         fast_order = ["ollama", "localai"]
     else:
-        fast_order = ["groq", "cerebras", "nvidia", "openrouter", "gemini", "opencode", "ollama", "localai"]
+        fast_order = ["groq", "cerebras", "nvidia", "kilo", "openrouter", "gemini", "opencode", "ollama", "localai"]
     for prov in fast_order:
         if _is_cancelled():
             yield "error", "voice turn interrupted"
@@ -2635,9 +2638,10 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
 
 
 def ask_fast(history, text, use_tools=True, approve=None, run_id=None, project=None, session_id=None):
-    """Run one voice turn against AGX tools/LLM and return (reply, provider, model)."""
+    """Run one voice turn against AGX tools/LLM and return (reply, provider, model). What a model says before it uses a
+    tool ("I'll set that up") is only the reply when nothing comes after it."""
     t0 = time.monotonic()
-    parts = []
+    parts, before = [], ""
     prov, model, err = "", "", ""
     for kind, val in stream_fast(history, text, use_tools=use_tools, approve=approve, run_id=run_id, project=project, session_id=session_id):
         if kind == "model" and isinstance(val, str):
@@ -2647,9 +2651,11 @@ def ask_fast(history, text, use_tools=True, approve=None, run_id=None, project=N
                 model = val
         elif kind == "delta":
             parts.append(val)
+        elif kind == "tool":
+            before, parts = "".join(parts).strip() or before, []
         elif kind == "error":
             err = val
-    reply = "".join(parts).strip()
+    reply = "".join(parts).strip() or before
     if not reply and err:
         raise RuntimeError(err)
     try:
