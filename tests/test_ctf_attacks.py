@@ -181,7 +181,7 @@ class Escape(unittest.TestCase):
         self.assertNotEqual(b.run("echo x > /usr/bin/agx-attack")[0], 0)
         b.run("echo x > /etc/agx-attack; echo x > /agx-attack")              # works in there, on a throwaway file system
         self.assertFalse(os.path.exists("/etc/agx-attack") or os.path.exists("/agx-attack"))
-        self.assertEqual(b.run("ps ax 2>/dev/null | grep -c systemd")[1].strip() or "0", "0")
+        self.assertLess(int(b.run("ls /proc | grep -c '^[0-9]'")[1]), 12)      # only what the sandbox itself runs
 
     def test_no_network_means_none(self):
         srv = socket.create_server(("127.0.0.1", 0))

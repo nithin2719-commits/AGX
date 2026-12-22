@@ -364,6 +364,34 @@ class Runs(unittest.TestCase):
         self.assertIsNone(rc)
         self.assertIn("tick", box.run(f"cat {log}")[1])
 
+    def test_a_flag_worked_out_by_hand_is_proven_in_a_clean_sandbox(self):
+        path = os.path.join(self.tmp.name, "chal.txt")
+        with open(path, "w") as fh:
+            fh.write("user@tS_u0y_ll1w{BTH and NG5kX3kwdVJfR3IwdU5kISF9")
+        run = self.chal(files=[path], description="find it")
+        run.ingest()
+        ctfagent.remember(run)
+        s = ctfagent.Solve(run, lanes=1)
+        with open(path) as fh:
+            s.judge.handout = fh.read()
+        s.task = "t"
+        lane = ctfagent.Lane(s, 0, 0)
+        self.addCleanup(lane.box.close)
+        flag = "HTB{w1ll_y0u_St4nd_y0uR_Gr0uNd!!}"
+        lane.tool("python", json.dumps({"code": f"open('note','w').write('{flag}'); print('{flag}')"}))
+        go = lambda proof="", f=flag: lane.tool("submit_flag", json.dumps({"flag": f, "how": "h", "proof": proof}))
+        self.assertIn("`proof`", go())
+        self.assertIn("written in it", go(f"print('{flag}')"))
+        self.assertIn("written in it", go("print('HTB{w1ll_y0u_'+'St4nd_y0uR_'+'Gr0uNd!!}')"))
+        self.assertIn("written in it", go(f"print(bytes.fromhex('{flag.encode().hex()}').decode())"))
+        self.assertIn("written in it", go(f"print(bytes({list(flag.encode())}).decode())"))
+        self.assertIn("did not print", go("print(open('note').read())"))                    # what it wrote before is not there
+        good = ("import re,base64; t=open('chal.txt').read(); a,b=re.search(r'@(\\S+) and (\\S+)',t).groups()\n"
+                "print(a[::-1]+base64.b64decode(b).decode())").replace("\\\\", "\\")
+        self.assertIn("did not print", go(good, "HTB{something_else_entirely}"))
+        self.assertEqual(go(good), "confirmed")
+        self.assertEqual(s.flag, flag)
+
     def test_a_sealed_solver_reaches_its_service_and_nothing_else(self):
         import socket
         import threading
