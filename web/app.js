@@ -11,7 +11,7 @@ const HDR = {'Content-Type': 'application/json', 'X-AGX-Token': TOKEN};
 const AGENTS = ['claude', 'agy'];
 const NAME = {claude: 'Claude', agy: 'agy'};
 const STATE = {working: 'Working', idle: 'Idle', done: 'Done', nocommit: 'No commit',
-  stopped: 'Stopped', error: 'Error', waiting: 'Waiting for the project'};
+  stopped: 'Stopped', error: 'Error', waiting: 'Waiting for the project', limit: 'Plan used up', stuck: 'Needs you'};
 const WIDE = matchMedia('(min-width: 961px)');
 
 let DATA = [], MODELS = {}, SET = {}, CYCLE = null, BUSY = false, TICKING = false, LOADED = false;
@@ -318,10 +318,10 @@ function renderCrew() {
   setHTML($('#crewagents'), AGENTS.map(a => {
     const n = agentNow(a), on = n.on.length > 0, s = n.last && n.last.s;
     const bad = s && (s.state === 'error' || s.state === 'nocommit');
-    const pill = on ? ['ok', 'Working'] : bad ? ['bad', STATE[s.state]] : ['', s ? (STATE[s.state] || s.state) : 'Never run'];
+    const pill = on ? ['ok', 'Working'] : bad ? ['bad', STATE[s.state]] : s && (s.state === 'limit' || s.state === 'stuck') ? ['warn', STATE[s.state]] : ['', s ? (STATE[s.state] || s.state) : 'Never run'];
     const task = on ? n.on.map(p => `${p.name}: ${p.agents[a].task || 'working'}`).join(' · ')
       : s ? (s.task || '—') : 'Has not run yet.';
-    if (!on && modelGone(a)) {             // it says so itself, once a run, in a log nobody reads
+    if (!on && modelGone(a) && !(s && s.note)) {             // it says so itself, once a run, in a log nobody reads
       return `<div class="acard">
       <div class="acard-h">${av(a, false)}<b class="t-${a}">${NAME[a]}</b><span class="pill bad">Cannot start</span></div>
       <p class="acard-task">Its model <code>${esc(SET['model_' + a])}</code> is gone, so it cannot run.</p>
@@ -330,7 +330,7 @@ function renderCrew() {
     return `<div class="acard${on ? ' on' : ''}">
       <div class="acard-h">${av(a, on)}<b class="t-${a}">${NAME[a]}</b><span class="pill ${pill[0]}">${esc(pill[1])}</span></div>
       <p class="acard-task">${taskText(task)}</p>
-      <p class="acard-meta">${esc(modelName(a))}${n.last ? ` · last in ${esc(n.last.p)} ${esc(ago(n.last.s.updated))}` : ''}</p></div>`;
+      <p class="acard-meta">${esc((s && s.note) || modelName(a))}${n.last ? ` · last in ${esc(n.last.p)} ${esc(ago(n.last.s.updated))}` : ''}</p></div>`;
   }).join(''));
   renderQueue(); renderFeed();
 }

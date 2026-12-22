@@ -86,6 +86,11 @@ class OneColumn(H.DashboardCase):
         text = pg.evaluate(show, False)
         self.assertNotIn("Cannot start", text)
         self.assertIn("New (High)", text)
+        text = pg.evaluate("""() => { Object.assign(DATA[0].agents.agy, {state: 'limit', task: 'its plan is used up until 23 Dec 22:50', note: 'model old-name is gone, it ran on its default'});
+            SET.model_agy = 'old-name'; renderCrew(); return document.querySelector('#crewagents').innerText; }""")
+        self.assertIn("Plan used up", text)
+        self.assertIn("it ran on its default", text)                       # it helped itself, so nothing is broken
+        self.assertNotIn("Cannot start", text)
         ctx.close()
 
     def test_a_task_reads_like_a_sentence(self):

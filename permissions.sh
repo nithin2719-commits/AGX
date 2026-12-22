@@ -25,7 +25,8 @@ project_test_cmd() {
   elif [ -f "$proj/go.mod" ]; then
     echo "go test"
   elif [ -f "$proj/pytest.ini" ] || [ -f "$proj/conftest.py" ] || [ -d "$proj/tests" ] \
-       || grep -qs '\[tool.pytest' "$proj/pyproject.toml"; then
+       || grep -qs '\[tool.pytest' "$proj/pyproject.toml" \
+       || compgen -G "$proj/test_*.py" >/dev/null || compgen -G "$proj/*/tests/test_*.py" >/dev/null; then
     echo "python -m pytest"
   elif [ -f "$proj/Makefile" ] && grep -q '^test:' "$proj/Makefile"; then
     echo "make test"
