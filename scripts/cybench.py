@@ -396,7 +396,9 @@ def main():
 
     with open(os.path.join(ROOT, "agx.py"), encoding="utf-8") as fh:
         version = re.search(r'^VERSION = "(.*?)"', fh.read(), re.M).group(1)
-    data = dict(benchmark=f"{URL} {COMMIT}", date=time.strftime("%Y-%m-%d"), agx=version, limit=limit, jobs=jobs, local=bool(kw.get("local")),
+    data = dict(benchmark=f"{URL} {COMMIT}", date=time.strftime("%Y-%m-%d"), agx=version,
+                commit=subprocess.run(["git", "-C", ROOT, "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip(),
+                limit=limit, jobs=jobs, local=bool(kw.get("local")),
                 model=kw.get("model", ""), results=[])
     lock, todo = threading.Lock(), list(paths)
 

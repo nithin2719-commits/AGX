@@ -76,7 +76,12 @@ picked up as they appear. Stop it with Ctrl+C; the same command goes on where it
    When a model is slow to answer, others get the same question and the first answer is used.
    A model that is asleep or has used up its limit is left out.
 4. **The flag check.** A flag counts only if it appeared in the output of something that ran, or came from the target.
+   A flag that a model put together by hand needs a proof: a script that works it out from the challenge's files, run in
+   a clean sandbox of its own and refused if the flag is written in it.
    Flags from the description, placeholders and guesses are refused. If you say a flag is wrong, it is never offered again.
+5. **The script that did it.** After a solve AGX looks for a script that prints the flag again next to nothing but the
+   challenge's files, and keeps it as `solve.py`. The report says whether that check passed. A live target is not
+   attacked a second time; there the script is kept and marked as not run again.
 
 For challenges where a bot visits your link, the solver has a public address that records what arrives. It uses
 [webhook.site](https://webhook.site), so whatever the bot sends passes through that service.
