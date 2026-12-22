@@ -109,10 +109,9 @@ if [ -f "$DIR/config.env" ] && grep -q '_API_KEY=\|_TOKEN=' "$DIR/config.env"; t
 elif [ -n "${FREE:-}" ] || command -v ollama >/dev/null 2>&1; then
   ok "no API key needed to start; a free one adds faster models:  agx key nvidia"
 else
-  warn "one thing left: AGX needs a model to talk to. A free key takes a minute:"
-  hint "agx key nvidia      from build.nvidia.com (quick chat models and FLUX pictures)"
+  ok "no API key needed to start: AGX uses free models that everybody shares, which may keep what you send"
+  hint "agx key nvidia      your own free key from build.nvidia.com (more models, and FLUX pictures)"
   hint "agx key groq        from console.groq.com (the fastest answers)"
-  hint "Without a key: opencode (curl -fsSL https://opencode.ai/install | bash) or Ollama"
 fi
 
 echo

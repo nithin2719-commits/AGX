@@ -71,6 +71,7 @@ def state():
             "tasks": tasks, "models": choices(), "images": images.engines(),
             "aspects": list(images.ASPECTS), "image_count": len(images.gallery(100000)),
             "setup": not providers.is_offline() and bool(providers.first_steps()),        # nothing to talk to yet: the page says what to do
+            "guest": providers.guest(),                                                     # only models that everybody shares
             "dir": tilde(providers.BASE), "token_file": tilde(os.path.join(providers.STATE, "token"))}
 
 

@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`scripts/cybench.py`** runs the solver on Cybench, a public benchmark, sealed off from the internet.
 - **Reminders**: "remind me tomorrow at 7pm to call the dentist", by typing, by voice or from the phone. One-time, weekly and monthly.
 - **`agx pc`**: this computer's readings and controls from the shell, with a time if you like (`agx pc shutdown 30m`, `agx pc cancel`).
+- **No key needed any more**: with nothing set up, chat, tools and the CTF solver use free models on Kilo's gateway (200 requests an hour, and they may keep what you send; the page says so). Your own keys and local models still come first.
 - **Tools of your own in the API**: programs can send `tools` to `/v1/chat/completions` and get the model's calls back, so a coding tool such as opencode can run on AGX's free models.
 - **A container**: `Dockerfile` and [docs/DOCKER.md](docs/DOCKER.md).
 - **Six more free picture engines** (FLUX.2 dev, Qwen-Image, Z-Image, Stable Diffusion 3.5, Krea, HiDream), none of which needs a key.

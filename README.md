@@ -20,7 +20,7 @@ One assistant in the browser, in the terminal and on your phone.
 
 <br>
 
-AGX is one program that you run yourself. It knows 14 places to get a language model, most of them with a free tier, asks the best one that is answering right now, and moves on to the next when a limit is hit. Your chats, files and settings stay in one folder on your computer, whichever way you talk to it.
+AGX is one program that you run yourself. It knows 15 places to get a language model, most of them with a free tier and two without any key, asks the best one that is answering right now, and moves on to the next when a limit is hit. Your chats, files and settings stay in one folder on your computer, whichever way you talk to it.
 
 <img src="docs/assets/shots/terminal.webp" alt="A terminal recording: AGX opens, writes primes.py, runs it and shows the result, then solves a small CTF challenge and shows the flag" width="100%">
 
@@ -32,9 +32,9 @@ AGX is one program that you run yourself. It knows 14 places to get a language m
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nithin2719-commits/AGX/main/install.sh | bash
-agx key nvidia     # paste a free key from build.nvidia.com; it is tried at once
 agx up             # the dashboard, at http://localhost:8765
 agx                # the same assistant in your terminal
+agx key nvidia     # optional: your own free key, for more and faster models
 ```
 
 The installer puts AGX in `~/agx`, needs no root, and says what is still missing. Run it again any time.
@@ -51,14 +51,14 @@ git clone https://github.com/nithin2719-commits/AGX.git $HOME\agx; cd $HOME\agx
 <summary><b>Keys, or no key at all</b></summary>
 <br>
 
-One free key is enough. `agx key` lists every provider, where to get its key and which ones you have.
+**AGX works without a key**: chat, tools and the CTF solver use free models that everybody shares, up to 200 requests an hour. They run on trial terms, so [what you send may be kept](docs/PROVIDER-TERMS.md): nothing private there. One free key of your own is enough to change that, and gives you more. `agx key` lists every provider, where to get its key and which ones you have.
 
 | | Good for |
 |---|---|
 | [NVIDIA](https://build.nvidia.com) | the best place to start: strong chat, coding and vision models, and FLUX pictures |
 | [Groq](https://console.groq.com/keys) | the quickest answers, which voice benefits from most |
 | [Gemini](https://aistudio.google.com/apikey), [OpenRouter](https://openrouter.ai/keys), [GitHub Models](https://github.com/settings/personal-access-tokens/new), [Hugging Face](https://huggingface.co/settings/tokens), [Cerebras](https://cloud.cerebras.ai), [Mistral](https://console.mistral.ai/api-keys), Z.ai, ChatAnywhere | more models to fall back on |
-| [opencode](https://opencode.ai) or [Ollama](https://ollama.com) | working without any key: free hosted models, or models on your own graphics card |
+| [opencode](https://opencode.ai) or [Ollama](https://ollama.com) | more without a key: other free hosted models, or models on your own graphics card |
 
 Free tiers have limits and change often. When one says no, AGX rests it and asks the next.
 
@@ -178,7 +178,7 @@ flowchart LR
     F["ctfagent.py<br>CTF solver"] --> R
     D --> F
     C --> S["Policy and sandbox<br>agx_env/core · platforms"]
-    C --> R["providers.py<br>14 providers, best one first"]
+    C --> R["providers.py<br>15 providers, best one first"]
     R --> M["Free cloud models"]
     R --> L["Ollama on your GPU"]
 ```

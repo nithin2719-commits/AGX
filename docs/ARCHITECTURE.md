@@ -86,7 +86,7 @@ AGX is an operations system and unified interface for coding agents and free AI 
 |   GitHub, Hugging Face, Gemini,       |    | * latency.json (EMA TTFT measurements)              |
 |   Z.ai, Groq, Cerebras, Mistral,      |    | * model-rest.json (model error backoffs)            |
 |   ChatAnywhere                        |    | * provider-rest.json (provider 429/auth backoffs)   |
-| * Anonymous Cloud: OVHcloud           |    | * images/ (image binaries + JSON sidecars)          |
+| * Anonymous Cloud: Kilo, OVHcloud     |    | * images/ (image binaries + JSON sidecars)          |
 | * Local Daemon: Ollama (:11434)       |    | * cli-chats/ (persisted terminal sessions)          |
 | * CLI Runner: opencode (sandboxed)    |    | * opencode-chat.json, opencode.json, etc.           |
 +---------------------------------------+    +-----------------------------------------------------+
@@ -132,10 +132,10 @@ All three front ends share `providers.py` for model selection and execution, `im
 
 ### Provider registry (`PROVIDERS`)
 
-The `PROVIDERS` dictionary defines 13 provider configurations covering four execution types:
+The `PROVIDERS` dictionary defines 15 provider configurations covering four execution types:
 - **Free cloud tiers requiring an API key**: `nvidia` (NVIDIA NIM), `openrouter` (OpenRouter `:free` models), `github` (GitHub Models via personal access token), `huggingface` (Hugging Face router), `gemini` (Google AI Studio), `zai` (Zhipu GLM), `groq` (GroqCloud), `cerebras` (Cerebras Cloud), `mistral` (Mistral experiment tier), and `chatanywhere` (free proxy).
-- **Anonymous cloud endpoint**: `ovh` (OVHcloud AI Endpoints, requires no key, `anon: True`).
-- **Local daemon**: `ollama` (connects to local Ollama instance on `127.0.0.1:11434`, `local: True`).
+- **Cloud endpoints without a key** (`anon: True`): `kilo` (Kilo's gateway, 200 requests an hour, enough to work with) and `ovh` (OVHcloud AI Endpoints, a handful of requests).
+- **Local servers** (`local: True`): `ollama` on `127.0.0.1:11434` and `localai` on `127.0.0.1:8080`.
 - **CLI-driven provider**: `opencode` (runs OpenCode Zen free models locally via subprocess, `cli: True`).
 
 API keys are loaded from `config.env` by `load_config()` without shell evaluation. Environment variables already present take precedence.
@@ -148,9 +148,9 @@ Models are categorized into three capability tiers:
 - `vision`: Multimodal models capable of ingesting base64 image inputs.
 
 Each tier maintains a prioritized search order across providers in `ORDER`:
-- `ORDER["big"]`: `["nvidia", "opencode", "openrouter", "github", "gemini", "huggingface", "zai", "mistral", "chatanywhere", "groq", "cerebras", "ovh", "ollama"]`.
-- `ORDER["small"]`: `["groq", "cerebras", "nvidia", "gemini", "github", "opencode", "openrouter", "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama"]`.
-- `ORDER["vision"]`: `["ollama", "nvidia", "gemini", "opencode", "github", "huggingface", "ovh", "zai", "openrouter", "groq", "mistral"]`.
+- `ORDER["big"]`: `["nvidia", "groq", "cerebras", "kilo", "opencode", "openrouter", "github", "gemini", "huggingface", "zai", "mistral", "chatanywhere", "ovh", "ollama", "localai"]`.
+- `ORDER["small"]`: `["groq", "cerebras", "nvidia", "gemini", "github", "kilo", "opencode", "openrouter", "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama", "localai"]`.
+- `ORDER["vision"]`: `["nvidia", "ollama", "localai", "gemini", "kilo", "opencode", "github", "huggingface", "ovh", "zai", "openrouter", "groq", "mistral"]`.
 
 ### Task-based recommendations (`RECOMMEND`)
 

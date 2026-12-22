@@ -843,7 +843,12 @@ async function wsRefresh() {
 }
 function renderWsState() {
   const s = WS.state;
-  $('#firstrun').hidden = !s.setup;
+  const guest = !s.setup && s.guest && !CHATS.length;         // before the first chat: what goes out, and to whom
+  $('#firstrun').hidden = !s.setup && !guest;
+  setText($('#firstrun span'), guest ? 'Ready, no key needed. The shared free models may keep what you type.'
+    : 'One step left: AGX needs a model to talk to. A free key takes a minute.');
+  setText($('#firstrun button'), guest ? 'Use my own key' : 'Add a key');
+  $('#firstrun button').classList.toggle('primary', !guest);
   setHTML($('#tiers'), ['small', 'big', 'vision'].map(t => {
     const v = s.tiers[t] || {};
     return `<div><span>${t[0].toUpperCase() + t.slice(1)}</span>${v.provider
@@ -1785,7 +1790,7 @@ async function wsSend() {
   } else if (!got) {
     pending.content = unreachable()
       ? 'Can’t reach AGX right now. Check that it is running, then press Regenerate to send this again.'
-      : WS.state && WS.state.setup ? 'AGX has no model to talk to yet. Add a free key in Settings, under Providers: NVIDIA (build.nvidia.com) or Groq (console.groq.com). opencode and Ollama work without one.'
+      : WS.state && WS.state.setup ? 'AGX has no model it can use right now. Add a free key in Settings, under Providers: NVIDIA (build.nvidia.com) or Groq (console.groq.com). opencode and Ollama work without one.'
       : 'No model could answer just now. Give it another go, or switch models under Models & keys.';
     pending.err = true;
   }

@@ -1,5 +1,5 @@
 """Starts the dashboard as a new user has it: no key, no opencode, no local model, and no way out to the network.
-Test use only."""
+AGX_TEST_SHARED=1: the free models that need no key can be reached. Test use only."""
 import os
 import runpy
 import sys
@@ -18,6 +18,9 @@ def refuse(*a, **kw):
 
 
 urllib.request.urlopen = refuse
+if os.environ.get("AGX_TEST_SHARED"):
+    real = providers.models
+    providers.models = lambda prov, refresh=False: ["nvidia/nemotron-3-ultra-550b-a55b:free"] if prov == "kilo" else real(prov, refresh)
 providers.key_for = lambda prov: ""
 providers.opencode_bin = lambda: None
 providers.ollama_up = providers.localai_up = lambda *a, **kw: False

@@ -303,11 +303,11 @@ AGX machine, so you can start in one and continue in the other.
 ## Models
 
 The assistant needs a model that can call tools. AGX tested the free tiers and
-uses, fastest first: Nemotron 3 Ultra and Super on NVIDIA NIM, gpt-oss-120b and
-Mistral Small on OVHcloud, gpt-oss-20b on NVIDIA, Nemotron 3 Ultra and North
-Mini Code on OpenRouter, and Llama 3.3 70B on OVHcloud. If one fails or is
-slow, the next answers. Questions with a picture go to a vision model as a
-plain chat.
+asks, best first: gpt-oss-120b on Groq or Cerebras, Nemotron 3 Ultra and
+Nemotron 3.5 Super VL on NVIDIA, the same two on Kilo (no key needed), then
+smaller ones on NVIDIA, Groq, OpenRouter and OVHcloud. If one fails or is slow,
+the next answers. Questions with a picture go to a vision model as a plain
+chat.
 
 ## Turning it off
 

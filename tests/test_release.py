@@ -6,7 +6,7 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(HERE, "scripts"))
+sys.path[:0] = [os.path.join(HERE, "scripts"), HERE]
 
 import release_notes
 
@@ -25,6 +25,25 @@ class Notes(unittest.TestCase):
             version = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M).group(1)
         with open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8") as f:
             self.assertTrue(release_notes.notes(version, f.read()), f"CHANGELOG.md needs a [{version}] section")
+
+
+class Docs(unittest.TestCase):
+    """What the guides say about the providers is what the code does."""
+
+    def test_the_provider_order_and_count(self):
+        import json
+        import providers
+        own = [p for p, c in providers.PROVIDERS.items() if not c.get("custom")]
+        text = {}
+        for name in ("README.md", "docs/ARCHITECTURE.md", "docs/MODELS.md"):
+            with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+                text[name] = fh.read()
+        self.assertIn(f"It knows {len(own)} places", text["README.md"])
+        self.assertIn(f"defines {len(own)} provider", text["docs/ARCHITECTURE.md"])
+        shown = re.sub(r"\s+", " ", text["docs/MODELS.md"])
+        for tier, order in providers.ORDER.items():
+            self.assertIn(f'`ORDER["{tier}"]`: `{json.dumps(order)}`', text["docs/ARCHITECTURE.md"])
+            self.assertIn(f'"{tier}": [ ' + ", ".join(json.dumps(p) for p in order) + ", ]", shown)
 
 
 if __name__ == "__main__":

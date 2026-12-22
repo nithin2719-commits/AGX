@@ -65,6 +65,17 @@ The `PROVIDERS` dictionary in `providers.py` registers 13 model providers.
   - `small`: Matches GPT-4o Mini and GPT-3.5 Turbo.
   - `vision`: Matches GPT-4o Mini.
 
+### Kilo (free)
+
+- **Free offering**: Kilo's gateway answers its `:free` models without an account, up to 200 requests an hour for each internet address ([its own pages](https://kilo.ai/docs/gateway/usage-and-billing), read 23 December 2026). This is what AGX talks to when nothing is set up. The models are Nemotron 3 Ultra, Nemotron 3.5 Super VL and Lightning; tool calls came back in one to two seconds when we tried them.
+- **What happens to what you send**: These models run on trial terms. Kilo says not to send personal or confidential data, and that NVIDIA logs the use to improve its products. The page tells a new user the same in one line. Your own key, or a model on your own computer, comes first as soon as there is one.
+- **Key required**: No.
+- **Environment variable**: None.
+- **Tier patterns in plain words**:
+  - `big`: Matches Nemotron 3 Ultra and Nemotron 3.5 Super VL, then Kilo's own choice of a free model.
+  - `small`: Matches Nemotron 3.5 Lightning and Solar Mini, then Kilo's own choice.
+  - `vision`: Matches Nemotron 3.5 Super VL and Nemotron 3 Nano Omni.
+
 ### OVHcloud (free)
 
 - **Free offering**: Completely free and anonymous European public AI endpoints (`anon: True`). Hosts open models including Qwen 3.5 397B, Qwen 3 Coder 30B, Meta Llama 3.3 70B, gpt-oss 120B and 20B, and Qwen 2.5 VL 72B. The service requires no authentication, but response times can be slow.
@@ -172,26 +183,26 @@ The `ORDER` dictionary defines the sequence in which ready providers are evaluat
 ```python
 ORDER = {
     "big": [
-        "nvidia", "opencode", "openrouter", "github", "gemini",
-        "huggingface", "zai", "mistral", "chatanywhere", "groq",
-        "cerebras", "ovh", "ollama",
+        "nvidia", "groq", "cerebras", "kilo", "opencode",
+        "openrouter", "github", "gemini", "huggingface", "zai",
+        "mistral", "chatanywhere", "ovh", "ollama", "localai",
     ],
     "small": [
         "groq", "cerebras", "nvidia", "gemini", "github",
-        "opencode", "openrouter", "huggingface", "mistral", "zai",
-        "chatanywhere", "ovh", "ollama",
+        "kilo", "opencode", "openrouter", "huggingface", "mistral",
+        "zai", "chatanywhere", "ovh", "ollama", "localai",
     ],
     "vision": [
-        "ollama", "nvidia", "gemini", "opencode", "github",
-        "huggingface", "ovh", "zai", "openrouter", "groq",
-        "mistral",
+        "nvidia", "ollama", "localai", "gemini", "kilo",
+        "opencode", "github", "huggingface", "ovh", "zai",
+        "openrouter", "groq", "mistral",
     ],
 }
 ```
 
-- For `big` work, priority is given to the strongest free models (NVIDIA NIM, OpenCode Zen, OpenRouter, GitHub Models).
+- For `big` work, priority is given to the strongest free models (NVIDIA NIM, Groq, Cerebras), then to the ones that need no key.
 - For `small` work, priority shifts to the fastest responding providers (Groq, Cerebras, NVIDIA NIM).
-- For `vision` work, local execution via Ollama is evaluated first so images stay on the host machine when a local vision model is installed.
+- For `vision` work, NVIDIA is asked first (about 2 seconds, against 30 for a local vision model) and a model on this computer second. Pick an Ollama model by name to keep a picture here.
 
 ### Work-specific task recommendations
 

@@ -284,12 +284,12 @@ When an HTTP 402 occurs:
    if not ready(prov) or cooling(prov):
        continue
    ```
-3. AGX automatically routes requests to the next ready provider in the tier hierarchy (such as NVIDIA NIM, OpenCode Zen, OVHcloud, or local Ollama).
+3. AGX automatically routes requests to the next ready provider in the tier hierarchy (such as NVIDIA NIM, Kilo, OpenCode Zen, or local Ollama).
 
 #### How to fix it
 
 - For OpenRouter: ensure your model selection targets free models (`:free`), or add credits to your OpenRouter account.
-- For Hugging Face: wait for your monthly quota reset, configure an alternative provider in `config.env`, or rely on no-key providers (OpenCode Zen, OVHcloud, Pollinations).
+- For Hugging Face: wait for your monthly quota reset, configure an alternative provider in `config.env`, or rely on the providers that need no key (Kilo, OpenCode Zen, OVHcloud, Pollinations).
 
 ### OpenCode Zen models take 5 to 10 seconds to start
 

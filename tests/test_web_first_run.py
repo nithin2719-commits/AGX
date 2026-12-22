@@ -34,5 +34,22 @@ class FirstRun(DashboardCase):
         self.assertIn("error", label)
 
 
+@unittest.skipIf(NO_BROWSER, "needs Playwright and Chromium")
+class Guest(DashboardCase):
+    DASHBOARD_SCRIPT = FirstRun.DASHBOARD_SCRIPT
+    DASHBOARD_ENV = {"AGX_TEST_SHARED": "1"}
+
+    def test_it_says_that_it_works_and_what_the_shared_models_may_do(self):
+        pg = self.page(still=True)
+        self.opened(pg)
+        pg.wait_for_selector("#firstrun:not([hidden])", timeout=15000)
+        said = pg.inner_text("#firstrun")
+        self.assertIn("no key needed", said)
+        self.assertIn("may keep what you type", said)
+        self.assertLess(pg.evaluate("$('#firstrun span').getClientRects().length"), 2)
+        pg.click("#firstrun button")
+        pg.wait_for_function("document.activeElement.matches('#provs details[open] input[type=password]')")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -513,6 +513,7 @@ Reports the current operational readiness of all configured providers, tier mapp
     "github": true,
     "huggingface": false,
     "chatanywhere": false,
+    "kilo": true,
     "ovh": true,
     "gemini": false,
     "zai": false,
@@ -542,7 +543,7 @@ Reports the current operational readiness of all configured providers, tier mapp
 }
 ```
 
-- `providers`: Boolean readiness flag for each provider. Local Ollama checks server connectivity; cloud providers check if their API key is set; anonymous providers (such as OVHcloud) return `true`.
+- `providers`: Boolean readiness flag for each provider. Local Ollama checks server connectivity; cloud providers check if their API key is set; providers that need no key (Kilo, OVHcloud) return `true`.
 - `tiers`: The currently resolved `<provider>/<model>` selected for each tier.
 - `images`: Readiness status for each engine (engine is configured with credentials and not currently cooling down or resting).
 
