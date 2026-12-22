@@ -94,12 +94,15 @@ pipe, redirect, `&&` or `$(…)` in it. Commands get no keyboard, so nothing
 interactive runs (`sudo` cannot prompt for a password). This is off by default;
 it stays off until you run the command above.
 
-Power actions use systemd, which needs no password here: "shut down" →
-`systemctl poweroff`, "restart" → `systemctl reboot`, "sleep" →
-`systemctl suspend`, "lock" → `hyprlock`. Plain `sudo`/`shutdown` will not work
-(sudo cannot prompt). **Turning the computer *on* from WhatsApp is not possible**
-— when it is off, nothing is running to receive your message; that needs
-Wake-on-LAN from another always-on device.
+Locking and power do not go through a shell command at all: "lock my laptop",
+"shut down in ten minutes" and "restart" use the computer's own controls. The
+lock screen is started so that it stays when the bot moves on, and AGX says
+"Locked" only after the screen really is. Shutting down, restarting and sleeping
+wait for your *yes*, now or later; *cancel* takes back what was planned. AGX
+cannot unlock the screen: that takes your password, at the computer. **Turning
+the computer *on* from WhatsApp is not possible** — when it is off, nothing is
+running to receive your message; that needs Wake-on-LAN from another always-on
+device.
 
 #### Skipping the confirmation (auto-run)
 
@@ -121,7 +124,7 @@ only matters while commands are on.
 
 | Send | Does |
 |---|---|
-| any message | a reply from the assistant with its tools; the tools it used are listed under the answer |
+| any message | a reply from the assistant with its tools; commands it ran on the computer are named under the answer |
 | `!uptime` / `!systemctl poweroff` | runs that shell command **directly, with no AI round-trip** — the fast path (still gated by commands on / your yes-no unless auto-run is on) |
 | a **photo** (with a question as the caption) | a vision model looks at it and answers |
 | `/shot` | a picture of your whole desktop (uses `grim`/`maim`/`scrot`/`spectacle`) |
@@ -130,7 +133,10 @@ only matters while commands are on.
 | `/log` | what WhatsApp ran on your computer lately, and why each one was allowed (also on the web app's Phone page) |
 | `/routines` | your routines and when they run next |
 | `/run morning-brief` | runs a routine now and sends its report |
-| `/new` | starts a fresh chat |
+| `/status` | battery, load, memory, disk and temperature |
+| `/alerts on` / `off` | warnings about a low battery and a full disk |
+| `/commands on` / `off` | the switch for commands, from the phone; `off` stops everything that runs something |
+| `/new` | starts a fresh chat (after six quiet hours one starts by itself) |
 | `/stop` | stops the reply in progress (and cancels a pending *yes/no*) |
 | `/help` | this list |
 
@@ -144,9 +150,10 @@ web app's sidebar, and the assistant can recall them from any device with
 
 ### Fast paths: no AI, answers in about a second
 
-Natural-language questions go to a model, which takes a few seconds on free
-models (the phone picks whichever has been answering fastest; a Groq or Cerebras
-key makes it much quicker). These skip the model entirely:
+Everything else goes to a model, which takes a few seconds on free models; when
+it is busy AGX waits for it rather than hand you to a much weaker one. When a
+model says it did something although no tool ran, AGX sends the answer back once,
+and tells you if still nothing was done. These skip the model entirely:
 
 - **Code.** Send a program in a ``` block — or `/py`, `/java`, `/c`, `/cpp`,
   `/js`, `/go`, `/rs`, `/sh` followed by the code — and AGX compiles and runs it
@@ -156,11 +163,12 @@ key makes it much quicker). These skip the model entirely:
   the assistant's `run_code` (no network, no access to your files, 20 s), so it
   needs no permission. Words around the block (*"why does this fail?"*) send it
   to the assistant instead.
-- **Quick words** for common actions, matched against the whole message: `lock`,
-  `shutdown`, `reboot`, `sleep`, `vol 40`, `vol up`/`down`, `mute`, `pause`,
-  `next`, `previous`, `brightness 60`, `ip`, `wifi`, and `battery`/`status` (the
-  health card). Each is one known command and goes through the same gate as any
-  other command (commands on; yes / always / no unless auto-run is on).
+- **Plain words** for common actions, when they are the whole message: *lock*,
+  *vol 40*, *volume up*, *mute*, *pause*, *next*, *brightness 60*, *ip*, *wifi*,
+  *battery*, *status*, and *shutdown*, *restart*, *sleep*, also with a time
+  ("shutdown in 10 min"). "bro lock my pc pls" works too. Locking, sound,
+  brightness and music just happen; turning the computer off, restarting it and
+  sending it to sleep need commands switched on and always wait for your *yes*.
 - **`!command`** runs a shell command directly.
 
 Plain requests about the computer — *"show me my screen"*, *"turn the volume
@@ -171,9 +179,11 @@ auto-run on.
 
 When the model has to think, AGX reacts 👀 to your message straight away and
 clears it when the answer arrives, so you always know it got the message. A
-message that reaches AGX more than 10 minutes after you sent it (WhatsApp
-sometimes resends one it could not decrypt at first) is not acted on late: AGX
-replies "this reached me N min late" and you send it again if you still want it.
+message that reaches AGX more than 10 minutes after you sent it (the laptop was
+asleep, or WhatsApp resent one that could not be read at first) is not acted on
+late: AGX says so, and you send it again if you still want it. A message that
+cannot be read at all is asked for again, up to five times; if it still does not
+come, AGX tells you instead of staying silent.
 
 ## If WhatsApp unlinks AGX
 

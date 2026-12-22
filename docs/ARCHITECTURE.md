@@ -211,17 +211,17 @@ OpenCode Zen models (`opencode/*`) are accessed without API keys via the `openco
 
 ### Engines and auto order
 
-Four image engines are configured in `ENGINES`:
-1. `flux-fast`: FLUX.2 klein 4B on NVIDIA NIM (`black-forest-labs/flux.2-klein-4b`). Generates images in 2-5 seconds. Requires `NVIDIA_API_KEY`.
-2. `hf-flux`: FLUX.1 schnell through Black Forest Labs' Hugging Face Space (its Gradio API: queue the job, read the event stream, fetch the file). Needs no key; `HF_TOKEN` counts runs against your own daily ZeroGPU quota. Hugging Face's own inference API retired this model and bills the rest from monthly credit.
+Ten free engines are configured in `ENGINES`, of three kinds:
+1. `flux-fast`: FLUX.2 klein 4B on NVIDIA NIM (`black-forest-labs/flux.2-klein-4b`), 2-5 seconds. Requires `NVIDIA_API_KEY`.
+2. Hugging Face Spaces (`flux2-dev`, `qwen-image`, `z-image`, `hf-flux`, `sd-turbo`, `krea`, `sd35`, `hidream`): the makers' own demos, through their Gradio API (queue the job, read the event stream, fetch the file). No key; `HF_TOKEN` counts runs against your own daily ZeroGPU quota.
 3. `pollinations`: Pollinations.ai default model. Requires no API key.
-4. `flux-dev`: FLUX.1 dev on NVIDIA NIM (`black-forest-labs/flux.1-dev`). 28 inference steps, higher detail, ~45 seconds latency. Requires `NVIDIA_API_KEY`.
 
 `AUTO` defines the fallback sequence:
 ```python
-AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev"]
+AUTO = ["flux2-dev", "qwen-image", "z-image", "flux-fast", "hf-flux", "sd-turbo", "krea", "sd35",
+        "hidream", "pollinations"]
 ```
-When `engine="auto"` is requested, AGX tests each engine in `AUTO` order, skipping unconfigured or resting engines.
+When `engine="auto"` is requested, AGX tries the engines in `AUTO` order, leaves out those that are not configured or resting, and starts the next one beside an engine that is slow (`PATIENCE`); the first picture counts. `engine="quick"` puts the fast ones first, for a chat that is waiting.
 
 ### Dimensions and aspect ratios
 
@@ -551,7 +551,7 @@ Browser (app.js)         dashboard.py          workspace.py            images.py
 5. **Generation logic**:
    - `workspace.make_image()` notes that `remix` is null and invokes `images.py:generate(prompt="a red lighthouse at dawn", engine="auto", aspect="16:9", improve=False, source="web")`.
    - `images.generate()` resolves dimensions for `16:9` from `ASPECTS` (`1344x768`) and generates a random seed.
-   - With `engine="auto"`, it consults `AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev"]`.
+   - With `engine="auto"`, it goes through `AUTO`; in this example the Spaces before `flux-fast` are resting after a busy day.
    - It checks `ready("flux-fast")` (verifying `NVIDIA_API_KEY` is present) and confirms the engine is not resting in `state/model-rest.json`.
    - It calls `_draw("flux-fast", ...)` which invokes `_nvidia()`.
 6. **Inference call**:

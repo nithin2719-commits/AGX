@@ -174,7 +174,7 @@ The `provider` field maps to a key in `providers.PROVIDERS` (or `"pollinations"`
 Add the engine key to the `AUTO` list in `images.py` to specify its place in the automatic fallback sequence:
 
 ```python
-AUTO = ["flux-fast", "hf-flux", "pollinations", "flux-dev", "engine-name"]
+AUTO = ["flux2-dev", "qwen-image", ..., "pollinations", "engine-name"]
 ```
 
 ### 3. Implement engine request logic

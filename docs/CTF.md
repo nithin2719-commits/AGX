@@ -66,15 +66,21 @@ picked up as they appear. Stop it with Ctrl+C; the same command goes on where it
 
 ## How it works
 
-1. **A first look.** Every file is identified and unpacked, web pages are fetched, services are greeted. No model yet.
+1. **A first look** ([`ctfkit/look.py`](../ctfkit/look.py)). Before any model is asked, an ordinary program reads everything
+   in the sandbox: archives are unpacked, sources shown whole, programs decompiled from `main` on, the files, requests and
+   streams of a network capture pulled out, documents, pictures and databases read. Web pages are fetched and services
+   greeted. Every solver starts with that instead of finding it out command by command.
 2. **The well-known weaknesses**, tried by an ordinary program ([`ctfquick.py`](../ctfquick.py)): repeating-key XOR,
    shift and Vigenère ciphers, letter substitution, layered encodings, weak RSA (small or shared primes, small exponents,
    close primes, short private keys), data appended to pictures, hidden text and more. When one of them gives a flag, you
    have it within a second or a minute, and no model was needed.
 3. **Up to three models at the same time**, each on its own copy of the files in its own sandbox. They read, write scripts, run
    them, look techniques up in the notes, talk to the target, and tell each other what they found and what is ruled out.
-   When a model is slow to answer, others get the same question and the first answer is used.
-   A model that is asleep or has used up its limit is left out.
+   The strongest model that is awake gets each turn. Answers are read while they are written: a model that has not begun
+   after a few seconds has its question passed to another as well, one that is thinking is left to think, and one that
+   refuses because it is full is asked again when it has room.
+   They also know [`ctfkit`](../ctfkit): tested attacks on ciphers, keys, signatures, tokens and services, so that a small
+   model calls one instead of writing it from memory.
 4. **The flag check.** A flag counts only if it appeared in the output of something that ran, or came from the target.
    A flag that a model put together by hand needs a proof: a script that works it out from the challenge's files, run in
    a clean sandbox of its own and refused if the flag is written in it.

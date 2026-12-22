@@ -339,7 +339,7 @@ Generates new images from a text prompt using one of the available image engines
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `prompt` | string | Required | Description of the desired image. Truncated to 2000 characters. |
-| `model` | string | `"auto"` | Engine identifier (`flux-fast`, `pollinations`, `hf-flux`, `flux-dev`, or `"auto"`). |
+| `model` | string | `"auto"` | An engine from the [table below](#supported-engines), or `"auto"`. |
 | `aspect` | string | `"1:1"` | Aspect ratio: `"1:1"`, `"16:9"`, `"9:16"`, `"4:3"`, `"3:4"`, `"3:2"`, `"2:3"`. |
 | `size` | string | Optional | Dimensions formatted as `"<width>x<height>"`. Converted to the nearest supported aspect ratio if `aspect` is not specified. |
 | `n` | integer | `1` | Number of images to generate (clamped between 1 and 4). |
@@ -503,10 +503,16 @@ Reports the current operational readiness of all configured providers, tier mapp
     "vision": "ollama/agx-vision"
   },
   "images": {
+    "flux2-dev": true,
+    "qwen-image": true,
+    "z-image": true,
     "flux-fast": true,
-    "pollinations": true,
     "hf-flux": false,
-    "flux-dev": true
+    "sd-turbo": true,
+    "krea": true,
+    "sd35": true,
+    "hidream": true,
+    "pollinations": true
   }
 }
 ```
@@ -519,23 +525,27 @@ Reports the current operational readiness of all configured providers, tier mapp
 
 ### Supported engines
 
-AGX supports four image engines across NVIDIA NIM, Pollinations, and Hugging Face:
+Ten free engines. Those on a Hugging Face Space run on the makers' own free demos, need no key and share Hugging Face's daily quota (`HF_TOKEN` raises it):
 
 | Engine ID | Model name | Provider | Requirements | Performance |
 |---|---|---|---|---|
+| `flux2-dev` | FLUX.2 dev (32B) | Hugging Face Space | None | About 40 seconds. The most detail. |
+| `qwen-image` | Qwen-Image 2512 (20B) | Hugging Face Space | None | About 45 seconds. Best with words in the picture. |
+| `z-image` | Z-Image Turbo | Hugging Face Space | None | About 10 seconds. Sharp. |
 | `flux-fast` | `black-forest-labs/flux.2-klein-4b` | NVIDIA NIM | `NVIDIA_API_KEY` | Fast (2–5 seconds). Max 1,062,400 pixels. |
 | `pollinations` | `default` | Pollinations | None (anonymous) | Fast (few seconds). Lower detail. |
 | `hf-flux` | `black-forest-labs/FLUX.1-schnell` | Hugging Face Space | None (`HF_TOKEN` raises the daily ZeroGPU quota) | About 6 seconds. Returns WebP. |
-| `flux-dev` | `black-forest-labs/flux.1-dev` | NVIDIA NIM | `NVIDIA_API_KEY` | High detail (28 steps, ~45 seconds). |
+| `sd-turbo` | Stable Diffusion 3.5 Large Turbo | Hugging Face Space | None | About 7 seconds. |
+| `krea` | FLUX.1 Krea dev | Hugging Face Space | None | About 25 seconds. Photographic look. |
+| `sd35` | Stable Diffusion 3.5 Large | Hugging Face Space | None | About 25 seconds. Good with text. |
+| `hidream` | HiDream I1 dev | Hugging Face Space | None | About 50 seconds. Very detailed. |
+
+NVIDIA switched FLUX.1 dev off on 6 December 2026; a request for `flux-dev` is answered by `flux2-dev`.
 
 ### Automatic engine fallback
 
-When `model: "auto"` is specified, engines are attempted in the following sequence:
-
-1. `flux-fast`
-2. `hf-flux`
-3. `pollinations`
-4. `flux-dev`
+With `model: "auto"` the engines are tried in this order: `flux2-dev`, `qwen-image`, `z-image`, `flux-fast`, `hf-flux`, `sd-turbo`, `krea`, `sd35`, `hidream`, `pollinations`. When one has not answered after 45 seconds the next one
+starts beside it, and the first picture counts.
 
 If a specific engine is requested, that engine is attempted first; if it fails or is resting, AGX falls back through the remaining engines in the auto list.
 

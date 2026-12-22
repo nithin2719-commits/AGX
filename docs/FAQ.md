@@ -367,9 +367,8 @@ def graphics():
 Image generation engines are defined in `images.py`:
 
 - `flux-fast`: FLUX.2 klein 4B on NVIDIA NIM (requires `NVIDIA_API_KEY`)
-- `hf-flux`: FLUX.1 schnell on Hugging Face Spaces (runs on free ZeroGPU quota; `HF_TOKEN` raises quota)
+- `flux2-dev`, `qwen-image`, `z-image`, `hf-flux`, `sd-turbo`, `krea`, `sd35`, `hidream`: open models on their makers' Hugging Face Spaces (free ZeroGPU quota; `HF_TOKEN` raises it)
 - `pollinations`: Pollinations engine (no key required)
-- `flux-dev`: FLUX.1 dev on NVIDIA NIM (high detail, ~45s)
 
 #### How engine resting is triggered
 
@@ -390,7 +389,7 @@ except ProviderError as err:
 
 #### Automatic fallback
 
-When an engine rests, `generate()` automatically skips it and tries the remaining engines in priority order (`flux-fast` → `hf-flux` → `pollinations` → `flux-dev`).
+When an engine rests, `generate()` automatically skips it and tries the others in the order of `AUTO` in `images.py`.
 
 Check engine readiness and resting status:
 

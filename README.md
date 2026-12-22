@@ -118,7 +118,7 @@ On a laptop with an RTX 3070 Ti: under a second for those, 2 to 3 seconds for a 
 
 <img src="docs/assets/shots/images.webp" alt="The Images page with eight pictures drawn by AGX: a tree under the milky way, a lighthouse, a city of circuit boards, a greenhouse, an observatory, a brass hummingbird, ramen and a sleeping fox" width="100%">
 
-`/img a red fox asleep in fresh snow`, or the Image switch in the chat box. Eleven free engines (FLUX, Qwen-Image, Z-Image, Stable Diffusion …), nine of them without a key. Change a picture by describing the change. The eight above all came from engines that work without a key.
+`/img a red fox asleep in fresh snow`, or the Image switch in the chat box. Ten free engines (FLUX, Qwen-Image, Z-Image, Stable Diffusion …), nine of them without a key. Change a picture by describing the change. The eight above all came from engines that work without a key.
 
 ### Your computer and your phone
 
@@ -173,7 +173,7 @@ flowchart LR
     W["Browser<br>web/"] --> D["dashboard.py<br>this computer only"]
     P["Phone<br>Telegram · WhatsApp · Tailscale"] --> D
     O["Other programs<br>/v1 API"] --> D
-    D --> C["agent.py<br>27 tools · 31 skills"]
+    D --> C["agent.py<br>29 tools · 31 skills"]
     V["voice.py"] --> C
     F["ctfagent.py<br>CTF solver"] --> R
     D --> F

@@ -333,12 +333,16 @@ Generates one or more images from a text prompt. Aliases for `img` are `image`, 
 | Option | Engine | Description |
 |---|---|---|
 | `--fast` | `flux-fast` | FLUX.2 klein on NVIDIA NIM (2 to 5 seconds, requires `NVIDIA_API_KEY`). |
-| `--dev`, `--hq` | `flux-dev` | FLUX.1 dev on NVIDIA NIM (high detail, approximately 45 seconds). |
+| `--dev`, `--hq` | `flux2-dev` | FLUX.2 dev, a 32B model on its maker's free Hugging Face Space (the most detail, about 40 seconds, no key). |
+| `--turbo` | `sd-turbo` | Stable Diffusion 3.5 Large Turbo (about 7 seconds, no key). |
+| `--krea`, `--real` | `krea` | FLUX.1 Krea (photographic look, about 25 seconds, no key). |
+| `--sd` | `sd35` | Stable Diffusion 3.5 Large (good with text, about 25 seconds, no key). |
+| `--hidream`, `--detail` | `hidream` | HiDream I1 (very detailed, about 50 seconds, no key). |
 | `--free`, `--poll` | `pollinations` | Pollinations engine (no API key required). |
 | `--hf` | `hf-flux` | FLUX.1 schnell on the official Hugging Face Space (no key; `HF_TOKEN` raises the daily quota). |
-| `-e <engine>`, `--engine <engine>` | Specific engine name or alias |
+| `-e <engine>`, `--engine <engine>` | Any of them | By name, also `z-image` and `qwen-image` (best with words in the picture). |
 
-If no engine flag is passed, the engine defaults to `auto`, which tries engines in priority order: `flux-fast`, `hf-flux`, `pollinations`, and `flux-dev`.
+Without an engine flag, `auto` tries them in this order: `flux2-dev`, `qwen-image`, `z-image`, `flux-fast`, `hf-flux`, `sd-turbo`, `krea`, `sd35`, `hidream`, `pollinations`. One that is slow does not hold things up: the next starts beside it, and the first picture counts.
 
 #### Image count, seeds, enhancement, and output flags
 
@@ -483,6 +487,19 @@ Launches the `opencode` coding agent CLI configured with AGX's environment:
 
 ```bash
 agx code ./backend
+```
+
+### pc
+
+How this computer is doing, and its controls. The same as `/pc` in the chat and the Computer page of the web app.
+
+```bash
+agx pc                    # load, memory, disk, temperature, battery, what is planned
+agx pc lock
+agx pc vol 40             # also: bright 60, mute, unmute, play, next, prev, shot
+agx pc sleep 30m          # lock, sleep, reboot and shutdown take a time: 30m, 2h
+agx pc shutdown now       # turning it off needs a time or the word "now"
+agx pc cancel             # takes back what was planned
 ```
 
 ### api
