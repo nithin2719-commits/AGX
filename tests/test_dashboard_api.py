@@ -1,7 +1,10 @@
 """Offline tests for the dashboard's /api pieces that must stay fast: the page
 polls /api every few seconds, so nothing on that path may wait on a slow CLI."""
+import http.client
+import http.server
 import os
 import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -47,10 +50,6 @@ class ModelList(unittest.TestCase):
         self.assertTrue(v["claude"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PageFiles(unittest.TestCase):
     """The page's own files go out whole: read() cuts at 200k by default, and a
     cut app.js is a syntax error that leaves the opening on screen for good."""
@@ -64,3 +63,34 @@ class PageFiles(unittest.TestCase):
         with open(os.path.join(dashboard.WEB, "index.html"), encoding="utf-8") as f:
             self.assertIn("__AGX_TOKEN__", f.read())
         self.assertNotIn("__AGX_TOKEN__", dashboard.index_page())
+
+
+class Headers(unittest.TestCase):
+    """Every answer, whatever it is, says that no other site may show AGX inside its page: an invisible frame could steer your
+    clicks onto a button here."""
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.H)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def test_pages_files_answers_and_refusals_cannot_be_framed(self):
+        for method, path, body in (("GET", "/", None), ("GET", "/app.js", None), ("GET", "/api/health", None), ("GET", "/login", None), ("GET", "/nothing-here", None),
+                                   ("GET", "/office", None), ("POST", "/api/act", b"not json")):
+            c = http.client.HTTPConnection("127.0.0.1", self.srv.server_port, timeout=20)
+            c.request(method, path, body)
+            r = c.getresponse()
+            r.read()
+            with self.subTest(path=path, status=r.status):
+                self.assertEqual((r.getheader("X-Frame-Options"), r.getheader("Content-Security-Policy"), r.getheader("X-Content-Type-Options")),
+                                 ("SAMEORIGIN", "frame-ancestors 'self'", "nosniff"))
+                self.assertEqual(len(r.headers.get_all("X-Frame-Options")), 1)
+            c.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1396,6 +1396,14 @@ class H(http.server.BaseHTTPRequestHandler):
         self._redirect("/", f"agx_session={SESSION}; Path=/; Max-Age={SESSION_AGE}; "
                             f"HttpOnly; SameSite=Strict{secure}")
 
+    def end_headers(self):
+        """On every answer: no other site may show AGX inside its own page (an invisible frame could steer your
+        clicks onto it), and a file is only ever what its type says it is."""
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
     def _send(self, body, ctype, code=200):
         self.send_response(code)
         self.send_header("Content-Type", ctype)

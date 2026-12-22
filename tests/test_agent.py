@@ -536,6 +536,17 @@ class TestRunCode(unittest.TestCase):
         self.assertEqual(result["exit"], 0)
         self.assertIn("ABC", result["stdout"])
 
+    def test_code_in_the_sandbox_cannot_read_your_keys(self):
+        """bwrap itself is process 1 in there, and /proc/1/environ showed the keys AGX was started with."""
+        look = ("import glob\nfor p in glob.glob('/proc/[0-9]*/environ'):\n    try:\n        data = open(p, 'rb').read()\n"
+                "    except OSError:\n        continue\n    print(p, 'LEAK' if b'made-up-key-123' in data else 'clean')\nimport os; print(os.environ.get('GROQ_API_KEY'))")
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "made-up-key-123", "OPENROUTER_API_KEY": "made-up-key-123"}):
+            result = agent.run_code("python", look)
+        self.assertEqual(result["exit"], 0, result)
+        self.assertIn("/proc/1/environ clean", result["stdout"])                  # it could look, and there was nothing
+        self.assertNotIn("LEAK", result["stdout"])
+        self.assertIn("None", result["stdout"])
+
     def test_unsupported_language(self):
         result = agent.run_code("cobol", "DISPLAY 'HI'.")
         self.assertIn("error", result)

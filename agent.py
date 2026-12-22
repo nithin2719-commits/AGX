@@ -1404,8 +1404,9 @@ def lang_of(name):
 
 
 def _bwrap(work, cmd, stdin, timeout):
-    """Run inside minimal bwrap namespace with --clearenv and no $HOME or host secret mounts."""
-    from agx_env.platforms.sandbox import build_bwrap_argv
+    """Run inside minimal bwrap namespace with --clearenv and no $HOME or host secret mounts. bwrap itself gets a
+    minimal environment too: it is process 1 in there, and the code inside can read /proc/1/environ."""
+    from agx_env.platforms.sandbox import build_bwrap_argv, minimal_sandbox_env
 
     args = build_bwrap_argv(
         work,
@@ -1419,7 +1420,7 @@ def _bwrap(work, cmd, stdin, timeout):
         },
     )
     try:
-        r = subprocess.run(args, input=stdin or "", capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(args, input=stdin or "", capture_output=True, text=True, timeout=timeout, env=minimal_sandbox_env(work))
         return r.returncode, r.stdout, r.stderr
     except subprocess.TimeoutExpired as e:
         out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
