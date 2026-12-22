@@ -38,7 +38,8 @@ class _Popen(_subprocess.Popen):
     def __init__(self, args, *a, **kw):
         words = [args] if isinstance(args, (str, bytes, _os.PathLike)) else list(args)
         name = _os.path.basename(_os.fsdecode(words[0])) if words else ""
-        if name in _HANDS_OFF and (_HANDS_OFF[name] is None or _HANDS_OFF[name] & {str(w) for w in words[1:]}):
+        boxed = name == "systemd-run" and "--scope" in words and "bwrap" in words      # the CTF sandbox with its memory limit
+        if name in _HANDS_OFF and not boxed and (_HANDS_OFF[name] is None or _HANDS_OFF[name] & {str(w) for w in words[1:]}):
             raise AssertionError(f"this test reached the real desktop: {' '.join(map(str, words))[:200]}")
         super().__init__(args, *a, **kw)
 
