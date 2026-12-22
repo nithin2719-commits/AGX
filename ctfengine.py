@@ -307,6 +307,16 @@ def _is_printable_ascii(b: bytes, min_ratio: float = 0.92) -> bool:
     return (ok / len(b)) >= min_ratio
 
 
+_WORDS = re.compile(r"\b(the|and|you|your|this|that|with|for|are|is|flag|pass|password|secret|key|user|admin|http|https|import|function|return|echo|bash)\b"
+                    r"|\w{2,8}\{", re.I)
+
+
+def _says_something(text: str) -> bool:
+    """Two different everyday words in it, or something shaped like the start of a flag."""
+    hits = {m.group(0).lower() for m in _WORDS.finditer(text)}
+    return len(hits) > 1 or any(h.endswith("{") for h in hits)
+
+
 def auto_peel(raw: bytes, *, max_depth: int = 5, max_states: int = 40,
               max_bytes: int = 262144, oracle: Optional["Oracle"] = None) -> list[dict]:
     """Deterministic, bounded multi-layer CTF decoder (pure stdlib).
@@ -361,6 +371,8 @@ def auto_peel(raw: bytes, *, max_depth: int = 5, max_states: int = 40,
                 if oracle.verify(f):
                     findings.append({"chain": chain, "flag": f, "preview": _smart_slice(txt, 220)})
                     return
+        if "rot13" in chain and not _says_something(txt):       # every text has a rot13; most say nothing
+            return
         if chain != "raw" and len(txt.strip()) >= 8 and len(findings) < 12:
             findings.append({"chain": chain, "flag": "", "preview": _smart_slice(txt, 220)})
 
@@ -1086,8 +1098,9 @@ class CTFRun:
         return m3.group(1) if m3 else ""
 
     # -- phases --
-    def ingest(self) -> dict:
-        """Copy attached files into the workspace, hash them, and auto-triage."""
+    def ingest(self, deep: bool = True) -> dict:
+        """Copy attached files into the workspace, hash them, and auto-triage. Without `deep` only what is quick and what the
+        flag check needs: the solver has a first look of its own (ctfkit/look.py)."""
         import shlex
         self.bb.phase = "TRIAGE"
         triage: list[str] = []
@@ -1142,10 +1155,12 @@ class CTFRun:
                 f"{exif_bin} {qname} 2>/dev/null | head -n 40 || true",
                 f"binwalk {qname} 2>/dev/null | head -n 40 || true",
             ]
-            if is_elf:
+            if is_elf:                                     # its data may hold the flag, encoded
                 probes.append(f"objdump -s -j .rodata -j .data {qname} 2>/dev/null | head -n 200 || true")
             is_pcap = name.lower().endswith((".pcap", ".pcapng", ".cap"))
-            if is_pcap:
+            if not deep:
+                probes = probes[:3]
+            if is_pcap and deep:
                 probes.append(f"tshark -r {qname} -q -z io,phs 2>/dev/null | head -n 60 || true")
             for probe in probes:
                 r = self.sbx.run(probe, timeout=30)
@@ -1168,7 +1183,7 @@ class CTFRun:
                                 if tag not in self.bb.discoveries:
                                     self.bb.discoveries.append(tag)
                     self.bb.discoveries = self.bb.discoveries[:16]
-            if is_pcap:
+            if is_pcap and deep:
                 for sid in range(4):
                     sr = self.sbx.run(f"tshark -r {qname} -q -z follow,tcp,ascii,{sid} 2>/dev/null | head -n 120 || true", timeout=20)
                     sb = (sr.stdout or "").strip()
@@ -1184,13 +1199,13 @@ class CTFRun:
                         if tag not in self.bb.discoveries:
                             self.bb.discoveries.append(tag)
                     self.bb.discoveries = self.bb.discoveries[:16]
-            if is_elf:                                     # decompiled main: models misread raw assembly
+            if is_elf and deep:                            # decompiled main: models misread raw assembly
                 dp = (f"r2 -q -e scr.color=0 -e bin.relocs.apply=true -A -c 'pdg @ main' {qname} 2>/dev/null "
                       f"| head -n 160 || true")
                 dr = self.sbx.run(dp, timeout=60)
                 if (dr.stdout or "").strip():
                     triage.insert(0, f"$ {dp}\n{_smart_slice(dr.stdout, 4500)}")
-            if is_elf:
+            if is_elf and deep:
                 hd = self.sbx.run(f"objdump -d -M intel {qname} 2>/dev/null | head -n 120 || true", timeout=30)
                 main_addr = self._find_elf_main_addr(hd.stdout or "")
                 if main_addr:

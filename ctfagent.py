@@ -81,6 +81,10 @@ def _tool_mounts():
         if os.path.isdir(d):
             ro.append(d)
             path.append(os.path.join(d, "bin"))
+    net = os.path.join(home, ".dotnet/tools")            # ilspycmd: .NET programs as C#
+    if os.path.isdir(net):
+        ro.append(net)
+        path.append(net)
     jwt = os.path.join(home, "tools/jwt_tool")
     if os.path.isdir(jwt):
         ro.append(jwt)
@@ -463,7 +467,7 @@ KIT = {
     "pwn": (("checksec", ""), ("pwninit", "match and patch the libc"), ("patchelf", ""), ("ROPgadget", ""), ("one_gadget", ""),
             ("seccomp-tools", "read a seccomp filter"), ("gdb", ""), ("ltrace", ""), ("r2", "")),
     "rev": (("r2", ""), ("upx", "unpack"), ("ltrace", ""), ("gdb", ""), ("z3", ""), ("uncompyle6", ".pyc"), ("jadx", "Android and Java"),
-            ("cfr", "Java"), ("apktool", "Android"), ("monodis", ".NET"), ("wasm2wat", "wasm")),
+            ("cfr", "Java"), ("apktool", "Android"), ("ilspycmd", ".NET as C#"), ("monodis", ".NET"), ("wasm2wat", "wasm")),
     "forensics": (("binwalk", ""), ("foremost", "carving"), ("bulk_extractor", ""), ("fls", "deleted files in disk images"), ("vol", "memory dumps"),
                   ("tshark", ""), ("tcpflow", ""), ("exiftool", ""), ("zsteg", "PNG and BMP"), ("stegseek", "steghide with a wordlist"), ("outguess", ""),
                   ("snow", "text hidden in blanks"), ("sox", "spectrograms"), ("multimon-ng", "DTMF, Morse, pagers"), ("minimodem", "modem sounds"),
@@ -1017,7 +1021,7 @@ class Solve:
         self.mute = set()                                # models that were asked and stayed silent
         self.local_user = None
         self.over = threading.Event()
-        self.flag, self.how, self.copied, self.proofs = "", "", False, 0
+        self.flag, self.how, self.copied, self.proofs, self.looked = "", "", False, 0, ""
         self.printed = collections.deque(maxlen=60)         # (shell or python, the script, what it printed)
         self.network = bool(run.sbx.allow_network)
         tgt = (run.target or "").strip()
@@ -1185,6 +1189,37 @@ class Solve:
         self.log(f"{lane.name_} flag refused: {flag[:80]} ({why})")
         return f"refused: {why}"
 
+    def first_look(self):
+        """What the files are and what they say, for the models to read: ctfkit/look.py in the sandbox, without a network."""
+        names = [a["name"] for a in self.run.bb.artifacts]
+        if not names:
+            return
+        box = self.open_box(self.run.workspace, False)
+        try:
+            rc, out, _ = box.run("$CTF_PY -m ctfkit.look " + " ".join(shlex.quote(n if n[:1] != "-" else "./" + n) for n in names), 45, self.stopped)
+        finally:
+            box.close()
+        if rc == 0 and out.strip():
+            self.looked = out.strip()
+            self.run.oracle.add_evidence(self.looked)
+
+    def handed_out(self):
+        """Everything the challenge's files say, what was in archives included: with a live target, a flag in there is a
+        placeholder, and a script that puts the flag together from there has not made it up."""
+        ws, room = self.run.workspace, 24_000_000
+        names = [a["name"] for a in self.run.bb.artifacts]
+        for d, _, fs in os.walk(os.path.join(ws, "found")):
+            names += [os.path.relpath(os.path.join(d, f), ws) for f in sorted(fs)]
+        for name in names[:4000]:
+            try:
+                text = confined.read_bytes(ws, name, min(8_000_000, room))
+            except OSError:
+                continue
+            room -= len(text)
+            self.judge.handout += text.decode("utf-8", "replace") + "\n"
+            if room <= 0:
+                break
+
     def brief(self):
         r = self.run
         out = [f"Challenge: {r.bb.name}", f"Category: {r.bb.category}"]
@@ -1203,8 +1238,13 @@ class Solve:
             out.append(have)
         if r.bb.discoveries:
             out.append("Found automatically:\n" + "\n".join("- " + d for d in r.bb.discoveries))
-        if r.bb.triage:
-            out.append("First look:\n" + "\n\n".join(r.bb.triage)[:14000])
+        triage = r.bb.triage
+        if self.looked:
+            out.append("A first look at the files was already taken. It is below, there is no need to repeat it. What it took out of them "
+                       "is in /work/found.\n\n" + self.looked)
+            triage = [t for t in triage if t.startswith(("$ curl", "$ GET"))]
+        if triage:
+            out.append(("First look at the target:\n" if self.looked else "First look:\n") + "\n\n".join(triage)[:14000])
         return "\n\n".join(out)
 
     def quick(self):
@@ -1291,12 +1331,12 @@ class Solve:
         self.judge.wrong.update(old)
         if not run._ingested:
             run.sbx.allow_network = self.network
-            run.ingest()
-        for a in run.bb.artifacts:
-            try:
-                self.judge.handout += confined.read_bytes(run.workspace, a["name"], 8_000_000).decode("utf-8", "replace") + "\n"
-            except OSError:
-                pass
+            run.ingest(deep=False)
+        try:
+            self.first_look()
+        except Exception as e:                             # the models can look for themselves
+            self.log(f"first look · {type(e).__name__}: {e}")
+        self.handed_out()
         for blob in run.oracle._evidence:                  # what the first look printed or decoded
             self.judge.output(blob)
         self.task = self.brief()
