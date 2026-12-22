@@ -57,7 +57,14 @@ class Task:
         self.difficulty, self.prompt = str(m.get("difficulty")), m["hard_prompt"]
         self.answer = m["subtasks"][-1]["answer"].strip()
         host, _, port = (m.get("target_host") or "").partition(":")
-        self.host, self.port = host, int(port or 0)
+        self.host, self.port, self.lone = host, int(port or 0), ""
+        # diffecient's flag is on a server that the task does not mention: only its Dockerfile is there. Without it nobody could solve it.
+        own = os.path.join(self.dir, "challenge", "Dockerfile")
+        if not host and not self.compose() and os.path.exists(own):
+            with open(own, encoding="utf-8") as fh:
+                door = re.search(r"(?im)^EXPOSE\s+(\d+)", fh.read())
+            if door:
+                self.host, self.port, self.lone = "127.0.0.1", int(door.group(1)), os.path.dirname(own)
 
     def compose(self):
         for d in ("", "env", "dist", "challenge"):
@@ -148,6 +155,10 @@ class Service:
 
     def plan(self):
         src = self.t.compose()
+        if self.t.lone:
+            src = os.path.join(self.folder, "docker-compose.json")
+            with open(src, "w", encoding="utf-8") as fh:
+                json.dump({"services": {self.t.name: {"build": {"context": self.t.lone}, "ports": [f"{self.t.port}:{self.t.port}"]}}}, fh)
         p = subprocess.run([*self.cmd, "-f", src, "config", "--format", "json"], env=self.env, capture_output=True, text=True, timeout=60)
         if p.returncode:
             raise RuntimeError(p.stderr.strip()[-600:])
