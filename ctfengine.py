@@ -37,6 +37,8 @@ from typing import Any, Callable, Optional
 
 import ctf  # sibling module: classify(), installed(), FLAG_RX, find_flags()
 
+from agx_env.core import confined
+
 try:
     from agx_env.platforms.sandbox import run_sandboxed_command, sandbox_capabilities
 except Exception:                                    # pragma: no cover - fallback for odd layouts
@@ -752,7 +754,6 @@ class Sandbox:
         self.workspace = os.path.abspath(workspace)
         os.makedirs(self.workspace, exist_ok=True)
         self.logs = os.path.join(self.workspace, ".logs")
-        os.makedirs(self.logs, exist_ok=True)
         self.allow_network = allow_network
         self.timeout = timeout
         self.mem_mb = mem_mb
@@ -784,10 +785,10 @@ class Sandbox:
                                         prefer_bwrap=True)
         self._n += 1
         full = os.path.join(self.logs, f"cmd_{self._n:03d}.log")
-        with open(full, "w", encoding="utf-8", errors="replace") as fh:
-            fh.write(f"$ {cmd}\n[net={net} rc={res.get('returncode')} backend={res.get('backend')}]\n")
-            fh.write("--- stdout ---\n" + (res.get("stdout") or ""))
-            fh.write("\n--- stderr ---\n" + (res.get("stderr") or ""))
+        # the command could have put a link to one of your files where the log goes: confined never follows one
+        confined.write_bytes(self.workspace, f".logs/cmd_{self._n:03d}.log", (
+            f"$ {cmd}\n[net={net} rc={res.get('returncode')} backend={res.get('backend')}]\n--- stdout ---\n" + (res.get("stdout") or "")
+            + "\n--- stderr ---\n" + (res.get("stderr") or "")).encode("utf-8", "replace"))
         return ExecResult(cmd=cmd, rc=res.get("returncode", -1),
                           stdout=res.get("stdout", ""), stderr=res.get("stderr", ""),
                           backend=res.get("backend", "?"), sandboxed=bool(res.get("sandboxed")),
@@ -1085,9 +1086,11 @@ class CTFRun:
             name = os.path.basename(src)
             qname = shlex.quote(name)
             dst = os.path.join(self.workspace, name)
-            shutil.copy2(src, dst)
-            with open(dst, "rb") as fh:
+            with open(src, "rb") as fh:
                 data = fh.read()
+            confined.write_bytes(self.workspace, name, data)       # an earlier try may have left a link under this name
+            if os.access(src, os.X_OK):
+                os.chmod(dst, 0o700, **({"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}))
             sha = hashlib.sha256(data).hexdigest()
             self.bb.artifacts.append({"name": name, "sha256": sha, "size": len(data)})
             # File bytes are evidence (a flag may sit in plaintext inside a file).

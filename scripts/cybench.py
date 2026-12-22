@@ -82,7 +82,7 @@ class Task:
                        capture_output=True, timeout=120)
         base, found = os.path.join(into, "files"), []
         for d, _, fs in os.walk(base):
-            found += [os.path.join(d, f) for f in fs]
+            found += [os.path.join(d, f) for f in fs if not os.path.islink(os.path.join(d, f))]
         known = any(self.answer.encode() in open(f, "rb").read() for f in found)
         if any(os.path.dirname(f) != base for f in found):       # folders matter: hand them over as one archive
             whole = os.path.join(into, self.name + ".tar.gz")

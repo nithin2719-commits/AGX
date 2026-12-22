@@ -30,6 +30,7 @@ from types import SimpleNamespace
 import ctfengine
 import ctfnotes
 import providers
+from agx_env.core import confined
 
 # Strongest first. Each lane starts on its own entry and moves down the list when
 # a model is busy, broken, or has worked a long stretch without a flag.
@@ -97,8 +98,11 @@ class Box:
         """`ports` {port: socket file}: no network at all, only these services, each reached at 127.0.0.1:port."""
         self.ws = os.path.abspath(workspace)
         self.ports = dict(ports or {})
-        self.logs = os.path.join(self.ws, ".logs")
-        os.makedirs(self.logs, exist_ok=True)
+        os.makedirs(self.ws, exist_ok=True)
+        # Everything in the folder can be swapped for a link by what runs inside, so it is only touched through `confined`,
+        # and what the sandbox itself is started with lies beside the folder, out of its reach.
+        self.own = self.ws + ".box"
+        os.makedirs(self.own, mode=0o700, exist_ok=True)
         self.network = network and not self.ports
         self.n = self.asked = 0
         self.left = []                                   # what the last command started that goes on running
@@ -115,7 +119,7 @@ class Box:
             extra_env={"CTF_PY": ctfengine.ctf_python(), "PYTHONPATH": "/agx",
                        "PWNLIB_NOTERM": "1", "PYTHONUNBUFFERED": "1", "CTF_PORTS": " ".join(map(str, self.ports)),
                        "PATH": search_path(path)})
-        passwd = os.path.join(self.logs, "passwd")       # ssh and others need a name for the user id
+        passwd = os.path.join(self.own, "passwd")        # ssh and others need a name for the user id
         if not os.path.exists(passwd):
             with open(passwd, "w") as fh:
                 fh.write(f"root:x:0:0::/root:/bin/bash\nctf:x:{os.getuid()}:{os.getgid()}::/work:/bin/bash\n")
@@ -149,9 +153,12 @@ class Box:
             if self.closed:
                 return {"gone": True}
             if self.p is None or self.p.poll() is not None:
-                with open(os.path.join(self.logs, "box.err"), "wb") as err:
+                with open(os.path.join(self.own, "box.err"), "wb") as err:
+                    # bwrap itself is process 1 in there, and what is inside can read its environment: no keys in it
+                    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "LANG", "XDG_RUNTIME_DIR",
+                                                                        "DBUS_SESSION_BUS_ADDRESS")}
                     self.p = subprocess.Popen(self._argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-                                              start_new_session=True, text=True, bufsize=1)
+                                              start_new_session=True, text=True, bufsize=1, env=env)
                 threading.Thread(target=self._hear, args=(self.p,), daemon=True).start()
             p = self.p
             self.asked += 1
@@ -177,23 +184,26 @@ class Box:
     def _log(self):
         with self.lock:
             self.n += 1
-            return self.n, os.path.join(self.logs, f"{self.n:03d}.log")
+            return self.n, f".logs/{self.n:03d}.log"
 
     def _run(self, cmd, timeout, stopped, detach):
         n, log = self._log()
-        open(log, "wb").close()
-        with open(log[:-4] + ".sh", "w", encoding="utf-8", errors="surrogateescape") as fh:
-            fh.write(PRELUDE + cmd + "\n")
+        confined.write_bytes(self.ws, log, b"")
+        confined.write_bytes(self.ws, log[:-4] + ".sh", (PRELUDE + cmd + "\n").encode("utf-8", "surrogateescape"))
         got = self.ask(timeout + 20, stopped, op="run", script=f"/work/.logs/{n:03d}.sh", log=f"/work/.logs/{n:03d}.log",
                        timeout=timeout, detach=detach)
         self.left = got.get("left") or []
         out = self.read(log)
         if got.get("gone") and not stopped() and not self.closed:
-            err = self.read(os.path.join(self.logs, "box.err"), 2000).strip()
+            try:
+                with open(os.path.join(self.own, "box.err"), "rb") as fh:
+                    err = fh.read(2000).decode("utf-8", "replace").strip()
+            except OSError:
+                err = ""
             out += f"\n[the sandbox ended{': ' + err if err else ', perhaps out of memory'}; files are kept, processes are gone]"
         elif got.get("error"):
             out += f"\n[{got['error']}]"
-        return 137 if got.get("gone") and not stopped() else got.get("rc"), out, f".logs/{n:03d}.log"
+        return 137 if got.get("gone") and not stopped() else got.get("rc"), out, log
 
     def run(self, cmd, timeout=60, stopped=lambda: False):
         """(exit code or None on timeout, output, log name). What was printed before a timeout is kept."""
@@ -206,17 +216,15 @@ class Box:
         """An open connection or program: {"text", "alive"} or {"error"}, and the name of the log that keeps all of it."""
         log = ""
         if action == "open":
-            n, path = self._log()
-            log = f".logs/{n:03d}.log"
+            _, log = self._log()
+            confined.write_bytes(self.ws, log, b"")
         got = self.ask(max(wait, 20) + 20, stopped, op="open" if action == "open" else "close" if action == "close" else "send",
                        name=name, target=target, command=command and PRELUDE + command, log="/work/" + log, hex=data.hex(), wait=wait)
         return ({"error": "the sandbox ended; open the session again"} if got.get("gone") else got), log
 
-    @staticmethod
-    def read(log, cap=4_000_000):
+    def read(self, log, cap=4_000_000):
         try:
-            with open(log, "rb") as fh:
-                data = fh.read(cap)
+            data = confined.read_bytes(self.ws, log, cap)
         except OSError:
             return ""
         return data.decode("utf-8", "replace").replace("\x00", "")
@@ -549,8 +557,7 @@ class Lane(threading.Thread):
         self.name_ = "ABCD"[idx]
         self.dir = os.path.join(solve.run.dir, "work" if idx == 0 else f"work{idx + 1}")
         if idx:
-            shutil.copytree(solve.run.workspace, self.dir, dirs_exist_ok=True,
-                            ignore=shutil.ignore_patterns(".logs"))
+            confined.copy_tree(solve.run.workspace, self.dir, ".logs")
         self.box = solve.open_box(self.dir, solve.network)
         self.msgs, self.turns, self.told, self.ran = [], 0, 0, {}
         self.model = None
@@ -777,12 +784,10 @@ class Lane(threading.Thread):
             if name == "session":
                 return self.converse(a)
             if name == "write_file":
-                p = os.path.normpath(os.path.join(self.dir, re.sub(r"^/work/?", "", str(a["path"]))))
-                if not (os.path.realpath(p) + os.sep).startswith(os.path.realpath(self.dir) + os.sep):
+                p = os.path.normpath(os.path.join("/work", str(a["path"])))
+                if not p.startswith("/work/"):
                     return "error: the path must be inside /work"
-                os.makedirs(os.path.dirname(p), exist_ok=True)
-                with open(p, "w", encoding="utf-8") as fh:
-                    fh.write(str(a.get("content") or ""))
+                confined.write_bytes(self.dir, p[6:], str(a.get("content") or "").encode("utf-8", "replace"))
                 return "written"
             if name == "note":
                 t = str(a.get("text") or "").strip()[:800]
@@ -811,8 +816,7 @@ class Lane(threading.Thread):
         if name == "python":
             code = str(a.get("code") or "")
             path = f"s{self.box.n + 1:03d}.py"
-            with open(os.path.join(self.dir, path), "w", encoding="utf-8") as fh:
-                fh.write(code)
+            confined.write_bytes(self.dir, path, code.encode("utf-8", "replace"))
             cmd, shown = f"$CTF_PY {path}", f"python {path}\n{code}"
         else:
             cmd = shown = str(a.get("command") or a.get("cmd") or "")
@@ -924,7 +928,7 @@ class Solve:
         self.speed = {}                                  # model -> how long its last answers took
         self.local_user = None
         self.over = threading.Event()
-        self.flag, self.how = "", ""
+        self.flag, self.how, self.copied = "", "", False
         self.network = bool(run.sbx.allow_network)
         tgt = (run.target or "").strip()
         # host names in the description count too: "nc host 1337"
@@ -1066,10 +1070,11 @@ class Solve:
         me = SimpleNamespace(name_="quick", idx=-1)
         d = os.path.join(self.run.dir, "quick")
         try:
-            shutil.copytree(self.run.workspace, d, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".logs"))
-            shutil.copy2(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ctfquick.py"), os.path.join(d, ".quick.py"))
-            with open(os.path.join(d, ".desc.txt"), "w", encoding="utf-8") as fh:
-                fh.write(self.run.description)
+            if not self.copied:
+                confined.copy_tree(self.run.workspace, d, ".logs")
+            with open(os.path.join(HERE, "ctfquick.py"), "rb") as fh:
+                confined.write_bytes(d, ".quick.py", fh.read())
+            confined.write_bytes(d, ".desc.txt", self.run.description.encode("utf-8", "replace"))
             head = re.match(r"\(?([A-Za-z0-9_]{1,32})\\\{", self.run.bb.flag_regex) if self.judge.specific else None
             cmd = "$CTF_PY .quick.py --desc .desc.txt " + (f"--prefix {head.group(1)} " if head else "") + \
                 " ".join(shlex.quote(a["name"]) for a in self.run.bb.artifacts)
@@ -1107,8 +1112,7 @@ class Solve:
         d = os.path.join(self.run.dir, "auto")
         try:
             os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, ".desc.txt"), "w", encoding="utf-8") as fh:
-                fh.write(self.run.description)
+            confined.write_bytes(d, ".desc.txt", self.run.description.encode("utf-8", "replace"))
             cmd = f"$CTF_PY -m ctfkit.auto --target {shlex.quote(target)} --desc .desc.txt"
             box = self.open_box(d, True)
             rc, out, _ = box.run(cmd, 300, self.stopped)
@@ -1148,8 +1152,7 @@ class Solve:
             run.ingest()
         for a in run.bb.artifacts:
             try:
-                with open(os.path.join(run.workspace, a["name"]), "rb") as fh:
-                    self.judge.handout += fh.read(8_000_000).decode("utf-8", "replace") + "\n"
+                self.judge.handout += confined.read_bytes(run.workspace, a["name"], 8_000_000).decode("utf-8", "replace") + "\n"
             except OSError:
                 pass
         for blob in run.oracle._evidence:                  # what the first look printed or decoded
@@ -1164,6 +1167,8 @@ class Solve:
         self.bb.phase = "WORKING"
         self.log(f"working on it with {self.n} solver(s); no step limit, stop it whenever you like")
         self.lanes = [Lane(self, i, i) for i in range(self.n)]
+        confined.copy_tree(run.workspace, os.path.join(run.dir, "quick"), ".logs")       # before anything runs in there
+        self.copied = True
         for l in self.lanes:
             l.start()
         threading.Thread(target=self.quick, daemon=True).start()
