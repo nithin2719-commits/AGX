@@ -1,4 +1,4 @@
-"""The voice sphere in a real browser: it draws, takes its colour from the state, swells with the level it is given,
+"""The voice sphere in a real browser: it draws, wears the theme's colour (red for an error), swells with the level it is given,
 sheds dust, stops when hidden, and holds still (but still paints) when motion is reduced."""
 import os
 import sys
@@ -25,22 +25,25 @@ class Sphere(DashboardCase):
         pg.wait_for_timeout(600)
         return pg
 
-    def test_it_draws_a_sphere_of_dots_in_the_state_colour(self):
+    def test_it_draws_a_sphere_in_the_theme_colour_and_red_for_an_error(self):
         pg = self.go()
-        s = pg.evaluate(STATS)
-        self.assertGreater(s["lit"], 300, s)                        # a globe, not an empty box
-        self.assertTrue(60 <= min(s["size"]) <= 90, s["size"])      # small beside the chat
-        self.assertGreater(s["g"], s["r"] * 1.3, s)                 # listening is ice blue
-        self.assertGreater(s["b"], s["r"] * 1.3, s)
-        pg.evaluate("_lvUI('THINKING', 'AGX Voice', 'x')")
-        pg.wait_for_timeout(900)                                    # the colour eases over
-        t = pg.evaluate(STATS)
-        self.assertGreater(t["r"], t["b"] * 1.5, t)                 # thinking is amber
-        self.assertEqual(t["state"]["mode"], "thinking")
-        pg.evaluate("_lvUI('ERROR', 'AGX Voice', 'x')")
-        pg.wait_for_timeout(900)
-        e = pg.evaluate(STATS)
-        self.assertGreater(e["r"], e["g"] * 1.5, e)
+        def wear(accent, state="LISTENING"):
+            pg.evaluate("([a, s]) => { LOOK.accent = 'hex'; LOOK.hex = a; applyLook(); _lvUI(s, 'AGX Voice', 'x'); }", [accent, state])
+            pg.wait_for_function("VSPHERE.read().settled", timeout=20000)      # the colour eases over, slowly on a busy computer
+            pg.wait_for_timeout(120)
+            return pg.evaluate(STATS)
+        blue = wear("#4f8cff")
+        self.assertGreater(blue["lit"], 300, blue)                  # a globe, not an empty box
+        self.assertTrue(60 <= min(blue["size"]) <= 90, blue["size"])      # small above the chat box
+        self.assertGreater(blue["b"], blue["r"] * 1.4, blue)
+        self.assertEqual(blue["state"]["tone"], [0x4F, 0x8C, 0xFF])
+        think = wear("#4f8cff", "THINKING")
+        self.assertGreater(think["b"], think["r"] * 1.2, "thinking keeps the theme's colour")
+        self.assertEqual(think["state"]["mode"], "thinking")
+        green = wear("#2ee6a8")
+        self.assertGreater(green["g"], green["r"] * 1.4, green)
+        bad = wear("#4f8cff", "ERROR")
+        self.assertGreater(bad["r"], bad["g"] * 1.4, bad)
 
     def test_it_swells_and_sheds_dust_only_with_a_level(self):
         pg = self.go()
@@ -125,6 +128,8 @@ class Sphere(DashboardCase):
 
     def test_settings_open_in_a_popover_and_close_with_escape_or_a_click_outside(self):
         pg = self.go()
+        self.assertFalse(pg.locator("#lv-setbtn").is_visible())              # the small bar keeps to what you need while you talk
+        pg.click("#lv-stage")
         self.assertFalse(pg.locator("#lv-pop").is_visible())
         pg.click("#lv-setbtn")
         self.assertTrue(pg.locator("#lv-pop").is_visible())
@@ -134,7 +139,7 @@ class Sphere(DashboardCase):
         pg.keyboard.press("Escape")
         self.assertFalse(pg.locator("#lv-pop").is_visible())
         pg.click("#lv-setbtn")
-        pg.mouse.click(5, 5)
+        pg.mouse.click(700, 300)
         self.assertFalse(pg.locator("#lv-pop").is_visible())
         self.assertEqual(pg.get_attribute("#lv-setbtn", "aria-expanded"), "false")
 
@@ -155,6 +160,24 @@ class Sphere(DashboardCase):
         pg.click("#lv-stage")
         pg.evaluate("_lvUI('LISTENING', 'AGX Voice', 'Listening…')")
         self.assertFalse(pg.locator("#lv-caption").is_visible())
+
+    def test_in_every_window_the_stage_fits_and_nothing_lies_over_anything(self):
+        """In a half-size window the words used to run over the globe."""
+        said = "Sure. Your battery is at 56 percent and charging, the disk has 318 gigabytes free, and nothing is running hot right now."
+        pg = self.page(width=1516, height=794, still=True)
+        self.opened(pg)
+        for width, height in ((1516, 794), (753, 391), (372, 391), (390, 780), (740, 360)):
+            pg.set_viewport_size({"width": width, "height": height})          # as when a window beside it opens
+            pg.wait_for_timeout(120)
+            for state, cap, you in (("LISTENING", "Listening…", ""), ("THINKING", "Looking at your computer", "what's eating my battery right now"), ("SPEAKING", said, "")):
+                pg.evaluate("""([s, cap, you]) => { VOICE.live = true; if (!document.querySelector('#livevoice').classList.contains('stage')) DO.liveStage(); _lvUI(s, 'AGX Voice', cap, you); }""", [state, cap, you])
+                pg.wait_for_timeout(60)
+                bad = pg.evaluate("""() => { const all = [...document.querySelectorAll('#livevoice .lv-btn, .lv-word, .lv-caption, .lv-user, #lv-orb')].filter(e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden')
+                      .map(e => [e.id || e.className, e.getBoundingClientRect()]), out = [];
+                    all.forEach(([n, r], i) => { if (r.left < -1 || r.top < -1 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1) out.push(n + ' leaves the window');
+                      all.slice(i + 1).forEach(([m, q]) => { if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 2 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 2) out.push(n + ' lies over ' + m); }); });
+                    return out; }""")
+                self.assertEqual(bad, [], f"{width}x{height} {state}")
 
     def test_every_control_has_a_name(self):
         pg = self.go()

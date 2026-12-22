@@ -96,6 +96,9 @@ try {
   <symbol id="i-micoff" viewBox="0 0 24 24"><path d="M9 9V6a3 3 0 016 0v5.5M15 14.5a3 3 0 01-6-.5M5.5 11a6.5 6.5 0 0010.9 4.8M18.5 11a6.4 6.4 0 01-.6 2.7M12 17.5V21M4 4l16 16"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-6.5 6.5M4 20l6.5-6.5"/></symbol>
   <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M20 10h-6V4M4 14h6v6M14 10l6.5-6.5M10 14l-6.5 6.5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.2 3.2L5.4 13.6h5.4l-.9 7.2 8.1-10.6h-5.6z"/></symbol>
+  <symbol id="i-plan" viewBox="0 0 24 24"><path d="M5 6.5h14M5 12h10M5 17.5h6"/></symbol>
+  <symbol id="i-ask" viewBox="0 0 24 24"><path d="M12 20.5a8.5 8.5 0 100-17 8.5 8.5 0 000 17zM9.6 9.7a2.5 2.5 0 114.1 1.9c-.9.7-1.7 1.1-1.7 2.2M12 16.4v.1"/></symbol>
   <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21"/></symbol>
   <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 100 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.8 0-1 .8-1.7 1.8-1.7h2.1A3.9 3.9 0 0020.5 10C20.5 6.4 16.7 3.5 12 3.5z"/><circle cx="7.6" cy="11" r="1.1"/><circle cx="10.4" cy="7.4" r="1.1"/><circle cx="15" cy="7.6" r="1.1"/></symbol>
   <symbol id="i-broom" viewBox="0 0 24 24"><path d="M14.5 3.5l-3.2 7.2M7.8 11.6l6.6 2.9-1.9 6H6.3a2 2 0 01-1.9-2.6z"/><path d="M8.4 20.5l1.3-3.4M11.3 20.5l.6-2.2"/></symbol>
@@ -144,27 +147,23 @@ try {
 
 <div class="app">
 <aside class="side" id="side" aria-label="AGX">
-  <!-- the rail: every page, always one click away (Alt 1-0), like the desktop's bar -->
+  <!-- the rail: every page in one line, in the order of its Alt key -->
   <nav class="rail" aria-label="Pages">
     <i class="rail-ind" id="railind" aria-hidden="true"></i>
     <a class="rail-mark" href="#/" aria-label="AGX home" data-tip="AGX"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg></a>
-    <div class="rail-grp">
+    <div class="rail-line">
       <a class="nav" href="#/" data-nav="chat" aria-label="Chat" data-tip="Chat · Alt 1" aria-keyshortcuts="Alt+1"><svg class="i"><use href="#i-chat"/></svg></a>
       <a class="nav" href="#/projects" data-nav="projects" aria-label="Projects" data-tip="Projects · Alt 2" aria-keyshortcuts="Alt+2"><svg class="i"><use href="#i-folder"/></svg><span class="nav-count" id="projcount"></span></a>
       <a class="nav" href="#/images" data-nav="images" aria-label="Images" data-tip="Images · Alt 3" aria-keyshortcuts="Alt+3"><svg class="i"><use href="#i-image"/></svg><span class="nav-count" id="imgcount"></span></a>
       <a class="nav" href="#/compare" data-nav="compare" aria-label="Compare models" data-tip="Compare models · Alt 4" aria-keyshortcuts="Alt+4"><svg class="i"><use href="#i-columns"/></svg></a>
-    </div>
-    <div class="rail-grp">
       <a class="nav" href="#/crew" data-nav="crew" aria-label="Crew" data-tip="Crew · Alt 5" aria-keyshortcuts="Alt+5"><svg class="i"><use href="#i-pulse"/></svg><span class="nav-badge" id="crewbadge" hidden></span></a>
+      <a class="nav" href="#/workers" data-nav="workers" aria-label="Workers" data-tip="Workers"><svg class="i"><use href="#i-branch2"/></svg></a>
+      <a class="nav" href="#/os" data-nav="os" aria-label="Command Center" data-tip="Command Center"><svg class="i"><use href="#i-chip"/></svg></a>
       <a class="nav" href="#/routines" data-nav="routines" aria-label="Routines" data-tip="Routines · Alt 6" aria-keyshortcuts="Alt+6"><svg class="i"><use href="#i-repeat"/></svg><span class="nav-count" id="rtcount"></span><span class="nav-badge" id="rtbadge" hidden></span></a>
-      <a class="nav" href="#/os" data-nav="os" aria-label="Command Center" data-tip="Command Center · AGX OS"><svg class="i"><use href="#i-chip"/></svg></a>
-    </div>
-    <div class="rail-grp">
+      <a class="nav" href="#/ctf" data-nav="ctf" aria-label="CTF solver" data-tip="CTF solver"><svg class="i"><use href="#i-target"/></svg></a>
       <a class="nav" href="#/computer" data-nav="computer" aria-label="Computer" data-tip="Computer · Alt 7" aria-keyshortcuts="Alt+7"><svg class="i"><use href="#i-monitor"/></svg></a>
       <a class="nav" href="#/phone" data-nav="phone" aria-label="Phone" data-tip="Phone · Alt 8" aria-keyshortcuts="Alt+8"><svg class="i"><use href="#i-phone"/></svg><span class="nav-dot" id="phonedot" hidden></span></a>
       <a class="nav" href="#/remote" data-nav="remote" aria-label="Remote" data-tip="Remote · Alt 9" aria-keyshortcuts="Alt+9"><svg class="i"><use href="#i-term"/></svg><span class="nav-badge" id="rcbadge" hidden></span></a>
-      <a class="nav" href="#/workers" data-nav="workers" aria-label="Workers" data-tip="Workers"><svg class="i"><use href="#i-branch2"/></svg></a>
-      <a class="nav" href="#/ctf" data-nav="ctf" aria-label="CTF solver" data-tip="CTF · solve a challenge"><svg class="i"><use href="#i-target"/></svg></a>
       <a class="nav" href="#/api" data-nav="api" aria-label="API &amp; terminal" data-tip="API &amp; terminal · Alt 0" aria-keyshortcuts="Alt+0"><svg class="i"><use href="#i-code"/></svg></a>
     </div>
     <span class="grow"></span>
@@ -225,7 +224,7 @@ try {
         <div class="greet deck" id="greet">
           <div class="deck-top">
             <p class="deck-date" id="hdate"></p>
-            <p class="deck-clock" aria-label="Time"><b id="hclock">--:--</b><span id="hsec"></span><i class="deck-ruler" aria-hidden="true"></i></p>
+            <p class="deck-clock" aria-label="Time"><b id="hclock">--:--</b><span id="hsec"></span><i class="deck-line" aria-hidden="true"></i></p>
             <h1 id="greeth">Good evening</h1>
             <p class="deck-sub" id="greetp"></p>
             <p class="deck-wx" id="hwx"></p>
@@ -239,12 +238,6 @@ try {
       </div>
       <div class="dock">
         <button class="tobottom" id="tobottom" data-do="toBottom" aria-label="Jump to the newest message" hidden><svg class="i"><use href="#i-down"/></svg></button>
-        <div class="files" id="files" hidden></div>
-        <div class="attach" id="attach" hidden>
-          <img alt="Attached image preview">
-          <span class="hint"></span>
-          <button class="ibtn" data-do="unattach" aria-label="Remove image"><svg class="i"><use href="#i-x"/></svg></button>
-        </div>
         <div class="livevoice" id="livevoice" data-state="idle" role="region" aria-label="Live voice" hidden>
           <button class="lv-orb" id="lv-orb" data-do="liveOrb" aria-label="Tap to talk, or to stop AGX and talk"></button>
           <div class="lv-info">
@@ -272,6 +265,12 @@ try {
         </div>
         <div class="cwrap">
           <div class="composer" id="composer" data-perm="auto">
+            <div class="files" id="files" hidden></div>
+            <div class="attach" id="attach" hidden>
+              <img alt="Attached image preview">
+              <span class="hint"></span>
+              <button class="ibtn" data-do="unattach" aria-label="Remove image"><svg class="i"><use href="#i-x"/></svg></button>
+            </div>
             <label class="sr" for="wsq">Message</label>
             <textarea id="wsq" rows="1" placeholder="Message AGX…"></textarea>
             <div class="c-tools">
@@ -282,13 +281,13 @@ try {
               </div>
               <button class="c-mode" id="cmode" data-do="toggleMode" aria-haspopup="true" aria-expanded="false" aria-controls="modemenu">
                 <span id="cmodel">Auto</span><svg class="i"><use href="#i-down"/></svg></button>
-              <button class="c-perm" id="cperm" data-do="cyclePerm" data-perm="auto" data-tip="Auto mode · Shift+Tab switches"><i class="perm-dot" aria-hidden="true"></i><span id="cperml">Auto</span></button>
+              <button class="c-perm" id="cperm" data-do="cyclePerm" data-perm="auto" data-tip="Auto mode · Shift+Tab switches"><svg class="i"><use href="#i-bolt"/></svg><span id="cperml">Auto</span></button>
               <span class="grow"></span>
               <span class="c-tok" id="tokline"></span>
               <div class="c-right">
-                <button class="c-icon mic" data-do="mic" aria-label="Talk" aria-pressed="false" data-tip="Talk (dictate)" id="cmic" hidden><svg class="i"><use href="#i-mic"/></svg></button>
-                <button class="c-icon" data-do="liveVoice" aria-label="Live Voice" aria-pressed="false" data-tip="Talk with AGX, hands-free" id="clive" hidden><svg class="i i-orb"><use href="#i-orb"/></svg></button>
-                <button class="c-icon" data-do="speak" aria-label="Speak replies" aria-pressed="false" data-tip="Read replies aloud" id="cspeak"><svg class="i"><use href="#i-vol"/></svg></button>
+                <button class="c-icon mic" data-do="mic" aria-label="Dictate" aria-pressed="false" data-tip="Dictate · your words land in the box" id="cmic" hidden><svg class="i"><use href="#i-mic"/></svg></button>
+                <button class="c-icon on" data-do="speak" aria-label="Stop reading replies aloud" aria-pressed="true" data-tip="Reading replies aloud · tap to stop" id="cspeak" hidden><svg class="i"><use href="#i-vol"/></svg></button>
+                <button class="c-talk" data-do="liveVoice" aria-label="Talk with AGX" aria-pressed="false" data-tip="Talk with AGX, hands-free" id="clive" hidden><svg class="i i-orb"><use href="#i-orb"/></svg></button>
                 <button class="c-send" data-do="wsSend" aria-label="Send"><svg class="i"><use href="#i-up"/></svg></button>
               </div>
             </div>
@@ -307,6 +306,8 @@ try {
             <p class="mm-why" id="taskwhy" aria-live="polite"></p>
             <button class="mm-item mm-switch" role="switch" aria-checked="true" data-do="toolsToggle" id="toolsw">
               <span>Tools on Auto</span><small>web search, reading pages, memory and skills</small></button>
+            <button class="mm-item mm-switch" role="switch" aria-checked="false" data-do="speak" id="speaksw">
+              <span>Read replies aloud</span><small>every answer in this window is spoken</small></button>
             <button class="mm-more" data-do="toggleKeys"><svg class="i"><use href="#i-sliders"/></svg>Pick an exact model…</button>
           </div>
           <div class="menu-pop slashpop" id="slashmenu" role="listbox" aria-label="Commands and skills" hidden></div>
@@ -351,7 +352,6 @@ try {
           <input type="text" id="note" placeholder="What you're working on — the agents read it, and it's kept between sessions">
         </label>
         <div class="agentcards" id="crewagents"></div>
-        <div class="stats" id="stats"></div>
         <div class="crew-cols">
           <section class="card" aria-labelledby="h-queue"><h2 id="h-queue">Queue</h2><div id="tasklist"></div></section>
           <section class="card" aria-labelledby="h-feed"><h2 id="h-feed">Activity</h2><div id="feed"></div></section>
@@ -370,9 +370,8 @@ try {
     <div class="vscroll">
       <div class="pwrap">
         <div class="phero">
-          <h1>Projects</h1>
-          <p>Each one keeps a goal, running notes, its own folder of files and its chats. The assistant reads all of it
-            when you ask inside a project, and picks up where the notes leave off.</p>
+          <h1>Pick up where you left off</h1>
+          <p>Each one keeps its goal, notes, files and chats together.</p>
         </div>
         <div class="pjgrid" id="projgrid" aria-live="polite"></div>
       </div>
@@ -591,7 +590,7 @@ try {
           <div class="cmp-empty" id="cmpempty">
             <svg class="i"><use href="#i-columns"/></svg>
             <h2>See them think side by side</h2>
-            <p>One prompt, several of your free models at once. Handy for picking which model to use for a kind of task.</p>
+            <p>One prompt, up to four of your free models at once.</p>
           </div>
         </div>
       </div>
@@ -661,24 +660,23 @@ try {
     <div class="vscroll">
       <div class="ph">
         <div class="ph-main">
-          <section class="ph-card ph-wa" id="phwa" aria-labelledby="h-phwa" aria-live="polite">
-            <h2 id="h-phwa">WhatsApp</h2>
-            <div id="phwabody"><p class="hint">Checking…</p></div>
+          <section class="ph-card" id="phwa" aria-labelledby="h-phwa">
+            <div class="ph-head"><i class="lamp" id="phwalamp" aria-hidden="true"></i><h2 id="h-phwa">WhatsApp</h2><span id="phwastate" role="status">Checking…</span><span class="ph-do" id="phwado"></span></div>
+            <div class="ph-body" id="phwabody" hidden></div>
+            <div class="ph-set" id="phset" role="group" aria-label="WhatsApp settings" hidden>
+              <button class="ph-sw" role="switch" aria-checked="false" data-do="phToggle" data-op="wa_commands" id="phcmd">
+                <span><b>Run things on this computer</b><small>like <code>lock</code>, <code>vol 40</code> or <code>!command</code></small></span><i aria-hidden="true"></i></button>
+              <button class="ph-sw" role="switch" aria-checked="false" data-do="phToggle" data-op="wa_alerts" id="phalert">
+                <span><b>Warn me</b><small>on low battery or a full disk</small></span><i aria-hidden="true"></i></button>
+              <p class="ph-sw" id="phauto"></p>
+            </div>
           </section>
-          <section class="ph-card ph-set" id="phset" aria-label="WhatsApp settings" hidden>
-            <button class="ph-sw" role="switch" aria-checked="false" data-do="phToggle" data-op="wa_commands" id="phcmd">
-              <span><b>Run things on this computer</b><small>Commands, quick words like <code>lock</code> or <code>vol 40</code>, and <code>!command</code></small></span><i aria-hidden="true"></i></button>
-            <button class="ph-sw" role="switch" aria-checked="false" data-do="phToggle" data-op="wa_alerts" id="phalert">
-              <span><b>Warn me</b><small>A message when the battery runs low or the disk fills up</small></span><i aria-hidden="true"></i></button>
-            <p class="ph-auto" id="phauto"></p>
+          <section class="ph-card" aria-labelledby="h-phtg">
+            <div class="ph-head"><i class="lamp" id="phtglamp" aria-hidden="true"></i><h2 id="h-phtg">Telegram</h2><span id="phtgstate" role="status">Checking…</span><span class="ph-do" id="phtgdo"></span></div>
+            <div class="ph-body" id="phtgbody" hidden></div>
           </section>
-          <section class="ph-card ph-tg" aria-labelledby="h-phtg">
-            <h2 id="h-phtg">Telegram</h2>
-            <div id="phtgbody"><p class="hint">Checking…</p></div>
-          </section>
-          <section class="ph-card ph-log" aria-labelledby="h-phlog">
-            <h2 id="h-phlog">Activity</h2>
-            <p class="ph-logsub">What WhatsApp ran on this computer, and why it was allowed. Send <code>/log</code> for the same list.</p>
+          <section class="ph-card" aria-labelledby="h-phlog">
+            <div class="ph-head"><h2 id="h-phlog">Activity</h2><span>what your phone ran here</span></div>
             <ol class="al" id="phlog"></ol>
           </section>
         </div>
@@ -688,7 +686,7 @@ try {
               <span><b>You</b><small>your “message yourself” chat</small></span></div>
             <div class="ph-chat" id="phchat"></div>
           </div>
-          <figcaption>Examples. Code runs in a sandbox with no network and no access to your files; quick words and <code>!commands</code> run on the computer when commands are on.</figcaption>
+          <figcaption>Examples. Code runs in a sandbox, away from your files.</figcaption>
         </figure>
       </div>
     </div>
@@ -771,7 +769,7 @@ try {
     <div class="swatches" id="swatches" role="radiogroup" aria-label="Accent"></div>
   </section>
   <h3 class="keys-h">Models &amp; keys</h3>
-  <p class="hint">Keys are saved to config.env (mode 600) and never shown here again.</p>
+  <p class="hint">Your keys stay on this computer and are never shown again.</p>
   <div class="morepick-in">
     <label for="wsmodel">Pick one model by name</label>
     <select id="wsmodel"><option value="">Follow the task</option></select>

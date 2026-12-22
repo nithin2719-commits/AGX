@@ -159,6 +159,7 @@ function go(hash) { if (location.hash === hash) route(); else location.hash = ha
 
 // The sidebar folds away on a wide screen and slides over on a narrow one.
 function setSide(open) {
+  if (!open) closeMenu();
   if (WIDE.matches) {
     document.body.classList.toggle('side-closed', !open);
     STORE.set('agx.sideClosed', !open);
@@ -226,12 +227,10 @@ function parseProg(line) {
 }
 
 // ---------------------------------------------------------------- sidebar
-function renderSideAgents() {
-  setHTML($('#sideagents'), AGENTS.map(a => {
-    const n = agentNow(a), on = n.on.length > 0;
-    return `<button class="ragent t-${a}${on ? ' working' : ''}" data-do="goAgent" data-agent="${a}"
-        aria-label="${NAME[a]}: ${esc(n.line)}" data-tip="${NAME[a]} · ${esc(n.line)}">${av(a, on)}</button>`;
-  }).join(''));
+function renderSideAgents() {                  // only while one works: an idle agent is the Crew page's news
+  setHTML($('#sideagents'), AGENTS.map(a => [a, agentNow(a)]).filter(x => x[1].on.length).map(([a, n]) =>
+    `<button class="ragent t-${a} working" data-do="goAgent" data-agent="${a}"
+        aria-label="${NAME[a]}: ${esc(n.line)}" data-tip="${NAME[a]} · ${esc(n.line)}">${av(a, true)}</button>`).join(''));
 }
 function renderSideProjects() {
   const box = $('#sideprojects');
@@ -322,26 +321,25 @@ function renderCrew() {
     const pill = on ? ['ok', 'Working'] : bad ? ['bad', STATE[s.state]] : ['', s ? (STATE[s.state] || s.state) : 'Never run'];
     const task = on ? n.on.map(p => `${p.name}: ${p.agents[a].task || 'working'}`).join(' · ')
       : s ? (s.task || '—') : 'Has not run yet.';
+    if (!on && modelGone(a)) {             // it says so itself, once a run, in a log nobody reads
+      return `<div class="acard">
+      <div class="acard-h">${av(a, false)}<b class="t-${a}">${NAME[a]}</b><span class="pill bad">Cannot start</span></div>
+      <p class="acard-task">Its model <code>${esc(SET['model_' + a])}</code> is gone, so it cannot run.</p>
+      <button class="btn sm primary" data-do="openModels">Pick a new model</button></div>`;
+    }
     return `<div class="acard${on ? ' on' : ''}">
       <div class="acard-h">${av(a, on)}<b class="t-${a}">${NAME[a]}</b><span class="pill ${pill[0]}">${esc(pill[1])}</span></div>
-      <p class="acard-task">${esc(task)}</p>
+      <p class="acard-task">${taskText(task)}</p>
       <p class="acard-meta">${esc(modelName(a))}${n.last ? ` · last in ${esc(n.last.p)} ${esc(ago(n.last.s.updated))}` : ''}</p></div>`;
   }).join(''));
-  const sum = f => DATA.reduce((n, p) => n + (f(p) || 0), 0);
-  const fail = sum(p => (p.work || {}).failed);
-  const tiles = [[DATA.length, DATA.length === 1 ? 'repo' : 'repos'], [sum(p => (p.work || {}).total), 'commits'],
-    [sum(p => p.tasks.done), 'tasks done'], [sum(p => p.tasks.todo), 'waiting'],
-    [sum(p => (p.graph || {}).facts), 'graph facts'], [fail, 'no-commit runs', fail ? 'bad' : '']];
-  setHTML($('#stats'), tiles.map(([n, l, c]) => `<div class="stat ${c || ''}"><b>${n}</b><span>${l}</span></div>`).join(''));
   renderQueue(); renderFeed();
 }
 // The team buttons say what they can do now: with no repos there is nothing to cycle or run
-// (Add repo leads instead) and no numbers worth a row of zeros; Stop all is red only while an
-// agent is working, but stays usable, since a stuck process may not show as working.
+// (Add repo leads instead); Stop all is red only while an agent is working, but stays usable,
+// since a stuck process may not show as working.
 function crewControls() {
   const empty = !DATA.length, busy = DATA.some(p => working(p).length);
   const put = (el, k, v) => { if (el[k] !== v) el[k] = v; };               // write only what changed
-  put($('#stats'), 'hidden', empty);
   put($('.crew-cols'), 'hidden', empty);
   $$('.crew-actions [data-act="cycle"], .crew-actions [data-act="team"]').forEach(b => {
     put(b, 'disabled', empty);
@@ -353,6 +351,12 @@ function crewControls() {
   flip('.crew-actions [data-act="stop_all"]', 'danger', busy);
 }
 // All waiting / in-progress tasks, across projects.
+// A task as people read it: `names` in the code face, and three dots where the runner cut the line short.
+function taskText(s) {
+  s = String(s || '');
+  if (s.length >= 160 && /[\w,(`]$/.test(s)) s = s.replace(/[\s,;:]+\S*$/, '') + '…';
+  return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/`/g, '');
+}
 function renderQueue() {
   const rows = [];
   DATA.forEach(p => (p.all_tasks || []).forEach(t => {
@@ -360,7 +364,7 @@ function renderQueue() {
   }));
   rows.sort((a, b) => b.doing - a.doing);
   setHTML($('#tasklist'), rows.length ? rows.slice(0, 40).map(r => `<a class="qrow${r.doing ? ' doing' : ''}"
-      href="#/p/${encodeURIComponent(r.p)}"><span class="sdot"></span><span class="qt">${esc(r.text)}</span>
+      href="#/p/${encodeURIComponent(r.p)}" title="${esc(r.text)}"><span class="sdot"></span><span class="qt">${taskText(r.text)}</span>
       <span class="tag">${esc(r.p)}</span></a>`).join('')
     : '<p class="lempty">No tasks waiting. Open a project and hold a meeting to plan some.</p>');
 }
@@ -376,8 +380,13 @@ function renderFeed() {
   setHTML($('#feed'), rows.length ? rows.slice(0, 12).map(r => `<div class="frow">${av(r.a, r.k === 0)}<div>
       <div class="fh${r.k ? '' : ' is-ok'}">${r.k === 0 ? `${whoName(r.a)} working in ${esc(r.p)}`
         : `${esc(whoName(r.a))} in ${esc(r.p)}${r.at ? ' · ' + esc(ago(r.at)) : ''}`}</div>
-      <div class="ft">${esc(r.t)}</div></div></div>`).join('')
+      <div class="ft">${taskText(r.t)}</div></div></div>`).join('')
     : '<p class="lempty">Nothing has happened yet.</p>');
+}
+// The model chosen for an agent is no longer in its own list (agy renames them): it refuses to start.
+function modelGone(a) {
+  const id = SET['model_' + a], list = MODELS[a] || [];
+  return !!id && list.length > 1 && !list.some(m => m.id === id);
 }
 function renderModels() {
   const box = $('#models');
@@ -455,7 +464,7 @@ function taskItems(list) {
   return list.map(x => {
     const cls = x.state === 'x' ? 'done' : x.state === '~' ? 'doing' : '';
     const what = x.state === 'x' ? 'Done: ' : x.state === '~' ? 'In progress: ' : '';
-    return `<li class="${cls}"><span class="m" aria-hidden="true"></span><span><span class="sr">${what}</span>${esc(x.text)}</span></li>`;
+    return `<li class="${cls}"><span class="m" aria-hidden="true"></span><span><span class="sr">${what}</span>${taskText(x.text)}</span></li>`;
   }).join('');
 }
 function gitHTML(p) {
@@ -821,6 +830,7 @@ const LIM = {turns: 16, msg: 20000, total: 60000};
 // "nvidia/nvidia/nemotron-…" reads badly; show the model, then where it runs.
 const via = (prov, model) => `${model} via ${prov}`;
 const viaRef = ref => { const i = (ref || '').indexOf('/'); return i < 0 ? ref : via(ref.slice(0, i), ref.slice(i + 1)); };
+const viaShort = ref => { const i = (ref || '').indexOf('/'); return i < 0 ? ref : via(ref.slice(0, i), ref.slice(ref.lastIndexOf('/') + 1)); };
 
 async function wsRefresh() {
   try {
@@ -876,12 +886,12 @@ function renderTasks() {
 }
 function renderWhy() {
   const s = WS.state, line = $('#taskwhy');
-  let mode = 'Auto', pill = 'Auto';
+  let mode = 'Auto', pill = 'Auto', size = '';
   if (WS.mode === 'image') {
     const e = engineById(IMG.engine);
     pill = `${e ? e.label : 'Auto'} · ${ASPECT_NAME[IMG.aspect] || IMG.aspect}`;
     setText($('#chatmode'), 'Image · ' + (e ? `${e.label}, ${e.note}` : 'best free engine, falls back on its own'));
-    setText($('#cmodel'), pill);
+    setHTML($('#cmodel'), esc(pill));
     $('#cmode').title = pill;
     return;
   }
@@ -900,13 +910,13 @@ function renderWhy() {
   } else {
     const v = s.tiers[WS.tier] || {};
     setHTML(line, v.provider
-      ? `Auto picks the best free model for the size. <b>${esc(WS.tier[0].toUpperCase() + WS.tier.slice(1))}</b> (${TIER_NOTE[WS.tier]}) is <b>${esc(via(v.provider, v.model))}</b> now.`
+      ? `<b>${esc(WS.tier[0].toUpperCase() + WS.tier.slice(1))}</b>, ${TIER_NOTE[WS.tier]}: <b>${esc(via(v.provider, v.model))}</b> now.`
       : 'Nothing can answer at this size. Add a key or start Ollama.');
     mode = v.provider ? via(v.provider, v.model) : 'nothing free';
-    pill = 'Auto · ' + WS.tier[0].toUpperCase() + WS.tier.slice(1);
+    pill = WS.tier[0].toUpperCase() + WS.tier.slice(1); size = ' model';
   }
   setText($('#chatmode'), mode);
-  setText($('#cmodel'), pill);
+  setHTML($('#cmodel'), esc(pill) + (size ? `<i>${size}</i>` : ''));
   $('#cmode').title = mode;
 }
 // Every model a ready provider offers, grouped by provider, so a specific one
@@ -1003,9 +1013,9 @@ function saveImg() { STORE.set('agx.img', IMG); renderImgMenu(); renderWhy(); }
 // Chat or Image: what the composer makes, plus Auto / Plan / Ask permission mode.
 const PERM_ORDER = ['auto', 'plan', 'ask'];
 const PERM_META = {
-  auto: {short: 'Auto', pill: 'Auto mode', tip: 'Auto mode · runs non-dangerous commands & browser actions automatically · Shift+Tab'},
-  plan: {short: 'Plan', pill: 'Plan mode', tip: 'Plan mode · read-only exploration and planning · Shift+Tab'},
-  ask:  {short: 'Ask',  pill: 'Ask mode',  tip: 'Ask mode · confirms browser clicks, code & shell commands · Shift+Tab'},
+  auto: {short: 'Auto', icon: 'bolt', pill: 'Auto mode', tip: 'Auto mode · runs non-dangerous commands & browser actions automatically · Shift+Tab'},
+  plan: {short: 'Plan', icon: 'plan', pill: 'Plan mode', tip: 'Plan mode · read-only exploration and planning · Shift+Tab'},
+  ask:  {short: 'Ask',  icon: 'ask', pill: 'Ask mode',  tip: 'Ask mode · confirms browser clicks, code & shell commands · Shift+Tab'},
 };
 function setPerm(mode) {
   WS.perm = PERM_ORDER.includes(mode) ? mode : 'auto';
@@ -1018,6 +1028,8 @@ function setPerm(mode) {
     cp.dataset.tip = m.tip;
     cp.hidden = WS.mode === 'image';
     setText($('#cperml'), m.short);
+    $('use', cp).setAttribute('href', '#i-' + m.icon);
+    cp.setAttribute('aria-label', `${m.pill}. Press to change it`);
   }
   if (hp) {
     hp.dataset.perm = WS.perm;
@@ -1283,13 +1295,13 @@ function genHTML(m, i) {
   const enh = meta.final_prompt && meta.final_prompt !== meta.prompt
     ? `<p class="note">${meta.remix ? 'Redrawn as' : 'Enhanced to'}: ${esc(meta.final_prompt)}</p>` : '';
   return `<div class="wmsg ai gen${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx" aria-hidden="true">${ic('ai')}</span><div>
-    ${by}${pic}${enh}${acts}</div></div>`;
+    ${pic}${enh}<div class="mfoot">${by}${acts}</div></div></div>`;
 }
 // The line a reply shows before its first word: a morphing X, a verb with a
 // light running through it, the model once known, and the seconds so far.
 function thinkHTML(m) {
   return `<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim"${m.status ? '' : ' data-verb'}>${esc(m.status || VERB[0])}…</span>
-    <small>${m.model ? esc(viaRef(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
+    <small>${m.model ? esc(viaShort(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
 }
 const TOOL_ICON = {web_search: 'search', read_url: 'ext', browser: 'globe', remember: 'ai', use_skill: 'file', run_code: 'play',
   computer: 'monitor', draw: 'image'};
@@ -1316,16 +1328,18 @@ function toolLabel(t) {
   return t.name + '…';
 }
 function toolsHTML(m) {
-  const tools = m.tools || [], srcs = [], seen = new Set();
-  tools.forEach(t => (t.sources || []).forEach(x => { if (x.url && !seen.has(x.url)) { seen.add(x.url); srcs.push(x); } }));
-  const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
-  const shots = tools.filter(t => t.media);
+  const tools = m.tools || [], shots = tools.filter(t => t.media);
   return `<div class="tools">${tools.map(t => `<span class="tchip${t.running ? ' run' : ''}${t.err ? ' bad' : ''}">
       ${ic(TOOL_ICON[t.name] || 'ai')}<span>${esc(t.label)}</span></span>`).join('')}</div>`
     + (shots.length ? `<div class="tshots">${shots.slice(-4).map(t => `<a${t.name === 'draw' ? ' class="drawn"' : ''} href="${esc(t.media)}" target="_blank" rel="noopener"
-      title="${esc(t.label)}"><img src="${esc(t.media)}" alt="${esc(t.label)}" loading="lazy"></a>`).join('')}</div>` : '')
-    + (srcs.length && !m.streaming ? `<div class="srcs"><span>Sources</span>${srcs.slice(0, 6).map(x =>
-      `<a href="${esc(x.url)}" target="_blank" rel="noopener" title="${esc(x.title)}">${esc(host(x.url))}</a>`).join('')}</div>` : '');
+      title="${esc(t.label)}"><img src="${esc(t.media)}" alt="${esc(t.label)}" loading="lazy"></a>`).join('')}</div>` : '');
+}
+// The pages an answer was read from, under the answer.
+function sourcesHTML(m) {
+  const srcs = [], seen = new Set(), host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return u; } };
+  (m.tools || []).forEach(t => (t.sources || []).forEach(x => { if (x.url && !seen.has(x.url)) { seen.add(x.url); srcs.push(x); } }));
+  return srcs.length && !m.streaming ? `<div class="srcs"><span>Sources</span>${srcs.slice(0, 6).map(x =>
+    `<a href="${esc(x.url)}" target="_blank" rel="noopener" title="${esc(x.title)}">${esc(host(x.url))}</a>`).join('')}</div>` : '';
 }
 // A browser step waiting for the user: Yes / Always (this site, this chat) / No.
 const ANSWERED = {y: 'Allowed', a: 'Allowed on this site for this chat', n: 'Not allowed', none: 'No answer'};
@@ -1347,25 +1361,26 @@ function msgHTML(m, i) {
     const edit = m.kind === 'text' && m.content && !WS.busy
       ? `<div class="wacts you-acts">${i === lastOf('user') ? `<button data-do="editMsg" data-i="${i}">${ic('pen')}Edit</button>` : ''}
         <button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button></div>` : '';
-    return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : m.skill ? `<span class="ytag">${ic('file')}${esc(m.skill)} skill</span>` : ''}${m.files ? `<div class="ufiles">${m.files.map(f =>
-      `<span class="fchip">${ic('doc')}<b>${esc(f.name)}</b><small>${esc(fsize(f.size || 0))}</small></span>`).join('')}</div>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}
+    return `${edit ? '<div class="youwrap">' : ''}<div class="wmsg you${m.kind === 'gen' ? ' gen' : ''}" data-i="${i}">${m.kind === 'gen' ? `<span class="ytag">${ic(m.image ? 'wand' : 'image')}${m.image ? 'Remix' : 'Image'}</span>` : m.skill ? `<span class="ytag">${ic('file')}${esc(m.skill)} skill</span>` : ''}${m.content ? `<div class="body">${esc(m.content)}</div>` : ''}${m.files ? `<div class="ufiles">${m.files.map(f =>
+      `<span class="fchip">${ic('doc')}<b>${esc(f.name)}</b><small>${esc(fsize(f.size || 0))}</small></span>`).join('')}</div>` : ''}
       ${m.image ? `<img src="${esc(m.image)}" alt="Attached image">` : m.imgGone ? '<p class="note">An image was attached (not kept in history).</p>' : ''}</div>${edit ? edit + '</div>' : ''}`;
   }
   const ext = m.image ? (m.image.match(/^data:image\/(\w+)/) || [, 'png'])[1].replace('jpeg', 'jpg') : '';
   const body = m.streaming && !m.content ? thinkHTML(m)
     : m.err ? esc(m.content) : m.content ? (m.streaming ? caretIn(mdLite(m.content)) : mdLite(m.content)) : '';
   const last = i === lastOf('assistant');
-  const meta = [m.model ? esc(viaRef(m.model)) : '', m.tier ? esc(m.tier) : '', m.secs ? m.secs + ' s' : ''].filter(Boolean).join(' · ');
+  const meta = [m.model ? `<span title="${esc(viaRef(m.model))}">${esc(viaShort(m.model))}</span>` : '', m.tier ? esc(m.tier) : '', m.secs ? m.secs + ' s' : ''].filter(Boolean).join(' · ');
   return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx${m.streaming ? ' busy' : ''}" aria-hidden="true">${ic('ai')}</span><div>
-    <div class="by">${m.err ? 'Error' : 'AGX'}${meta && !(m.streaming && !m.content) ? `<small>${meta}</small>` : ''}</div>
     ${m.tools && m.tools.length ? toolsHTML(m) : ''}${m.asks && m.asks.length ? asksHTML(m) : ''}
     ${body ? `<div class="body${m.streaming && !m.content ? ' thinking' : ''}">${body}</div>` : ''}
     ${m.stopped ? '<p class="note">Stopped.</p>' : m.note && m.content ? `<p class="note">${esc(m.note)}</p>` : ''}
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
+    ${sourcesHTML(m)}
+    <div class="mfoot"><div class="by">${m.err ? 'Error' : 'AGX'}${meta && !(m.streaming && !m.content) ? `<small>${meta}</small>` : ''}</div>
     ${!m.streaming && !m.pending ? `<div class="wacts">
       ${m.content && !m.err ? `<button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button>` : ''}
-      ${last && !WS.busy ? `<button data-do="retryMsg" data-i="${i}">${ic('cycle')}Regenerate</button>` : ''}
-      ${m.kind === 'gen' && m.image ? `<a class="btn art-btn" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}</div>` : ''}
+      ${last && !WS.busy ? `<button data-do="retryMsg" data-i="${i}">${ic('cycle')}${m.err ? 'Try again' : 'Regenerate'}</button>` : ''}
+      ${m.kind === 'gen' && m.image ? `<a class="btn art-btn" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}</div>` : ''}</div>
   </div></div>`;
 }
 // The caret of a reply still being written sits at the end of its last line, not on a line of its own.
@@ -1386,7 +1401,7 @@ function renderWsLog() {
   $('#chatmore').hidden = home;
   if ($('#view-chat').classList.contains('home') !== home) {
     $('#view-chat').classList.toggle('home', home);
-    if (home && typeof hudFetch === 'function') { deckClock(); hudFetch(); deckOpen(); }
+    if (home && typeof hudFetch === 'function') { deckClock(); hudFetch(); }
     if (typeof wallPlay === 'function') { wallPlay(); homeShade(); }
   }
   el.innerHTML = WS.log.map(msgHTML).join('');
@@ -1410,6 +1425,7 @@ function renderWsMsg(i) {
   if (!WS.log[i].streaming) renderMermaid();
 }
 function stickBottom() { if (WS.stick) { const s = $('#chatscroll'); s.scrollTop = s.scrollHeight; } syncToBottom(); }
+if (window.ResizeObserver) new ResizeObserver(() => { if (WS.stick && WS.log.length) stickBottom(); }).observe($('#wslog'));
 function syncToBottom() {
   const s = $('#chatscroll'), far = s.scrollHeight - s.scrollTop - s.clientHeight > 160;
   $('#tobottom').hidden = !(far && WS.log.length);
@@ -1436,14 +1452,16 @@ function renderTok() {
   const kept = fitHistory(turns, draft), left = turns.length - kept.length;
   const chars = kept.reduce((n, m) => n + Math.min(m.content.length, LIM.msg), 0) + Math.min(draft.length, LIM.msg);
   const over = draft.length > LIM.msg;
-  if (!chars) { el.textContent = ''; el.className = 'c-tok'; el.removeAttribute('title'); return; }
+  const send = $('#composer .c-send');
+  if (!chars) { el.textContent = ''; el.className = 'c-tok'; el.removeAttribute('title'); send.removeAttribute('title'); return; }
   const k = n => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(n));
   el.textContent = `~${k(Math.ceil(chars / 4))} / ${k(Math.round(LIM.total / 4))}${over ? ' · too long' : left ? ' · trimmed' : ''}`;
-  el.className = 'c-tok' + (over ? ' bad' : left ? ' warn' : '');
+  el.className = 'c-tok' + (over ? ' bad' : left ? ' warn' : chars < LIM.total * .6 ? ' low' : '');
   el.title = `About ${Math.ceil(chars / 4).toLocaleString()} tokens go with your next message (an estimate at 4 characters each). `
     + `One send carries up to ${LIM.total.toLocaleString()} characters.`
     + (left ? ` ${plural(left, 'earlier message')} ${left === 1 ? 'is' : 'are'} left out to fit.` : '')
     + (over ? ` This message alone is ${draft.length.toLocaleString()} characters, over the ${LIM.msg.toLocaleString()} one message may hold.` : '');
+  send.title = WS.busy ? 'Stop' : `Send · about ${el.textContent.slice(1)} tokens`;
 }
 // Chats are saved on the AGX machine (state/chats), shared with the agx
 // terminal client; this browser keeps a copy for speed.
@@ -1856,7 +1874,7 @@ function renderGallery() {
   setText($('#galsub'), n ? `${plural(n, 'image')} · drawn here, in the terminal and through the API` : 'Everything AGX has drawn');
   if (!n) {
     setHTML($('#gallery'), `<div class="gempty">${ic('image')}<h2>Nothing drawn yet</h2>
-      <p>Switch the composer to Image, or run <code>agx img "a lighthouse at dawn"</code> in a terminal.</p>
+      <p>Describe one in the chat box, or run <code>agx img "a fox"</code></p>
       <button class="btn primary" data-do="newImage">${ic('image')}Make the first one</button></div>`);
     return;
   }
@@ -2049,7 +2067,9 @@ function unattach() {
 function syncSend() {
   document.documentElement.toggleAttribute('data-busy', !!WS.busy);      // the chat box's edge runs while AGX works
   const b = $('#composer .c-send'), stop = !!(WS.busy && WS.ctrl);
-  b.disabled = !stop && (WS.busy || !($('#wsq').value.trim() || WS.image || (WS.files || []).length));
+  const some = !!($('#wsq').value.trim() || WS.image || (WS.files || []).length);
+  $('#composer').classList.toggle('ready', some || !!WS.busy);          // talk gives way to send
+  b.disabled = !stop && (WS.busy || !some);
   if (b.classList.contains('stop') !== stop) {
     b.classList.toggle('stop', stop);
     b.innerHTML = `<svg class="i"><use href="#i-${stop ? 'stop' : 'up'}"/></svg>`;
@@ -2071,8 +2091,7 @@ function closeMenu() {
   const open = $$('#modemenu,#imgmenu,#chatmenu').filter(m => !m.hidden);
   if (!open.length) return;
   open.forEach(m => { m.hidden = true; });
-  $('#cmode').setAttribute('aria-expanded', 'false');
-  $('#chatmore').setAttribute('aria-expanded', 'false');
+  ['#cmode', '#chatmore'].forEach(b => $(b).setAttribute('aria-expanded', 'false'));
 }
 function toggleKeys() {
   const panel = $('#keyspanel'), open = panel.hidden;
@@ -2235,8 +2254,8 @@ function renderRoutines() {
     : next && due(next) ? `${next.name} is due now` : next ? `Next up: ${next.name}, ${stamp(next.next_run)}`
     : list.length ? 'Nothing scheduled' : 'Put AGX on a schedule');
   setText($('#rtsub'), list.length
-    ? `${on.length} on${list.length - on.length ? ` · ${list.length - on.length} paused` : ''} · ${plural(runs, 'run')} so far · they start while the dashboard service is running, and once on start-up for a run that was missed.`
-    : 'A routine is a prompt and a schedule in plain words: every day at 8am, weekdays at 9:30, every 2 hours. Same as agx routine add in the terminal.');
+    ? `${on.length} on${list.length - on.length ? ` · ${list.length - on.length} paused` : ''} · ${plural(runs, 'run')} so far · a missed one runs when the computer is back`
+    : 'A prompt and a time in plain words: every day at 8am, weekdays at 9:30, every 2 hours.');
   if (!list.length) {
     const ideas = rtIdeas();
     setHTML($('#rtlist'), `<div class="rt-empty">
@@ -2333,8 +2352,7 @@ const K = {items: [], at: 0};
 // and chats. Live values (volume, free space, what's playing) ride along.
 function kItems() {
   const d = HUD.d || {}, vol = d.volume || {}, m = d.media;
-  const nav = $$('.rail-grp .nav');
-  const alt = h => { const i = nav.findIndex(a => a.getAttribute('href') === h); return i < 0 ? '' : 'Alt ' + ((i + 1) % 10); };
+  const alt = h => (($(`.rail .nav[href="${h}"]`) || document.body).getAttribute('aria-keyshortcuts') || '').replace('+', ' ');
   const act = (k, sub, icon, run, key = '') => ({g: 'Actions', k, sub, icon, go: run, key});
   const page = (k, sub, icon, hash) => ({g: 'Pages', k, sub, icon, hash, key: alt(hash)});
   const fake = data => ({dataset: data});
@@ -2376,7 +2394,9 @@ function kItems() {
     page('Routines', 'work on a schedule', 'repeat', '#/routines'),
     page('Computer', 'health and controls', 'monitor', '#/computer'),
     page('Phone', 'WhatsApp and Telegram', 'phone', '#/phone'),
+    page('CTF solver', 'paste a challenge, get the flag', 'target', '#/ctf'),
     page('Remote', 'steer an agx terminal', 'term', '#/remote'),
+    page('Workers', 'agents that each work in their own copy of a repo', 'branch2', '#/workers'),
     page('API & terminal', 'one endpoint for every model', 'code', '#/api'),
     page('Command Center', 'supervisor, 12 specialist agents, workspaces & DAG workflows', 'chip', '#/os'),
   ];
@@ -2632,9 +2652,8 @@ function rcRender() {
       ${x.busy ? '<i class="dot busy" title="working"></i>' : '<i class="dot" title="waiting for you"></i>'}</button>`).join('');
   if (!cur) {
     feed.innerHTML = `<div class="rc-empty">${ic('term')}<h2>Nothing on remote control yet</h2>
-      <p>In <code>agx</code>, type <code>/rc</code> (or start it with <code>agx rc</code>). Then follow it here or in
-      Telegram: you see each step, answer its questions with a tap, and send it your next message.</p>
-      <p class="note">On your phone, open this page over your tailnet (<code>tailnet.sh link</code>), or pair the Telegram bot.</p></div>`;
+      <p>Type <code>/rc</code> in agx, then follow and steer it from here.</p>
+      <p class="note">On your phone: <code>tailnet.sh link</code>, or the Telegram bot.</p></div>`;
     return;
   }
   const answered = {};
@@ -2704,6 +2723,7 @@ function pcHudRender() {
   if (!el || !h) return;
   const v = h.voice || {}, hy = h.hyprland || {};
   const st = v.state || 'idle', busy = st !== 'idle' && st !== 'error';
+  el.hidden = st === 'idle';                     // nothing to say: no card (the chat box has the voice button)
   const w = hy.window, win = w ? `Looking at ${w.title || w.class || 'a window'}` : '';
   const traces = (h.traces || []).slice(0, 3).map(t =>
     `<div>${esc(t.kind || 'trace')} · ${esc(t.name || t.detail || '')}${t.ms ? ` (${Math.round(t.ms)} ms)` : ''}</div>`
@@ -2827,7 +2847,7 @@ function alRender(rows) {
   if (!rows || !rows.length) return setHTML(el, '<li class="al-none">Nothing has run from your phone yet.</li>');
   setHTML(el, rows.map(r => `<li class="al-row ${r.ok ? 'ok' : 'no'}">
     <span class="al-ic">${ic(r.kind === 'power' ? 'power' : 'term')}</span>
-    <span class="al-what"><code>${esc(short(r.what, 90))}</code><small>${r.ok ? 'Ran' : 'Not run'} · ${esc(AL_HOW[r.how] || r.how || '')}</small></span>
+    <code title="${esc(r.what)}">${esc(short(r.what, 90))}</code><small>${r.ok ? '' : 'not run · '}${esc(AL_HOW[r.how] || r.how || '')}</small>
     <time>${esc(PH_WHEN(r.at))}</time></li>`).join(''));
 }
 // sliders: send while dragging (throttled), and once more on release
@@ -2857,8 +2877,6 @@ const PH_DEMO = [
   ['agx', '🔒 Locked.', '21:04'],
   ['me', '```py\nn = int(input())\nprint(n * n)\n```\ninput:\n12', '21:05'],
   ['agx', '▶ *Python* · 0.1 s ✓\n```\n144\n```', '21:05'],
-  ['me', '!uptime -p', '21:07'],
-  ['agx', '```\nup 3 hours, 12 minutes\n```', '21:07'],
   ['me', 'battery', '21:08'],
   ['agx', '🔋 64% (Discharging)\n💾 27G free, 95% used\n🌡 51.0°C', '21:08'],
 ];
@@ -2905,53 +2923,51 @@ async function phLoad() {
     await new Promise(r => setTimeout(r, st === 'pairing' || st === 'connecting' ? 1200 : 4000));
   }
 }
+// Each line says one thing: what it is, how it is, and the one button that changes it. The body under it is only for what
+// you still have to do.
+function phHead(k, lamp, state, act, body) {
+  $(`#ph${k}lamp`).className = 'lamp ' + lamp;
+  setHTML($(`#ph${k}state`), state);
+  setHTML($(`#ph${k}do`), act || '');
+  const el = $(`#ph${k}body`);
+  el.hidden = !body;
+  setHTML(el, body || '');
+}
 function phRender() {
-  const wa = PH.d.whatsapp || {}, tg = PH.d.telegram || {};
-  let h;
+  const wa = PH.d.whatsapp || {}, tg = PH.d.telegram || {}, link = `<button class="btn sm primary" data-do="phPair">${ic('phone')}Link</button>`;
   if (!wa.deps) {
-    h = `<div class="ph-state warn"><span class="lamp"></span>Not set up</div>
-      <p>Install the WhatsApp helper once, in a terminal: <code>agx whatsapp setup</code>. Then come back here to link it.</p>`;
+    phHead('wa', 'warn', 'not set up', '', '<p>Run <code>agx whatsapp setup</code> in a terminal once, then link it here.</p>');
   } else if (wa.state === 'online') {
-    h = `<div class="ph-state ok"><span class="lamp"></span>Connected${wa.me ? ' as ' + esc(wa.me) : ''}</div>
-      <p>Text your own chat, the one WhatsApp calls <b>You</b>. AGX answers there and nowhere else.</p>
-      <div class="ph-acts"><button class="btn sm danger" data-do="phUnlink">${ic('x')}Unlink</button></div>`;
+    phHead('wa', 'ok', wa.me ? '<span class="wide">connected as </span>' + esc(wa.me) : 'connected', `<button class="btn sm danger" data-do="phUnlink">Unlink</button>`,
+      wa.unread ? `<p class="warn">${plural(wa.unread, 'message')} could not be read today. Send ${wa.unread === 1 ? 'it' : 'them'} again.</p>`
+        : '<p>Write to yourself in WhatsApp. AGX answers in that chat only.</p>');
   } else if (wa.state === 'pairing') {
-    h = `<div class="ph-link">
+    phHead('wa', 'busy', wa.qr ? 'scan the code' : 'getting a code…', '<button class="btn sm" data-do="phCancel">Cancel</button>', `<div class="ph-link">
       ${wa.qr ? `<div class="ph-qr">${qrSvg(wa.qr)}</div>` : `<div class="ph-qr wait"><span class="xspin" aria-hidden="true"></span></div>`}
       <ol class="ph-steps">
         <li><span>On your phone open <b>WhatsApp → Settings → Linked devices</b>.</span></li>
-        <li><span>Tap <b>Link a device</b> and point the camera at this code.</span></li>
-        <li><span>Wait a few seconds. This page turns green when it's linked.</span></li>
-      </ol></div>
-      <div class="ph-acts"><button class="btn sm" data-do="phCancel">Cancel</button>
-      <span class="hint">${wa.qr ? 'The code refreshes by itself.' : 'Getting a code from WhatsApp…'}</span></div>`;
+        <li><span>Tap <b>Link a device</b> and point the camera at this code. It refreshes by itself.</span></li>
+        <li><span>Wait a few seconds. The dot above turns green when it's linked.</span></li>
+      </ol></div>`);
   } else if (wa.state === 'connecting') {
-    h = `<div class="ph-state busy"><span class="lamp"></span>Connecting…</div>
-      <p>${esc(wa.note || 'Signing in with the saved link.')}</p>`;
+    phHead('wa', 'busy', 'connecting…', '', wa.note ? `<p>${esc(wa.note)}</p>` : '');
   } else {
-    const why = wa.unlinked_at
-      ? `<p>WhatsApp unlinked this computer, so messages stopped reaching AGX. Link it again with a new code.</p>
-        <p class="hint">Noticed ${esc(PH_WHEN(wa.unlinked_at))}</p>`
-      : `<p>Link your WhatsApp to text AGX from your phone: run commands, send code to run, ask anything.</p>`;
-    h = `<div class="ph-state warn"><span class="lamp"></span>${wa.state === 'off' ? 'Not running' : 'Not linked'}</div>${why}
-      ${wa.note && !wa.unlinked_at ? `<p class="hint">${esc(wa.note)}</p>` : ''}
-      <div class="ph-acts"><button class="btn primary" data-do="phPair">${ic('phone')}Link WhatsApp</button></div>`;
+    phHead('wa', 'warn', wa.state === 'off' ? 'not running' : 'not linked', link,
+      wa.unlinked_at ? `<p class="warn">Unlinked by WhatsApp, seen ${esc(PH_WHEN(wa.unlinked_at))}. Link it again to get your messages.</p>`
+        : `<p>${esc(wa.note || 'Link it to run commands, send code and ask anything from your phone.')}</p>`);
   }
-  setHTML($('#phwabody'), h);
   $('#phset').hidden = !wa.deps;
   $('#phcmd').setAttribute('aria-checked', String(!!wa.commands));
   $('#phalert').setAttribute('aria-checked', String(!!wa.alerts));
   const auto = $('#phauto');
   auto.classList.toggle('on', !!(wa.autorun && wa.commands));
-  setText(auto, !wa.commands ? 'Commands are off, so nothing runs on this computer from the phone. Code still runs in the sandbox.'
-    : wa.autorun ? 'Auto-run is on: commands run without asking you first. Shut down, restart and sleep still wait for your yes. Send /autorun off to WhatsApp to get the yes/no back for everything.'
-      : 'Each command waits for your yes, always or no. Send /autorun on to WhatsApp to skip that.');
+  setHTML(auto, !wa.commands ? '<span><b>Commands are off</b><small>code you send still runs, in the sandbox</small></span>'
+    : wa.autorun ? '<span><b>Runs without asking</b><small>only shut down, restart and sleep ask first</small></span><small>change: <code>/autorun off</code></small>'
+      : '<span><b>Asks before each command</b><small>answer yes, always or no</small></span><small>change: <code>/autorun on</code></small>');
   alRender(PH.d.activity);
-  setHTML($('#phtgbody'), !tg.token
-    ? `<div class="ph-state"><span class="lamp"></span>No bot yet</div>
-      <p>Make one with @BotFather, then run <code>agx telegram setup</code> and <code>agx telegram pair</code>.</p>`
-    : `<div class="ph-state ${tg.online ? 'ok' : 'warn'}"><span class="lamp"></span>${tg.online ? 'Online' : 'Not running'}${tg.bot ? ' · ' + esc(tg.bot) : ''}</div>
-      <div class="ph-meta"><span>${plural(tg.paired || 0, 'chat')} paired</span><span>Commands ${tg.commands ? 'on' : 'off'}</span></div>`);
+  if (!tg.token) phHead('tg', '', 'no bot yet', '', '<p>Make one with @BotFather, then run <code>agx telegram setup</code> and <code>agx telegram pair</code>.</p>');
+  else phHead('tg', tg.online ? 'ok' : 'warn', (tg.online ? 'online' : 'not running') + (tg.bot ? '<span class="wide"> as </span> ' + esc(tg.bot) : ''),
+    `<small>${plural(tg.paired || 0, 'chat')} paired · commands ${tg.commands ? 'on' : 'off'}</small>`, '');
 }
 
 // ====================================================================== CTF
@@ -3697,8 +3713,8 @@ document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'O' || e.key === 'o')) { e.preventDefault(); newChat(); return; }
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'b' || e.key === 'B')) { e.preventDefault(); setSide(!sideIsOpen()); return; }
   if (e.altKey && !e.ctrlKey && !e.metaKey && /^Digit[0-9]$/.test(e.code)) {
-    const rail = $$('.rail-grp .nav'), i = (+e.code.slice(5) + 9) % 10;
-    if (rail[i]) { e.preventDefault(); go(rail[i].getAttribute('href')); }
+    const a = $(`.rail [aria-keyshortcuts="Alt+${e.code.slice(5)}"]`);
+    if (a) { e.preventDefault(); go(a.getAttribute('href')); }
     return;
   }
   if (e.key === 'Escape') {
@@ -4117,7 +4133,7 @@ function deckClock() {
   const now = new Date();
   const hm = now.toLocaleTimeString([], HM), clock = $('#hclock');
   if (clock.dataset.t && clock.dataset.t !== hm && !STILL) {
-    replay(clock, 'slip'); replay(clock.parentNode, 'dk-lock'); replay($('#view-chat'), 'dk-scan');
+    replay(clock, 'turned');
   }
   rollText(clock, hm);
   rollText($('#hsec'), String(now.getSeconds()).padStart(2, '0'));
@@ -4269,154 +4285,119 @@ function _lvPersistFlag(on, sid) {
 }
 
 // ---------------------------------------------------------------- the voice sphere
-// A globe of glowing dust: points on a turning sphere whose surface swells in smooth lobes with the voice, dust that
-// drifts off it with short trails, and, while AGX thinks, a tilted ring of dust orbiting it.
+// A globe of fine grains in the theme's colour, lit like a real ball: bright where the light falls and along the rim, faint at
+// the back. Its surface swells in smooth waves with the voice. While AGX thinks, the globe twists and a band of light wanders over it.
 // `level` is real: the microphone's loudness while listening, the spoken reply's output (a Web Audio analyser) while
 // speaking. When the output cannot be tapped (the browser's own speech) it shows a steady pulse instead of a level.
 const VSPHERE = (() => {
-  const TONES = {idle: [150, 178, 255], connecting: [150, 178, 255], listening: [92, 224, 255], speech_detected: [92, 224, 255],
-    transcribing: [255, 194, 102], thinking: [255, 194, 102], speaking: [118, 178, 255], interrupted: [255, 138, 196],
-    recovering: [255, 138, 196], error: [255, 116, 116]};
-  const SECOND = {speaking: [160, 140, 255], thinking: [255, 150, 80], listening: [170, 255, 236], speech_detected: [170, 255, 236]};
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-  const S = {cv: null, cx: null, pts: [], ring: [], dust: [], tone: TONES.idle.slice(), tone2: TONES.idle.slice(), want: TONES.idle,
-             want2: TONES.idle, mode: 'idle', bands: new Float32Array(72), heard: null, lvl: 0, raw: 0, spin: 0, t: 0, last: 0, raf: 0, size: 0, ringA: 0, pulse: false, acc: 0};
-  const sprites = new Map();
-  function sprite(r, g, b) {                        // a soft round dot in one colour, drawn once and reused
-    const k = (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3);
-    let c = sprites.get(k);
-    if (!c) {
-      if (sprites.size > 96) sprites.clear();
-      c = document.createElement('canvas'); c.width = c.height = 32;
-      const x = c.getContext('2d'), gr = x.createRadialGradient(16, 16, 0, 16, 16, 16);
-      gr.addColorStop(0, `rgba(${r},${g},${b},1)`); gr.addColorStop(.22, `rgba(${r},${g},${b},.6)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
-      x.fillStyle = gr; x.fillRect(0, 0, 32, 32); sprites.set(k, c);
-    }
-    return c;
+  const LIVE = {listening: 1, speech_detected: 1, transcribing: 1, thinking: 1, speaking: 1, error: 1};      // any other state rests, dimmer
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)'), SHADES = 12, LIGHT = [-.52, -.6, .61];
+  const S = {cv: null, cx: null, n: 0, at: new Float32Array(0), dust: [], tone: null, want: null, ramp: [], rampOf: '', mode: 'idle', bands: new Float32Array(18),
+             heard: null, lvl: 0, raw: 0, awake: 0, think: 0, spin: 0, t: 0, last: 0, raf: 0, size: 0, pulse: false, acc: 0};
+  const probe = document.createElement('canvas').getContext('2d', {willReadFrequently: true}), known = new Map();
+  function themeColour(name) {                      // any CSS colour as [r, g, b]
+    const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#9fb4d8';
+    if (!known.has(v)) { probe.fillStyle = '#9fb4d8'; probe.fillStyle = v; probe.fillRect(0, 0, 1, 1); known.set(v, [...probe.getImageData(0, 0, 1, 1).data].slice(0, 3)); }
+    return known.get(v);
+  }
+  function shade() {                                // SHADES soft dots, from the colour in shadow to nearly white
+    const c = S.tone.map(Math.round), key = c.join();
+    if (key === S.rampOf) return;
+    S.rampOf = key;
+    S.ramp = Array.from({length: SHADES}, (_, i) => {
+      const f = i / (SHADES - 1), to = f < .55 ? c.map(v => v * (.42 + .58 * f / .55)) : c.map(v => v + (255 - v) * (f - .55) / .45 * .82), rgb = to.map(Math.round).join();
+      const dot = document.createElement('canvas'); dot.width = dot.height = 32;
+      const x = dot.getContext('2d'), g = x.createRadialGradient(16, 16, 0, 16, 16, 16);
+      g.addColorStop(0, `rgba(${rgb},1)`); g.addColorStop(.26, `rgba(${rgb},.62)`); g.addColorStop(1, `rgba(${rgb},0)`);
+      x.fillStyle = g; x.fillRect(0, 0, 32, 32);
+      return dot;
+    });
   }
   function build(n) {
-    S.pts = [];
-    const g = Math.PI * (3 - Math.sqrt(5));
-    for (let i = 0; i < n; i++) {
-      const y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y), a = i * g, j = () => (Math.random() - .5) * .07;
-      let x = Math.cos(a) * r + j(), yy = y + j(), z = Math.sin(a) * r + j();          // a little out of line: dust, not a grid
-      const m = Math.hypot(x, yy, z) * (1 + (Math.random() - .5) * .035);
-      S.pts.push({x: x / m, y: yy / m, z: z / m, s: Math.random() < .7 ? .35 + Math.random() * .45 : .75 + Math.random() * .7, k: Math.random()});
+    S.n = n; S.at = new Float32Array(n * 4);
+    const g = Math.PI * (3 - Math.sqrt(5)), j = 3.4 / Math.sqrt(n);
+    for (let i = 0; i < n; i++) {                   // evenly spread, then each a little out of line: grains, not a grid
+      let y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y), x = Math.cos(i * g) * r + (Math.random() - .5) * j, z = Math.sin(i * g) * r + (Math.random() - .5) * j;
+      y += (Math.random() - .5) * j;
+      const m = Math.hypot(x, y, z);
+      S.at.set([x / m, y / m, z / m, Math.random() < .9 ? .42 + Math.random() * .4 : .85 + Math.random() * .6], i * 4);
     }
-    S.ring = [];
-    for (let i = 0; i < Math.round(n / 5); i++) S.ring.push({a: Math.random() * 6.283, r: 1.34 + Math.random() * .1, v: .55 + Math.random() * .25, y: (Math.random() - .5) * .025});
   }
   function size() {
     if (!S.cv) return;
-    const r = S.cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2);
-    const px = Math.max(40, Math.round(r.width * d));
+    const w = S.cv.getBoundingClientRect().width, px = Math.max(40, Math.round(w * Math.min(devicePixelRatio || 1, 2)));
     if (S.cv.width !== px) S.cv.width = S.cv.height = px;
     S.size = px;
-    const n = r.width < 100 ? 420 : r.width < 200 ? 900 : (innerWidth < 700 ? 1300 : 2400);
-    if (S.pts.length !== n) build(n);
+    const n = w < 100 ? 520 : w < 200 ? 1200 : innerWidth < 700 ? 2000 : 3400;
+    if (S.n !== n) build(n);
   }
   function spawn(L) {
-    if (S.dust.length > 260) return;
-    const a = Math.random() * 6.283, b = Math.acos(2 * Math.random() - 1);
-    const nx = Math.sin(b) * Math.cos(a), ny = Math.cos(b), nz = Math.sin(b) * Math.sin(a), out = .22 + L * .95;
-    S.dust.push({x: nx * 1.03, y: ny * 1.03, z: nz * 1.03, vx: nx * out + (Math.random() - .5) * .15, vy: ny * out + (Math.random() - .5) * .15,
-                 vz: nz * out + (Math.random() - .5) * .15, life: 0, max: 1.2 + Math.random() * 1.4});
+    if (S.dust.length > 120) return;
+    const a = Math.random() * 6.283, b = Math.acos(2 * Math.random() - 1), x = Math.sin(b) * Math.cos(a), y = Math.cos(b), z = Math.sin(b) * Math.sin(a), out = .16 + L * .6;
+    S.dust.push({x: x * 1.04, y: y * 1.04, z: z * 1.04, vx: x * out, vy: y * out, vz: z * out, life: 0, max: 1.4 + Math.random() * 1.4, s: .4 + Math.random() * .4});
   }
   function frame(now) {
     S.raf = 0;
     if (!S.cv || !S.cv.isConnected || document.hidden || S.cv.closest('[hidden]')) return;
     if (S.last && now - S.last < 6.5) { S.raf = requestAnimationFrame(frame); return; }      // 120 a second is plenty, on any screen
     const dt = Math.min(.05, (now - (S.last || now)) / 1000); S.last = now; S.t += dt;
-    const e = Math.min(1, dt * 5);
-    for (let i = 0; i < 3; i++) { S.tone[i] += (S.want[i] - S.tone[i]) * e; S.tone2[i] += (S.want2[i] - S.tone2[i]) * e; }
+    const ease = (v, to, k) => v + (to - v) * Math.min(1, dt * k);
+    for (let i = 0; i < 3; i++) S.tone[i] = Math.abs(S.want[i] - S.tone[i]) < 1.5 ? S.want[i] : ease(S.tone[i], S.want[i], 5);
     const target = S.pulse ? .2 + .12 * Math.sin(S.t * 5) : S.raw;
-    S.lvl += (target - S.lvl) * (target > S.lvl ? .45 : .09);
-    S.ringA += ((S.mode === 'thinking' ? 1 : 0) - S.ringA) * Math.min(1, dt * 2.5);
+    S.lvl += (target - S.lvl) * (target > S.lvl ? .4 : .08);
+    S.awake = ease(S.awake, LIVE[S.mode] ? 1 : 0, 3); S.think = ease(S.think, S.mode === 'thinking' ? 1 : 0, 2.6);
+    for (let i = 0; i < S.bands.length; i++) {
+      const to = S.heard ? S.heard[Math.min(S.heard.length - 1, Math.floor(i * S.heard.length / S.bands.length))] : 0;
+      S.bands[i] += (to - S.bands[i]) * (to > S.bands[i] ? .35 : Math.min(1, dt * 6));
+    }
     draw(dt);
     if (!reduced.matches) S.raf = requestAnimationFrame(frame);
   }
   function draw(dt) {
-    const c = S.cx, W = S.size, R = W * .27, L = S.lvl, t = S.t, th = S.mode === 'thinking', cxy = W / 2;
-    const base = 2.6 + W / 105;                      // dot size grows slowly with the canvas
-    c.clearRect(0, 0, W, W);
-    const [r, g, b] = S.tone.map(Math.round), [r2, g2, b2] = S.tone2.map(Math.round);
-    const halo = c.createRadialGradient(cxy, cxy, R * .35, cxy, cxy, cxy);
-    halo.addColorStop(0, `rgba(${r},${g},${b},${.1 + L * .2})`); halo.addColorStop(.5, `rgba(${r},${g},${b},${.035 + L * .07})`);
-    halo.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    shade();
+    const c = S.cx, W = S.size, mid = W / 2, R = W * .29, L = S.lvl, t = S.t, th = S.think, [r, g, b] = S.tone.map(Math.round);
+    const base = 2 + W / 170, lit = .58 + .42 * S.awake, sin = Math.sin, last = S.bands.length - 1;
+    c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.clearRect(0, 0, W, W);
+    const halo = c.createRadialGradient(mid, mid, 0, mid, mid, mid), at = R / mid;      // the light it throws on what is around it, strongest at its edge
+    halo.addColorStop(0, `rgba(${r},${g},${b},${(.045 + L * .1) * lit})`); halo.addColorStop(at * .8, `rgba(${r},${g},${b},${(.06 + L * .12) * lit})`);
+    for (let k = 0; k <= 10; k++) { const f = k / 10; halo.addColorStop(at * 1.02 + (1 - at * 1.02) * f, `rgba(${r},${g},${b},${((.15 + L * .22) * Math.exp(-3.4 * f) * (1 - f) * lit).toFixed(4)})`); }      // and thinning out like air
     c.fillStyle = halo; c.fillRect(0, 0, W, W);
-    S.spin += dt * (th ? .9 : .2 + L * .6);
-    const ay = S.spin, ax = .38 + .05 * Math.sin(t * .3), cy = Math.cos(ay), sy = Math.sin(ay), cxr = Math.cos(ax), sxr = Math.sin(ax);
-    const one = sprite(r, g, b), two = sprite(r2, g2, b2), amp = .02 + L * .2 + (th ? .03 : 0);
+    S.spin += dt * (.16 + L * .35 + th * .5);
+    const tilt = .36 + .06 * sin(t * .3), cy = Math.cos(S.spin), sy = sin(S.spin), cx = Math.cos(tilt), sx = sin(tilt);
+    const amp = .03 + L * .16 + th * .035, twist = th * sin(t * 1.1) * 1.15, sweep = sin(t * 1.7) * 1.15, breathe = 1 + .012 * sin(t * 1.2);
     c.globalCompositeOperation = 'lighter';
-    const put = (x, y, z, s, a, spr) => {
-      let X = x * cy + z * sy, Z = -x * sy + z * cy;
-      const Y = y * cxr - Z * sxr; Z = y * sxr + Z * cxr;
-      const k = 2.9 / (2.9 - Z), d = Math.max(0, Math.min(1, (Z + 1.3) / 2.6)), sz = s * (.55 + 1.1 * d) * base;
-      c.globalAlpha = Math.min(1, a * (.08 + .92 * d * d));
-      c.drawImage(spr, cxy + X * R * k - sz / 2, cxy + Y * R * k - sz / 2, sz, sz);
-      return Z;
+    const put = (x, y, z, s, bright) => {
+      const k = 3.4 / (3.4 - z), d = s * (.62 + .5 * (z + 1)) * base;
+      c.globalAlpha = Math.min(1, bright * 1.2);
+      c.drawImage(S.ramp[Math.min(SHADES - 1, Math.max(0, Math.floor(bright * SHADES)))], mid + x * R * k - d / 2, mid + y * R * k - d / 2, d, d);
     };
-    for (let pass = 0; pass < 2; pass++) {
-      for (const p of S.pts) {
-        let x = p.x, y = p.y, z = p.z;
-        if (th) { const tw = Math.sin(t * 1.3) * y * 1.05, ct = Math.cos(tw), st = Math.sin(tw); [x, z] = [x * ct - z * st, x * st + z * ct]; }
-        const n = Math.sin(x * 2.1 + t * 1.5) * Math.sin(y * 1.8 - t * 1.1) * Math.sin(z * 2.3 + t * .8) * 1.15 + .3 * Math.sin(x * 3.6 - y * 1.5 + z * 1.2 + t * 2.1);
-        const sw = 1 + amp * n + .015 * Math.sin(t * 1.1);
-        x *= sw; y *= sw; z *= sw;
-        const front = (y * sxr + (-x * sy + z * cy) * cxr) >= 0;
-        if (front !== (pass === 1)) continue;
-        put(x, y, z, p.s, .55 + .45 * L + .25, p.k > .62 ? two : one);
-      }
-      if (pass === 0) {                              // a light inside, between the back and the front of the globe
-        const core = c.createRadialGradient(cxy, cxy, 0, cxy, cxy, R * 1.05);
-        core.addColorStop(0, `rgba(${r2},${g2},${b2},${.07 + L * .22})`); core.addColorStop(1, `rgba(${r2},${g2},${b2},0)`);
-        c.globalAlpha = 1; c.fillStyle = core; c.fillRect(0, 0, W, W);
-      }
-    }
-    if (S.ringA > .01) {                             // thinking: a tilted ring of dust going round
-      const tilt = .55, ct = Math.cos(tilt), st = Math.sin(tilt);
-      for (const q of S.ring) {
-        const a = q.a + t * q.v, x = Math.cos(a) * q.r, z0 = Math.sin(a) * q.r;
-        put(x, q.y * ct - z0 * st, q.y * st + z0 * ct, .55, S.ringA * .85, two);
-      }
+    for (let i = 0, p = S.at; i < p.length; i += 4) {
+      let x = p[i], z = p[i + 2]; const y = p[i + 1];
+      if (th > .01) { const a = twist * y, ca = Math.cos(a), sa = sin(a), x0 = x; x = x0 * ca - z * sa; z = x0 * sa + z * ca; }
+      const lat = Math.abs(y) * last, lo = Math.floor(lat), sound = S.bands[lo] + (S.bands[Math.min(last, lo + 1)] - S.bands[lo]) * (lat - lo);      // low notes at the waist, high ones at the poles
+      const wave = sin(x * 2.1 + t * 1.4) * sin(y * 1.8 - t) * sin(z * 2.3 + t * .8) * 1.15 + .3 * sin(x * 3.6 - y * 1.5 + z * 1.2 + t * 2);
+      const far = breathe * (1 + amp * wave + sound * .13);
+      const X = x * cy + z * sy, z1 = -x * sy + z * cy, Y = y * cx - z1 * sx, Z = y * sx + z1 * cx;      // turned towards us
+      const front = .5 + .5 * Z, rim = 1 - Math.abs(Z), lamp = Math.max(0, X * LIGHT[0] + Y * LIGHT[1] + Z * LIGHT[2]);
+      let bright = .05 + .1 * front + .74 * lamp * lamp * front + .56 * rim * rim * rim * (.3 + .7 * front) + .26 * (L + sound) * front + .1 * wave * front;
+      if (th > .01) { const w = Y - sweep; bright += th * .5 * Math.exp(-w * w * 11) * (.3 + .7 * front); }
+      put(X * far, Y * far, Z * far, p[i + 3], bright * lit);
     }
     if (!reduced.matches) {
-      const want = th ? .5 : (S.mode === 'idle' || S.mode === 'connecting' ? .12 : L * 7 + (S.pulse ? 1.5 : 0));
-      S.acc += dt * want * 22;
+      S.acc += dt * 22 * (S.awake < .5 ? 0 : S.mode === 'thinking' ? .2 : L * 4 + (S.pulse ? .8 : 0));
       while (S.acc >= 1) { S.acc--; spawn(L); }
     }
-    for (let i = S.dust.length - 1; i >= 0; i--) {
+    for (let i = S.dust.length - 1; i >= 0; i--) {  // a few grains drift off with the voice and fade
       const q = S.dust[i]; q.life += dt;
-      if (q.life > q.max) { S.dust.splice(i, 1); continue; }
-      q.x += q.vx * dt; q.y += q.vy * dt; q.z += q.vz * dt;
-      const far = Math.hypot(q.x, q.y, q.z), a = Math.sin(Math.PI * q.life / q.max) * Math.max(0, Math.min(1, (1.8 - far) / .55));   // gone before the edge
-      if (a <= 0) { if (far > 1.8) S.dust.splice(i, 1); continue; }
-      for (let k = 2; k >= 0; k--)                   // the dot and a short fading trail behind it
-        put(q.x - q.vx * k * .045, q.y - q.vy * k * .045, q.z - q.vz * k * .045, .7 - k * .15, a * (1 - k * .32), one);
+      const far = Math.hypot(q.x += q.vx * dt, q.y += q.vy * dt, q.z += q.vz * dt), a = Math.sin(Math.PI * Math.min(1, q.life / q.max)) * Math.max(0, Math.min(1, (1.66 - far) / .4));
+      if (q.life > q.max || far > 1.66) { S.dust.splice(i, 1); continue; }
+      put(q.x, q.y, q.z, q.s, a * .62);
     }
     c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
-    if (W > 380) dial(c, W, R, dt);
-  }
-  // Round the globe on the big stage: the sound's own spectrum, low notes at the top, mirrored left and right. While AGX
-  // thinks, a light runs round it instead.
-  function dial(c, W, R, dt) {
-    const n = S.bands.length, th = S.mode === 'thinking', px = W / (S.cv.clientWidth || W), r0 = R * 1.42, [r, g, b] = S.tone.map(Math.round);
-    c.save(); c.translate(W / 2, W / 2); c.lineCap = 'round';
-    for (let i = 0; i < n * 2; i++) {
-      const k = i < n ? i : n * 2 - 1 - i, a = -Math.PI / 2 + (i + .5) * Math.PI / n;
-      if (i < n) {
-        const to = S.heard ? S.heard[Math.min(S.heard.length - 1, Math.floor(k * S.heard.length / n))] : S.pulse ? .25 + .2 * Math.sin(S.t * 5 + k * .6) : 0;
-        S.bands[k] += (to - S.bands[k]) * (to > S.bands[k] ? .5 : Math.min(1, dt * 7 || 1));
-      }
-      let v = S.bands[k];
-      if (th) { const d = ((i / (n * 2) - S.t * .28) % 1 + 1) % 1; v = Math.max(v * .3, Math.pow(d, 7) * .55); }
-      const long = i % 12 === 0 ? 3 : 0, len = (4 + long + v * 22) * px, x = Math.cos(a), y = Math.sin(a);
-      c.strokeStyle = `rgba(${r},${g},${b},${Math.min(1, .2 + (long ? .16 : 0) + v * 1.1)})`; c.lineWidth = (v > .06 ? 1.6 : 1.1) * px;
-      c.beginPath(); c.moveTo(x * r0, y * r0); c.lineTo(x * (r0 + len), y * (r0 + len)); c.stroke();
-    }
-    c.restore();
   }
   function kick() { if (!S.raf && S.cv) { S.last = 0; S.raf = requestAnimationFrame(frame); } }
+  function settle() { S.tone = S.want.slice(); S.awake = LIVE[S.mode] ? 1 : 0; S.think = S.mode === 'thinking' ? 1 : 0; draw(0); }      // motion reduced: one still picture per state
+  function look() { S.want = themeColour(S.mode === 'error' ? '--bad' : '--acc'); if (!S.tone) S.tone = S.want.slice(); }
   reduced.addEventListener && reduced.addEventListener('change', kick);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(); });
   addEventListener('resize', () => { if (S.cv) { size(); kick(); if (reduced.matches) draw(0); } });
@@ -4427,21 +4408,20 @@ const VSPHERE = (() => {
         S.cv = document.createElement('canvas'); S.cv.className = 'lv-sphere'; S.cv.setAttribute('aria-hidden', 'true');
         host.prepend(S.cv); S.cx = S.cv.getContext('2d');
       }
-      size(); kick();
+      look(); size(); kick();
     },
     state(name) {
-      const k = TONES[name] ? name : 'idle';
-      S.mode = k === 'listening' || k === 'speech_detected' ? 'listening' : k === 'transcribing' ? 'thinking' : k;
-      S.want = TONES[k]; S.want2 = SECOND[k] || TONES[k];
-      if (k !== 'speaking') S.pulse = false;
-      if (k !== 'listening' && k !== 'speech_detected' && k !== 'speaking') { S.raw = 0; S.heard = null; }
-      if (reduced.matches && S.cv) { size(); S.tone = S.want.slice(); S.tone2 = S.want2.slice(); S.ringA = S.mode === 'thinking' ? 1 : 0; draw(0); } else kick();
+      S.mode = name === 'speech_detected' ? 'listening' : name === 'transcribing' ? 'thinking' : LIVE[name] ? name : 'idle';
+      look();
+      if (S.mode !== 'speaking') S.pulse = false;
+      if (S.mode !== 'listening' && S.mode !== 'speaking') { S.raw = 0; S.heard = null; }
+      if (reduced.matches && S.cv) { size(); settle(); } else kick();
     },
     level(v) { S.raw = Math.max(0, Math.min(1, v)); if (!v) S.heard = null; },
     bands(v) { S.heard = v; },
     pulse(on) { S.pulse = !!on; if (on) S.raw = 0; },
     refit() { if (S.cv) { size(); kick(); if (reduced.matches) draw(0); } },
-    read: () => ({mode: S.mode, level: S.lvl, dust: S.dust.length, points: S.pts.length, pulse: S.pulse, running: !!S.raf, ring: S.ringA}),
+    read: () => ({mode: S.mode, level: S.lvl, dust: S.dust.length, points: S.n, pulse: S.pulse, running: !!S.raf, tone: S.want, settled: !!S.tone && S.tone.every((v, i) => v === S.want[i])}),
   };
 })();
 
@@ -4493,7 +4473,7 @@ function _lvUI(mode, titleTxt, captionTxt, userTxt, metaTxt) {
   const badge = $('#lv-badge'), uel = $('#lv-user'), mel = $('#lv-meta'), lb = $('#clive');
   const mBtn = $('#lv-mute'), pBtn = $('#lv-pause');
   if (bar) { bar.hidden = !VOICE.live; if (!VOICE.live && bar.classList.contains('stage')) DO.liveStage(); }
-  if (lb) { lb.classList.toggle('on', VOICE.live); lb.setAttribute('aria-pressed', String(VOICE.live)); }
+  if (lb) { lb.setAttribute('aria-pressed', String(VOICE.live)); $('#composer').toggleAttribute('data-voice', VOICE.live); }
   if (orb) {
     orb.className = 'lv-orb' + (cls ? ' ' + cls : '');
     if (VOICE.live) { VSPHERE.mount(orb); VSPHERE.state(VOICE.paused || VOICE.muted ? 'idle' : cls); }
@@ -4779,12 +4759,8 @@ function stopSpeakAudio() {
 }
 DO.speak = () => {
   VOICE.speak = !VOICE.speak;
-  const b = $('#cspeak');
-  if (b) {
-    b.classList.toggle('on', VOICE.speak);
-    b.setAttribute('aria-pressed', String(VOICE.speak));
-    b.dataset.tip = VOICE.speak ? 'Speaking replies · click to mute' : 'Speak replies';
-  }
+  $('#cspeak').hidden = !VOICE.speak;
+  $('#speaksw').setAttribute('aria-checked', String(VOICE.speak));
   if (!VOICE.speak && !VOICE.live) stopSpeakAudio();
 };
 
@@ -5411,6 +5387,11 @@ DO.liveStage = byHand => {                    // the same panel, filling the scr
   b.setAttribute('aria-pressed', String(on)); b.setAttribute('aria-label', lbl); b.title = lbl;
   b.querySelector('use').setAttribute('href', on ? '#i-collapse' : '#i-expand');
   VSPHERE.refit();
+  if (on && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const box = $('#composer').getBoundingClientRect(), o = $('#lv-orb'), r = o.getBoundingClientRect();
+    if (box.width && r.width) o.animate([{transform: `translate(${box.right - 31 - r.x - r.width / 2}px,${box.bottom - 31 - r.y - r.height / 2}px) scale(${38 / r.width})`, opacity: .4}, {transform: 'none', opacity: 1}],
+      {duration: 720, easing: 'cubic-bezier(.2,.85,.2,1)'});
+  }
   if (on) (VOICE.live ? $('#lv-mute') : b).focus({preventScroll: true, focusVisible: false});
 };
 document.addEventListener('keydown', e => {
@@ -5491,31 +5472,6 @@ function bootGo(b, seen) {
   setTimeout(bootLeave, 4800);               // never hold the page hostage (counted from the first frame)
 }
 const GLYPHS = '▚▞▘▝▖▗▙▟01';
-// Words that come out of the noise: every letter stands as another one of its kind and falls into place from the left, so the
-// line keeps its length. What it says to a screen reader is right from the start.
-function decipher(el, ms = 520) {
-  const text = el && el.textContent;
-  if (!text || STILL || document.hidden) return;
-  const any = set => set[Math.random() * set.length | 0], swap = c => (/[a-z]/.test(c) ? any('acemnorsuvxz') : /[A-Z]/.test(c) ? any('ACDEHKNRSTVXZ') : /\d/.test(c) ? any('0123456789') : c);
-  const t0 = performance.now(), label = el.getAttribute('aria-label');
-  clearInterval(el._t);
-  if (label === null) el.setAttribute('aria-label', text);
-  const said = () => { clearInterval(el._t); if (label === null) el.removeAttribute('aria-label'); };
-  let last = null;
-  (el._t = setInterval(() => {
-    if (last !== null && el.textContent !== last) return said();                  // someone else has written here: theirs stands
-    const k = Math.floor(text.length * Math.min(1, (performance.now() - t0) / ms));
-    el.textContent = last = text.slice(0, k) + [...text.slice(k)].map(swap).join('');
-    if (k >= text.length) said();
-  }, 34));
-}
-// The home opens: the brackets lock on (CSS), a line of light passes, and the day, the greeting and the weather come up.
-function deckOpen() {
-  if (STILL || !deckOn() || !BOOT.done) return;
-  replay($('.deck-clock'), 'dk-lock'); replay($('#view-chat'), 'dk-scan'); replay($('#greeth'), 'dk-found');
-  decipher($('#hdate'), 620);
-}
-$('#view-chat').addEventListener('animationend', e => { if (e.animationName === 'scandown') $('#view-chat').classList.remove('dk-scan'); if (e.animationName === 'deckscan') e.target.classList.remove('dk-found'); });
 function decode(el, text) {
   clearInterval(el._t);
   let step = 0;
@@ -5573,7 +5529,6 @@ function bootLeave() {
       fxRegroup(digits, (land - 140) / 1000);
       setTimeout(() => document.body.classList.replace('regroup', 'regrouped'), land - 120);
       setTimeout(() => { document.body.classList.remove('regrouped'); wallPlay(); }, land + 700);
-      setTimeout(deckOpen, land + 60);
     } else fxShatter();
     b.classList.add('leave');
     setTimeout(() => { document.body.classList.add('arrive'); }, 60);
@@ -6005,7 +5960,7 @@ function wallLean(now) {
 
 // The rail's selection is one pill that slides to the page you pick.
 function railInd() {
-  const ind = $('#railind'), a = $('.rail .nav.on');
+  const ind = $('#railind'), a = $('.rail-line .nav.on');
   if (!ind) return;
   ind.classList.toggle('on', !!(a && a.offsetParent));
   if (!a || !a.offsetParent) return;
@@ -6024,8 +5979,6 @@ function viewIn() {
     void v.offsetWidth;
     v.classList.add('vin');
     replay($('.main'), 'sheen');                 // and a light passes over the glass
-    decipher($('.vtitle b', v), 380);
-    deckOpen();
   }
   VIEW_WAS = VIEW;
   wallPlay();
