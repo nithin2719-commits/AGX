@@ -69,7 +69,9 @@ body{margin:0;height:100dvh;overflow:hidden;background:var(--bg);color:var(--fg)
 :is(.gempty,.cmp-empty,.rc-empty){max-width:480px;margin:10vh auto 0;text-align:center;display:grid;justify-items:center;gap:var(--sp-3)}
 :is(.gempty,.cmp-empty,.rc-empty)>.i{width:40px;height:40px;color:var(--accent)}
 :is(.gempty,.cmp-empty,.rc-empty) h2{margin:0;font:700 var(--fs-xl)/1.15 var(--sign);letter-spacing:.01em}
-:is(.gempty,.cmp-empty,.rc-empty) p{margin:0;color:var(--mute);max-width:46ch;line-height:1.55}
+:is(.gempty,.cmp-empty,.rc-empty) p{margin:0;color:var(--mute);max-width:46ch;line-height:1.55;text-wrap:balance}
+:is(.gempty,.cmp-empty,.rc-empty) code{white-space:nowrap}
+@media (max-width:720px){.roomy{display:none}}          /* a second way to do it, where there is room to say so */
 a{color:var(--fg);text-underline-offset:3px}
 code,pre,.code{font-family:var(--code);font-size:var(--fs-md)}
 h1,h2,h3,p{margin:0}
@@ -88,6 +90,7 @@ h1,h2,h3{font-weight:700}
 ::-webkit-scrollbar-track{background:transparent}
 
 /* ---------- controls ---------- */
+input:placeholder-shown{text-overflow:ellipsis}
 button,.btn{font:600 var(--fs-md)/1.2 var(--text);color:var(--fg);background:transparent;border:1px solid var(--line-2);
   border-radius:var(--r-md);padding:0 14px;min-height:36px;cursor:pointer;display:inline-flex;align-items:center;
   justify-content:center;gap:8px;text-decoration:none;white-space:nowrap;
@@ -354,6 +357,12 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .crew-hero p .is-bad{font-weight:600}
 .crew-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .crew-actions .btn{min-height:38px}
+.crew-actions .btn[hidden]{display:none}
+@media (max-width:480px){              /* pairs of the same width; what stops everything has a line of its own */
+  .crew-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .crew-actions .grow{display:none}
+  .crew-actions [data-act="stop_all"]{grid-column:1/-1}
+}
 .focus{display:flex;align-items:center;gap:12px;background:var(--s1);border:1px solid var(--line);border-radius:var(--r-lg);padding:6px 6px 6px 16px}
 .focus span{font:600 var(--fs-2xs)/1 var(--sign);letter-spacing:.12em;color:var(--dim)}
 .focus input{border:0;background:transparent;font-weight:400}
@@ -630,7 +639,8 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .kvrow .art-btn .i,.api-card .art-btn .i{width:14px;height:14px}
 .conn .hint{margin-top:12px;line-height:1.5}
 .conn .hint code{font-size:var(--fs-sm)}
-.tabs{margin-bottom:12px;flex-wrap:wrap;border-radius:var(--r-lg)}
+.tabs{margin-bottom:12px;max-width:100%;overflow-x:auto;scrollbar-width:none;border-radius:var(--r-lg)}
+.tabs>button{flex:none}
 .api-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:16px;align-items:start}
 .route{display:grid;grid-template-columns:50px minmax(0,1fr);gap:3px 10px;padding:10px 0;border-top:1px solid var(--line);align-items:center}
 .route:first-child{border-top:0;padding-top:2px}
@@ -1197,8 +1207,10 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:20px;padding:0 
 .cmp-ask{background:var(--s1);border:1px solid var(--line);border-radius:var(--r-xl);padding:12px 14px;display:grid;gap:10px}
 .cmp-ask textarea{border:0;background:transparent;padding:4px 2px;min-height:44px;max-height:200px;resize:none;font-size:var(--fs-lg)}
 .cmp-ask textarea:focus,.cmp-ask textarea:focus-visible{outline:none;box-shadow:none}
-.cmp-ask-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.cmp-picked{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-height:30px}
+.cmp-ask-row{display:flex;align-items:center;gap:10px}
+.cmp-ask-row .btn{flex:none;align-self:end}
+.cmp-picked{flex:1;min-width:0;display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-height:30px}
+.cmp-ask-row .grow{display:none}
 .cmp-auto{color:var(--mute);font-size:var(--fs-md)}
 .cmp-chip{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 6px 0 11px;border-radius:999px;
   background:var(--accent-soft);color:#ececee;font:600 var(--fs-sm)/1 var(--code)}
@@ -1854,7 +1866,7 @@ html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{
 
 /* ---------- the look picker (top of Models & keys) ---------- */
 .look .keys-h{margin-top:16px}
-.look-bg{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.look-bg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .look-card{display:grid;align-content:start;gap:9px;min-height:0;padding:8px;border-radius:var(--r-lg);border:1px solid var(--line-2);
   background:var(--s1);text-align:left;justify-content:stretch;font-weight:600}
 .look-card[aria-checked="true"]{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc)}
@@ -1863,7 +1875,7 @@ html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{
 .lk-wall{background:#111 var(--wallimg,none) center/cover}
 .lk-black{background:#000 radial-gradient(rgb(255 255 255 / .06) 1px,transparent 1.2px) 0 0/10px 10px}
 .look-card span{display:grid;gap:2px;font-size:var(--fs-md)}
-.look-card small{font-weight:400;font-size:var(--fs-xs);color:var(--mute);overflow-wrap:anywhere}
+.look-card small{font-weight:400;font-size:var(--fs-xs);color:var(--mute);overflow-wrap:anywhere;white-space:normal}
 .look-move{margin:12px 0 0;padding:12px 2px 0}
 .look-l{margin:14px 0 8px;font-size:var(--fs-sm);color:var(--fg-2)}
 .look+.keys-h{margin-top:28px}
@@ -2193,9 +2205,18 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 #oslive::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 22%,transparent)}
 #oslive[data-state="trouble"]{color:var(--warn)}
 #oslive[data-state="trouble"]::before{background:var(--warn);box-shadow:0 0 0 3px color-mix(in srgb,var(--warn) 22%,transparent)}
+#view-os .vtitle b{max-width:none}
+@media (max-width:1000px){#view-os .vtitle span{display:none}}
+.os-form .os-lbl{flex:0 1 auto;min-width:0}
+.os-form .os-sel{min-width:0}
 @media (max-width:640px){
+  .os-row>.os-in{flex:1 1 100%}
+  .os-row>.btn{flex:1 1 auto}
+  .os-row.os-form>.os-in{flex:1 1 100%}
+  .os-form .os-lbl{flex:1 1 0;white-space:nowrap}
+  .os-form .os-sel{flex:1 1 0}
+  .os-form>.btn{flex:none}
   #view-os .vtitle{flex:none}                /* the title keeps its room; the VRAM chip shortens instead */
-  #view-os .vtitle b{max-width:none}
   #oslive[data-state="live"]{display:none}   /* all well needs no chip on a phone; trouble still shows */
   #oslive[data-state="trouble"]~#osvram{display:none}
   .os-refresh span{display:none}             /* icon only: the title needs the room */
@@ -2394,6 +2415,7 @@ body.lv-staged{overflow:hidden}
 .ctf-file:focus-within{outline:2px solid var(--fg);outline-offset:2px}
 .ctf-check{display:flex;align-items:center;gap:7px;color:var(--mute);font-size:var(--fs-sm)}
 .ctf-gobtn{padding:11px 20px}
+#ctfsetup{margin-top:var(--sp-3)}
 .ctf-h{display:flex;align-items:center;gap:9px;padding:0 0 10px;flex-wrap:wrap}
 .ctf-dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:none}
 .ctf-dot.on{background:var(--info);animation:ctfpulse 1.4s ease-in-out infinite}

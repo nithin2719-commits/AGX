@@ -34,6 +34,7 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
 const short = (s, n) => (s && s.length > n ? s.slice(0, n - 1) + '…' : s || '');
 const byName = n => DATA.find(p => p.name === n);
 const ic = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const hush = key => key.slice(0, 4) + '•'.repeat(5) + key.slice(-4);           // a key that is not to be read
 const av = (who, on) => {
   const k = AGENTS.includes(who) ? who : '';
   return `<span class="av${k ? ' a-' + k : ''}${on ? ' on' : ''}" aria-hidden="true">${k ? NAME[k][0].toUpperCase() : (who || '?')[0].toUpperCase()}</span>`;
@@ -295,7 +296,7 @@ function renderCycle() {
 function renderCrew() {
   if (!DATA.length) {
     setHTML($('#now'), 'No repos yet');
-    setHTML($('#nowsub'), `Press <b>Add repo</b>, or run <code>bash ${esc((WS.state && WS.state.dir) || '~/agx')}/add-project.sh /path/to/repo</code>.`);
+    setHTML($('#nowsub'), `Press <b>Add repo</b><span class="roomy">, or run <code>bash ${esc((WS.state && WS.state.dir) || '~/agx')}/add-project.sh /path/to/repo</code></span>.`);
   } else {
     const crew = [];
     DATA.forEach(p => working(p).forEach(a => crew.push({a, p: p.name, t: p.agents[a].task})));
@@ -349,6 +350,7 @@ function crewControls() {
   flip('.crew-actions [data-act="cycle"]', 'primary', !empty);
   flip('.crew-actions [data-do="openAdd"]', 'primary', empty);
   flip('.crew-actions [data-act="stop_all"]', 'danger', busy);
+  $$('.crew-actions [data-act]').forEach(b => { b.hidden = empty; });        // nothing to run or to stop yet
 }
 // All waiting / in-progress tasks, across projects.
 // A task as people read it: `names` in the code face, and three dots where the runner cut the line short.
@@ -1921,7 +1923,7 @@ function codeBlock(code, lang) {
 }
 function renderApi() {
   const box = $('#apidoc'), base = location.origin + '/v1', s = WS.state;
-  const tok = TOKEN, masked = tok.slice(0, 4) + '•'.repeat(18) + tok.slice(-4);
+  const tok = TOKEN, masked = hush(tok);
   const tokFile = (s && s.token_file) || '~/agx/state/token', hdr = `-H "Authorization: Bearer $(cat ${tokFile})"`;
   const ex = {
     curl: ['bash', `# chat, streamed, best free model with fallback
@@ -2001,7 +2003,7 @@ AGX_URL=https://<this-machine>.ts.net AGX_TOKEN=<token> agx`],
   const html = `
     <div class="api-hero"><h1>One endpoint for every model</h1>
       <p>AGX speaks the OpenAI API. Point any app, script or SDK at it and it routes to the best free model here,
-      falling back when one is busy. Images and vision work through the same key.</p></div>
+      falling back when one is busy. Images, vision and tools of your own work through the same key.</p></div>
     <section class="api-card conn">
       <div class="kvrow"><span>Base URL</span><code id="apibase">${esc(base)}</code>
         <button class="art-btn" data-do="copyText" data-copy="${esc(base)}">${ic('copy')}Copy</button></div>
@@ -3549,7 +3551,7 @@ const DO = {
   showToken(btn) {
     const c = $('#apitok'), on = c.dataset.shown !== '1';
     c.dataset.shown = on ? '1' : '0';
-    c.textContent = on ? TOKEN : TOKEN.slice(0, 4) + '•'.repeat(18) + TOKEN.slice(-4);
+    c.textContent = on ? TOKEN : hush(TOKEN);
     btn.innerHTML = ic('eye') + (on ? 'Hide' : 'Show');
   },
   async copyText(btn) {
