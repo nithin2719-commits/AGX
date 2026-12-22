@@ -8,6 +8,9 @@ import re
 import struct
 from collections import Counter
 
+from .maths import (dlog, ec_dlog, ecdsa_biased, factor_from_digits, gcm_forge, gf2, java_random, js_random, rsa_known_text,  # noqa: F401
+                    rsa_related, sage, subset_sum)
+
 
 def xor(a, b):
     """Two byte strings; the shorter one repeats."""

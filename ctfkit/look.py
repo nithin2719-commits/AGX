@@ -16,6 +16,7 @@ import sys
 import tarfile
 import threading
 import time
+import warnings
 import zipfile
 
 OUT = "found"
@@ -406,6 +407,25 @@ def peek(path, n=4096):
         return b""
 
 
+def missing(text, near):
+    """The modules a Python source imports that are neither here nor next to it: `secret` is the challenge's own, others are libraries."""
+    import ast
+    import importlib.util
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return ""
+    names = [a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names] \
+        + [n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level]
+    gone = []
+    for top in dict.fromkeys(n.split(".")[0] for n in names if n):
+        if not (os.path.exists(os.path.join(near, top + ".py")) or os.path.isdir(os.path.join(near, top))) and importlib.util.find_spec(top) is None:
+            gone.append(top)
+    return "Imported but not here: " + ", ".join(gone) if gone else ""
+
+
 def look(path, given=(), depth=0):
     """[(how early it is shown, title, text)] for one file and what is in it."""
     size, head = os.path.getsize(path), peek(path)
@@ -465,7 +485,10 @@ def look(path, given=(), depth=0):
         return res
     if readable(data) or not data:
         text = data.decode("utf-8", "replace")
-        return [(rank + (0 if CODE.search(path) or size < 3000 else 2), title.split(" (")[0] + f" ({size} bytes)", gist(text, 12_000) if CODE.search(path) else cut(text, 8000))]
+        if path.endswith(".py"):
+            gone = missing(text, os.path.dirname(path) or ".")
+            title += f" [{gone}]" if gone else ""
+        return [(rank + (0 if CODE.search(path) or size < 3000 else 2), name + f" ({size} bytes)" + title[title.index(")") + 1:], gist(text, 12_000) if CODE.search(path) else cut(text, 8000))]
     if head[:16] == b"SQLite format 3\0":
         return [(rank, title, tables(path))]
     if head[:4] == b"\0asm":

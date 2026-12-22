@@ -11,6 +11,7 @@ proves nothing). Anything less is kept as a *possible* flag and work goes on.
 """
 from __future__ import annotations
 
+import ast
 import base64
 import collections
 import hashlib
@@ -373,7 +374,8 @@ TOOLS = [
           "flask, PIL, numpy and playwright available. Print what you need to see. `import ctfkit` first for tested "
           "attacks instead of hand-writing them: ctfkit.Conn (a line service that never hangs; .ask, .ask_all, .find), "
           "ctfkit.pyjail(run) (escapes a Python jail and reads the flag), ctfkit.ssti(send) (template injection through a "
-          "filter), ctfkit.crypto (padding_oracle, crack_token, ecb_suffix, extend_hash, mt_clone, lcg, jwt, ...).",
+          "filter), ctfkit.crypto (padding_oracle, crack_token, ecb_suffix, extend_hash, mt_clone, lcg, jwt, factor_from_digits, "
+          "ecdsa_biased, ec_dlog, gcm_forge, subset_sum, gf2, js_random, sage, ...).",
           {"code": S, "timeout": dict(I, description="seconds, default 60, at most 900")}, ["code"]),
     _tool("session", "A live conversation with a service or an interactive program; it stays open between calls. action=open with "
           "target 'host:port' or with command (gdb, a shell on the target, python3 -i) shows what it says first; action=send "
@@ -492,6 +494,25 @@ def kit(category, path=None):
     have = [n + (f" ({what})" if what else "") for n, what in KIT.get(category, ()) if shutil.which(n, path=where)]
     return "Installed for this kind of challenge: " + ", ".join(have) + ". Use one of these first where it fits; `NAME --help` or " \
         "`lookup` shows how." if have else ""
+
+
+def attacks(category):
+    """What ctfkit.crypto has, a line for each: models only use what they know of."""
+    web = ("crack_token", "extend_hash", "jwt", "jwt_read", "jwt_crack", "flask_cookie", "js_random", "java_random", "padding_forge")
+    if category not in ("crypto", "misc", "web"):
+        return ""
+    out = []
+    for name in ("maths.py", "crypto.py"):
+        with open(os.path.join(HERE, "ctfkit", name), encoding="utf-8") as fh:
+            for f in ast.parse(fh.read()).body:
+                doc = ast.get_docstring(f) if isinstance(f, (ast.FunctionDef, ast.ClassDef)) and f.name[0] != "_" else None
+                if not doc or category == "web" and f.name not in web:
+                    continue
+                f = next((g for g in f.body if isinstance(g, ast.FunctionDef) and g.name == "__init__"), f) if isinstance(f, ast.ClassDef) else f
+                args = [a.arg for a in f.args.args if a.arg not in ("self", "timeout", "most", "show")]
+                short = re.split(r"(?<=\.)\s", " ".join(doc.split()))[0][:220]
+                out.append(f"- {f.name if f.name != '__init__' else 'gf2'}({', '.join(args)}): {short}")
+    return "Tested attacks you can call from the `python` tool, `from ctfkit import crypto` (help(crypto.NAME) says more):\n" + "\n".join(out)
 
 
 def lineup(local=False):
@@ -1233,9 +1254,7 @@ class Solve:
             out.append("Description:\n" + r.description[:12000])
         if r.bb.artifacts:
             out.append("Files in /work: " + ", ".join(f"{a['name']} ({a['size']} bytes)" for a in r.bb.artifacts))
-        have = kit(r.bb.category)
-        if have:
-            out.append(have)
+        out += [t for t in (kit(r.bb.category), attacks(r.bb.category)) if t]
         if r.bb.discoveries:
             out.append("Found automatically:\n" + "\n".join("- " + d for d in r.bb.discoveries))
         triage = r.bb.triage

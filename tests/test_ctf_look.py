@@ -62,6 +62,11 @@ class Look(unittest.TestCase):
         self.assertIn("79\nn = 5", out)
         self.assertIn("empty (0 bytes)", out)
 
+    def test_modules_that_are_not_here_are_named(self):
+        self.file("helper.py", "x = 1\n")
+        out = self.look(self.file("chal.py", "import os, helper\nfrom secret import FLAG\nimport no_such_module_9.sub\n"))
+        self.assertIn("chal.py (70 bytes) [Imported but not here: no_such_module_9, secret]", out)
+
     def test_an_archive_is_unpacked_and_its_sources_are_shown_but_not_the_libraries(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
@@ -179,6 +184,8 @@ class InTheSolver(unittest.TestCase):
     def test_the_brief_holds_the_source_and_no_noise(self):
         src = b"import random\nfrom secret import FLAG\nkey = random.randbytes(16)\nprint(bytes(a ^ b for a, b in zip(FLAG, key * 9)).hex())\n"
         _, brief = self.brief({"source.py": src}, category="crypto")
+        for name in ("factor_from_digits(n, p, q, base): ", "padding_oracle(ct, ok, block, iv): ", "gf2(f, bits): "):
+            self.assertIn(name, brief)
         self.assertIn(src.decode().strip(), brief)
         for junk in ("rot13", "binwalk", "ExifTool", "strings -n 6"):
             self.assertNotIn(junk, brief)
