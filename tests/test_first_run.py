@@ -43,6 +43,13 @@ class NothingYet(unittest.TestCase):
             with mock.patch.object(providers, "models", lambda p, **k: ["qwen3:8b"]):
                 self.assertEqual(providers.first_steps(), "")
 
+    def test_the_terminal_has_no_phone_part_before_a_phone_is_set_up(self):
+        import agx
+        for state, want in (({"whatsapp": {"deps": False}, "telegram": {}}, None), (None, None),
+                            ({"whatsapp": {"deps": True, "state": "online"}, "telegram": {}}, {"wa": "online", "tg": None})):
+            with mock.patch.object(agx, "_phone_state", lambda: state):
+                self.assertEqual(agx.phone_brief(), want)
+
     def test_offline_mode_is_not_asked_for_a_key(self):
         with mock.patch.object(providers, "is_offline", lambda: True):
             self.assertIn("offline mode", providers.first_steps())

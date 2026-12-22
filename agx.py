@@ -1764,13 +1764,14 @@ def _phone_do(op):
 
 
 def phone_brief():
-    """{'wa': state, 'tg': state} for the home card; None when the service is down."""
+    """{'wa': state, 'tg': state} for the home card; None when the service is down or neither is set up."""
     j = _phone_state()
     if not j:
         return None
     wa, tg = j.get("whatsapp") or {}, j.get("telegram") or {}
-    return {"wa": wa.get("state") if wa.get("deps") else None,
-            "tg": ("online" if tg.get("online") else "off") if tg.get("token") else None}
+    out = {"wa": wa.get("state") if wa.get("deps") else None,
+           "tg": ("online" if tg.get("online") else "off") if tg.get("token") else None}
+    return out if any(out.values()) else None
 
 
 WA_STATE = {"online": ("ok", "online"), "pairing": ("warn", "showing a link code"), "connecting": ("warn", "connecting"),
