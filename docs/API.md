@@ -205,16 +205,41 @@ Generates a model response for a list of conversation messages. Supports text, i
 | `model` | string | `"agx/auto"` | Model identifier, alias, or provider model. |
 | `stream` | boolean | `false` | When `true`, streams partial message deltas using SSE. |
 | `temperature` | number | `0.3` | Sampling temperature, passed to the model. |
+| `tools` | array | none | Functions of your own that the model may call; see [your own tools](#your-own-tools). |
+| `tool_choice` | string \| object | `"auto"` | `"auto"`, `"none"`, `"required"`, or one function by its name. |
+| `stream_options` | object | none | `{"include_usage": true}` adds a last event with the token counts. |
+
+#### Your own tools
+
+Send `tools` the way OpenAI's API takes them. AGX asks a free model that can use tools, and falls back to the next one when it is busy. The model's calls come back to you as `tool_calls`; you run them and send the results as `role: "tool"` messages. AGX runs none of them, and its own tools (web search, files and so on) are not mixed in. Up to 128 functions, and the last 400 messages of a chat are kept.
+
+This is what coding tools need, so they can use AGX as their model. For [opencode](https://opencode.ai), save this as `opencode.json` in your project or in `~/.config/opencode/`, put your token in, and run `opencode run -m agx/agx/auto "..."`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "agx": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "AGX",
+      "options": {"baseURL": "http://127.0.0.1:8765/v1", "apiKey": "the text in ~/agx/state/token"},
+      "models": {"agx/auto": {"name": "AGX auto", "tool_call": true}}
+    }
+  }
+}
+```
+
+Other tools that take an "OpenAI-compatible" address and key work the same way.
 
 #### Message formatting and filtering
 
 Each message must be a JSON object containing:
-- `role`: One of `"system"`, `"developer"`, `"user"`, or `"assistant"`. Developer messages are normalized to `"system"`. Any other role (such as tool outputs) is ignored.
+- `role`: One of `"system"`, `"developer"`, `"user"`, `"assistant"` or `"tool"`. Developer messages are normalized to `"system"`. A tool result needs the assistant message with its call before it; one without is left out. Any other role is ignored.
 - `content`: Either a string or an array of content parts.
 
 Input filtering rules applied by the server:
 - Instructions are retained: up to the first 4 system/developer messages are kept.
-- Conversation history is capped: the most recent 40 non-system messages are preserved.
+- Conversation history is capped: the most recent 40 non-system messages are preserved (400 with `tools`).
 - If no system message is provided in the input, the server prepends its default system prompt:
   `"You are AGX, a helpful, precise assistant. Answer concisely in Markdown. Put any code in fenced code blocks with a language tag, and use tables or lists when they help."`
 - At least one message with `role: "user"` must be present.

@@ -16,7 +16,7 @@ Models (GET /v1/models lists them all)
 
 Endpoints
   GET  /v1/models
-  POST /v1/chat/completions    messages, model, stream, temperature; image_url parts work
+  POST /v1/chat/completions    messages, model, stream, temperature, tools; image_url parts work
   POST /v1/images/generations  prompt, model (auto|quick|flux2-dev|z-image|pollinations|…),
                                size ("1344x768") or aspect ("16:9"), response_format, seed
   POST /v1/images/edits        JSON: image (data: URL or /media/ path), prompt - a remix
@@ -32,6 +32,7 @@ from providers import PROVIDERS, RECOMMEND, TIERS, ProviderError
 SYSTEM = ("You are AGX, a helpful, precise assistant. Answer concisely in Markdown. Put any code "
           "in fenced code blocks with a language tag, and use tables or lists when they help.")
 MAX_IMG = 8 * 1024 * 1024
+MAX_TOOLS, TURNS, TOOL_TURNS = 128, 40, 400            # a coding tool's one task is a long chat of short turns
 
 
 class ApiError(Exception):
@@ -146,24 +147,83 @@ def _data_url(url):
     return f"data:image/{kind.replace('jpg', 'jpeg')};base64," + base64.b64encode(raw).decode()
 
 
-def clean(messages):
-    """OpenAI messages -> what providers.py sends; (messages, has_image)."""
+def own_tools(body):
+    """The tools the caller sent, checked; [] when there are none or it says not to use them."""
+    tools = body.get("tools")
+    if not tools or body.get("tool_choice") == "none":
+        return []
+    if not isinstance(tools, list) or len(tools) > MAX_TOOLS:
+        raise ApiError(400, f"tools must be a list of at most {MAX_TOOLS} functions")
+    out = []
+    for t in tools:
+        fn = t.get("function") if isinstance(t, dict) else None
+        if not isinstance(fn, dict) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(fn.get("name") or "")):
+            raise ApiError(400, 'each tool must be {"type": "function", "function": {"name": "...", "parameters": {...}}}')
+        params = fn.get("parameters")
+        out.append({"type": "function", "function": {
+            "name": fn["name"], "description": str(fn.get("description") or ""),
+            "parameters": params if isinstance(params, dict) and params else {"type": "object", "properties": {}}}})
+    return out
+
+
+def _choice(body, tools):
+    """tool_choice as providers take it: auto, required, or one function."""
+    want = body.get("tool_choice") or "auto"
+    if isinstance(want, dict):
+        name = (want.get("function") or {}).get("name")
+        if name in [t["function"]["name"] for t in tools]:
+            return {"type": "function", "function": {"name": name}}
+        raise ApiError(400, f"tool_choice names {name!r}, which is not one of the tools")
+    if want not in ("auto", "required"):
+        raise ApiError(400, "tool_choice must be none, auto, required or one of the functions")
+    return want
+
+
+def _calls(m):
+    """The tool calls in an assistant message, as every provider takes them."""
+    out = []
+    for c in m.get("tool_calls") or []:
+        fn = c.get("function") if isinstance(c, dict) else None
+        if isinstance(fn, dict) and fn.get("name"):
+            args = fn.get("arguments")
+            out.append({"id": str(c.get("id") or ""), "type": "function", "function": {
+                "name": str(fn["name"]), "arguments": args if isinstance(args, str) else json.dumps(args or {})}})
+    return out
+
+
+def clean(messages, tools=False):
+    """OpenAI messages -> what providers.py sends; (messages, has_image). With tools, calls and their results stay as
+    they are; without, they are told in words, for a model that may know nothing of tools."""
     if not isinstance(messages, list) or not messages:
         raise ApiError(400, "messages must be a non-empty list")
     out, has_image = [], False
     # Instructions are kept however long the chat is; only turns are trimmed.
     is_sys = lambda m: isinstance(m, dict) and m.get("role") in ("system", "developer")
-    keep = [m for m in messages if is_sys(m)][:4] + [m for m in messages if not is_sys(m)][-40:]
-    pics = 0
+    keep = [m for m in messages if is_sys(m)][:4] + [m for m in messages if not is_sys(m)][-(TOOL_TURNS if tools else TURNS):]
+    pics, called = 0, {}                      # called: id -> name, of the calls that are still in the chat
     for m in keep:
         if not isinstance(m, dict):
             raise ApiError(400, "each message must be an object")
         role = m.get("role")
         if role == "developer":
             role = "system"
-        if role not in ("system", "user", "assistant"):
-            continue                          # tool results and the like
         c = m.get("content")
+        if role == "tool" and str(m.get("tool_call_id") or "") in called:       # a result without its call is of no use
+            text = c if isinstance(c, str) else "".join(str(p.get("text") or "") for p in c or [] if isinstance(p, dict))
+            cid = str(m["tool_call_id"])
+            out.append({"role": "tool", "tool_call_id": cid, "content": text} if tools else
+                       {"role": "user", "content": f"(What {called[cid]} returned)\n{text}"})
+            continue
+        if role not in ("system", "user", "assistant"):
+            continue
+        calls = _calls(m) if role == "assistant" else []
+        called.update({x["id"]: x["function"]["name"] for x in calls})
+        if calls:
+            text = c if isinstance(c, str) else "".join(str(p.get("text") or "") for p in c or [] if isinstance(p, dict))
+            told = "\n".join(f"(I called {x['function']['name']} with {x['function']['arguments']})" for x in calls)
+            out.append({"role": role, "content": text or None, "tool_calls": calls} if tools else
+                       {"role": role, "content": f"{text}\n{told}".strip()})
+            continue
         if isinstance(c, list):
             parts = []
             for p in c:
@@ -190,7 +250,7 @@ def clean(messages):
     if not any(m["role"] == "system" for m in out):
         out.insert(0, {"role": "system", "content": SYSTEM})
     text = sum(len(m["content"]) if isinstance(m["content"], str) else
-               sum(len(p.get("text", "")) for p in m["content"]) for m in out)
+               sum(len(p.get("text", "")) for p in m["content"] or []) for m in out)
     if text > 400_000:
         raise ApiError(413, "conversation too long")
     return out, has_image
@@ -200,16 +260,70 @@ def _tokens(x):
     return max(1, len(x if isinstance(x, str) else json.dumps(x)) // 4)
 
 
+def _use_tools(msgs, tools, want, prefer, quick, temp, has_image):
+    """One turn of a model that may call the caller's tools. AGX runs none of them: ("calls", [...]) hands them back."""
+    import agent
+    left = agent.tool_models(quick) + agent.local_tool_models()
+    if has_image:
+        left = [pm for pm in left if re.search(r"vl|omni|vision", pm[1], re.I)]
+    if prefer:                                # the one that was asked for, alone; the others only when it cannot answer
+        left = [prefer] + [pm for pm in left if pm != prefer]
+    names, errors = {t["function"]["name"] for t in tools}, []
+
+    def lost(pm, e):
+        providers.failed(*pm, e)
+        errors.append(f"{pm[1]}: {providers.short_error(e)}")
+        if pm in left:
+            left.remove(pm)
+    while left:
+        said, shown, held, calls = "", 0, False, None
+        try:
+            for kind, val in agent._quickest(left[:1] if left[0] == prefer else list(left), msgs, tools, quick=quick, lost=lost,
+                                             more={"tool_choice": want, "temperature": temp}):
+                if kind == "who":
+                    yield "model", "/".join(val)
+                elif kind == "delta":
+                    said += val
+                    if not held:              # a few models write a call as text: nothing of that is shown
+                        upto, held = agent.shown_upto(said)
+                        if upto > shown:
+                            yield "delta", said[shown:upto]
+                            shown = upto
+                else:
+                    calls = val
+        except ProviderError as e:            # lost() has taken it off the list
+            if said:
+                yield "error", f"the reply was cut off: {str(e)[:120]}"
+                return
+            continue
+        if not calls and shown < len(said):
+            calls = [{"name": n, "arguments": json.dumps(a)} for n, a in agent.text_tool_calls(said[shown:], names)]
+            if not calls:
+                yield "delta", said[shown:]
+        if calls:
+            yield "calls", [{"id": c.get("id") or "call_" + uuid.uuid4().hex[:20], "type": "function",
+                             "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for c in calls]
+        yield "done", ""
+        return
+    yield "error", providers.first_steps() or ("no model that can use tools could answer (" + ("; ".join(errors[-3:]) or
+                                               ("none that also sees pictures is free" if has_image else "all are busy")) + ")")
+
+
 def chat(body):
-    """Yield ("model", name) / ("delta", text) / ("done", "") / ("error", msg)."""
-    msgs, has_image = clean(body.get("messages"))
+    """Yield ("model", name) / ("delta", text) / ("calls", tool calls) / ("done", "") / ("error", msg)."""
+    tools = own_tools(body)
+    want = _choice(body, tools) if tools else None
+    msgs, has_image = clean(body.get("messages"), bool(tools))
     tier, prefer, label = route(body.get("model"), has_image)
     try:
         temp = float(body.get("temperature", 0.3))
     except (TypeError, ValueError):
         temp = 0.3
     yield "label", label
-    yield "prompt_tokens", sum(_tokens(m["content"]) for m in msgs)
+    yield "prompt_tokens", sum(_tokens(m["content"] or m["tool_calls"]) for m in msgs) + (_tokens(tools) if tools else 0)
+    if tools:                                 # the caller has its own: AGX's are not mixed in
+        yield from _use_tools(msgs, tools, want, prefer, tier == "small", temp, has_image)
+        return
     if label == "agx/agent":
         import agent
         for kind, val in agent.run(msgs, tools=("web_search", "read_url", "remember", "use_skill")):
@@ -222,6 +336,7 @@ def chat(body):
 def completion(body):
     """A whole (non-streamed) chat.completion object, or raise ApiError."""
     cid, text, model, ptok, label, finish = "chatcmpl-agx-" + uuid.uuid4().hex[:20], "", "", 0, "", "stop"
+    calls = []
     for kind, val in chat(body):
         if kind == "label":
             label = val
@@ -231,16 +346,18 @@ def completion(body):
             model = val
         elif kind == "delta":
             text += val
+        elif kind == "calls":
+            calls, finish = val, "tool_calls"
         elif kind == "error":
             if not text:
                 raise ApiError(503, val, "server_error")
             text += f"\n\n[cut off: {val}]"
             finish = "length"                 # tell the client the reply is incomplete
     text = providers._text(text)
-    ctok = _tokens(text)
+    ctok = _tokens(text) + (_tokens(calls) if calls else 0)
+    said = {"role": "assistant", "content": text or None, "tool_calls": calls} if calls else {"role": "assistant", "content": text}
     return {"id": cid, "object": "chat.completion", "created": _now(), "model": model or label,
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
-                         "finish_reason": finish}],
+            "choices": [{"index": 0, "message": said, "finish_reason": finish}],
             "usage": {"prompt_tokens": ptok, "completion_tokens": ctok, "total_tokens": ptok + ctok},
             "system_fingerprint": "agx"}
 
@@ -249,27 +366,40 @@ def stream(body):
     """Server-sent events, OpenAI chunk format, ending with [DONE]."""
     cid, created, model, label = "chatcmpl-agx-" + uuid.uuid4().hex[:20], _now(), "", ""
 
+    def event(choices, **more):
+        return "data: " + json.dumps({"id": cid, "object": "chat.completion.chunk", "created": created, "model": model or label,
+                                      "system_fingerprint": "agx", "choices": choices, **more}) + "\n\n"
+
     def chunk(delta, finish=None):
-        return "data: " + json.dumps({
-            "id": cid, "object": "chat.completion.chunk", "created": created,
-            "model": model or label, "system_fingerprint": "agx",
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}) + "\n\n"
-    first = True
+        return event([{"index": 0, "delta": delta, "finish_reason": finish}])
+    first, finish, ptok, said, calls = True, "stop", 0, 0, []
+    count = body.get("stream_options")
+    count = isinstance(count, dict) and count.get("include_usage")
     for kind, val in chat(body):
         if kind == "label":
             label = val
+        elif kind == "prompt_tokens":
+            ptok = val
         elif kind == "model":
             model = val
-        elif kind == "delta":
+        elif kind in ("delta", "calls"):
             if first:
                 yield chunk({"role": "assistant", "content": ""})
                 first = False
-            yield chunk({"content": val})
+            if kind == "delta":
+                said += len(val)
+                yield chunk({"content": val})
+            else:
+                calls, finish = val, "tool_calls"
+                yield chunk({"tool_calls": [{"index": i, **c} for i, c in enumerate(val)]})
         elif kind == "error":
             yield "data: " + json.dumps({"error": {"message": val, "type": "server_error"}}) + "\n\n"
             break
     else:
-        yield chunk({}, "stop")
+        yield chunk({}, finish)
+        if count:
+            ctok = max(1, said // 4) + (_tokens(calls) if calls else 0)
+            yield event([], usage={"prompt_tokens": ptok, "completion_tokens": ctok, "total_tokens": ptok + ctok})
     yield "data: [DONE]\n\n"
 
 

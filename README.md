@@ -144,7 +144,7 @@ print(agx.chat.completions.create(model="agx/auto", messages=[{"role": "user", "
       .choices[0].message.content)
 ```
 
-`agx/code`, `agx/reason`, `agx/vision` and others pick a model for a kind of work; pictures work too. See the [API guide](docs/API.md) and the [examples](examples/).
+`agx/code`, `agx/reason`, `agx/vision` and others pick a model for a kind of work; pictures work too, and so do tools of your own. That is enough for a coding tool such as opencode to [run on AGX's free models](docs/API.md#your-own-tools). See the [API guide](docs/API.md) and the [examples](examples/).
 
 ### Agents that work while you don't
 

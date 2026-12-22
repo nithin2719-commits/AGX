@@ -1981,19 +1981,19 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18,
 HEDGE_AFTER = 1.8           # seconds a quick question waits for the first model before a second one is asked too
 
 
-def _quickest(cands, messages, tools, after=None, quick=True, lost=None):
+def _quickest(cands, messages, tools, after=None, quick=True, lost=None, more=None):
     """_stream_tools from whichever model speaks first. The first is asked alone; once it has been silent for longer than
     it usually needs, the next one is asked as well, providers.RACE of them at most (a free provider's queue can hold a
     request for many seconds). Yields ("who", (provider, model)) and then that one's events; the others are told to stop.
     When the question is not a quick one, thinking counts as speaking: a strong model that is at work keeps it. Models on
     this computer never race against cloud ones. lost(model, error) hears of each one that failed; the last error is
-    raised when none of those that were asked is left."""
+    raised when none of those that were asked is left. more: further fields of the request."""
     lost = lost or (lambda pm, e: providers.failed(*pm, e))
     cands = cands[:1] if providers._is_local_provider(cands[0][0]) else [c for c in cands if not providers._is_local_provider(c[0])]
     q, won, began, running = queue.Queue(), {"i": None}, [], set()
 
     def pump(i, prov, model):
-        extra = _low_effort(prov, model) if quick else {}
+        extra = {**(_low_effort(prov, model) if quick else {}), **(more or {})}
         try:
             for item in _stream_tools(prov, model, messages, tools, **({"extra": extra} if extra else {})):
                 if won["i"] not in (None, i):
