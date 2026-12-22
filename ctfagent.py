@@ -1063,7 +1063,7 @@ class Solve:
             if left > 0:
                 self.rest[pm] = time.time() + left
         cloud = sum(p[0] != "ollama" for p in self.pool)
-        self.n = max(1, min(int(lanes), cloud or 1, 4))
+        self.n = max(1, min(int(lanes), cloud or 1, 4)) if self.pool else 0
 
     def open_box(self, folder, network):
         return Box(folder, network and self.sealed is None, self.sealed)
@@ -1342,9 +1342,6 @@ class Solve:
 
     def solve(self):
         run = self.run
-        if not self.pool:
-            self.log("no model can drive the solve: add a free key with `agx key`, or pull a local model that can use tools")
-            return run.finish(None)
         self.bb.mode, self.bb.phase = "auto", "TRIAGE"
         self.wake()
         old = list(self.bb.wrong)                          # "wrong flag, keep going" starts here again
@@ -1367,18 +1364,22 @@ class Solve:
             self.task += ("\n\nThe first look already turned up: " + ", ".join(hits[:5]) +
                           "\nIf one is clearly the real flag, submit it; it may also be a decoy.")
         self.bb.phase = "WORKING"
-        self.log(f"working on it with {self.n} solver(s); no step limit, stop it whenever you like")
+        self.log(f"working on it with {self.n} solver(s); no step limit, stop it whenever you like" if self.n else
+                 "no model to ask right now: trying the standard attacks, which need none")
         self.lanes = [Lane(self, i) for i in range(self.n)]
         confined.copy_tree(run.workspace, os.path.join(run.dir, "quick"), ".logs")       # before anything runs in there
         self.copied = True
         for l in self.lanes:
             l.start()
-        threading.Thread(target=self.quick, daemon=True).start()
-        threading.Thread(target=self.auto, daemon=True).start()
-        while any(l.is_alive() for l in self.lanes):
+        attacks = [threading.Thread(target=f, daemon=True) for f in (self.quick, self.auto)]
+        for t in attacks:
+            t.start()
+        while any(t.is_alive() for t in self.lanes or attacks):
             if self.stopped():
                 break
             time.sleep(0.2)
+        if not (self.n or self.stopped()):
+            self.log("no standard attack fits, and no model can go on: add a free key with `agx key`, or pull a local model that can use tools")
         self.over.set()
         for l in self.lanes:
             l.join(8)

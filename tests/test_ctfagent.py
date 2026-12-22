@@ -164,6 +164,17 @@ class Runs(unittest.TestCase):
         self.assertIn("XOR", run.bb.how)
         self.assertTrue(any(x.startswith("quick · XOR") for x in lines), lines)
 
+    def test_with_no_model_at_all_the_standard_attacks_still_run(self):
+        """No key and no network: a classic weakness is still found, and otherwise it says what is missing."""
+        key = b"\x91\x05\xe2\x7c\x33"
+        note = b"The night guard writes a note every evening. Tonight it says that flag{nobody_to_ask} is the word for the door."
+        for text, flag in ((bytes(b ^ key[i % 5] for i, b in enumerate(note)).hex(), "flag{nobody_to_ask}"), ("nothing to see here", None)):
+            lines, run = [], self.chal(files=[self.file(text)])
+            with mock.patch.object(ctfagent, "lineup", lambda local=False: []):
+                res = ctfagent.solve(run, verbose=lines.append)
+            self.assertEqual(res["flag"] or None, flag, lines)
+            self.assertEqual(any("add a free key" in x for x in lines), flag is None, lines)
+
     def test_what_it_finds_without_a_flag_is_a_note_for_the_models(self):
         seen = []
 
