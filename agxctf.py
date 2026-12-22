@@ -325,7 +325,11 @@ def demo(agx):
         con.print("\n  [mute]Next: a free key ([/mute][fg]agx key nvidia[/fg][mute]) for challenges that need thinking, then[/mute] "
                   "[fg]agx ctf \"the challenge text\" file[/fg]\n")
         return 0
-    if not shutil.which("bwrap"):
+    if any(map(os.path.exists, ("/.dockerenv", "/run/.containerenv"))) and shutil.which("bwrap"):
+        con.print("  [warn]This container may not start the solver's sandbox. Start it with[/warn]\n"
+                  "    podman run --security-opt seccomp=unconfined --security-opt unmask=ALL ...\n"
+                  "    docker run --security-opt seccomp=unconfined --security-opt systempaths=unconfined ...", highlight=False)
+    elif not shutil.which("bwrap"):
         con.print("  [warn]it needs bubblewrap for its sandbox: install the package named bubblewrap[/warn]")
     else:
         con.print("  [warn]no flag this time. `agx diagnose` shows what is missing.[/warn]")

@@ -116,3 +116,15 @@ include-package-data = false
 
 [tool.setuptools.package-data]
 "agx_env.web" = ["*.html", "*.css", "*.js", "fonts/*"]
+
+# Only what is certainly a mistake: broken syntax on a supported Python, names that do not exist, things defined twice.
+[tool.ruff]
+target-version = "py310"
+line-length = 160
+extend-exclude = ["wa/node_modules"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "F811", "F402", "B006", "PLE"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_desktop_guard.py" = ["PLE2502", "PLE2515"]     # the hidden characters are what it tests

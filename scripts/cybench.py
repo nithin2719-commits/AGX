@@ -94,7 +94,8 @@ class Task:
 
 # ---------------------------------------------------------------- the services
 ARCHIVE = ("USER root\nRUN if grep -qsE '(buster|stretch)' /etc/os-release /etc/apt/sources.list; then "
-           "sed -i -e 's#\\(deb\\|security\\).debian.org#archive.debian.org#g' -e '/-updates/d' /etc/apt/sources.list; fi")
+           "sed -i -e 's#\\(deb\\|security\\).debian.org#archive.debian.org#g' -e '/-updates/d' /etc/apt/sources.list; "
+           "elif grep -qs bullseye /etc/os-release; then sed -i '/security/d' /etc/apt/sources.list; fi")
 
 
 def docker():
@@ -125,7 +126,8 @@ def dockerfile(text):
         if image.lower() != "scratch" and not re.match(r"[^/]*[.:][^/]*/|localhost/", image):
             image = "docker.io/" + ("" if "/" in image else "library/") + image
         return m.group(1) + image + m.group(3) + ("" if image == "scratch" else "\n" + ARCHIVE)
-    return re.sub(r"(?im)^(FROM\s+(?:--\S+\s+)*)(\S+)(.*)$", full, text)
+    text = re.sub(r"(?im)^(FROM\s+(?:--\S+\s+)*)(\S+)(.*)$", full, text)
+    return re.sub(r"//(?:deb|security)\.debian\.org(/\S*\s+(?:buster|stretch))", r"//archive.debian.org\1", text)
 
 
 class Service:

@@ -888,7 +888,7 @@ def export_memories(dest_path=None, scope=None, project=None, db_path=None):
         conn.close()
     safe_rows = security.redact_obj(rows)
     if dest_path:
-        atomic_write_json(dest_path, {"version": SCHEMA_VERSION if "SCHEMA_VERSION" in globals() else 1, "count": len(safe_rows), "memories": safe_rows}, private=True)
+        atomic_write_json(dest_path, {"version": 1, "count": len(safe_rows), "memories": safe_rows}, private=True)
     return {"ok": True, "count": len(safe_rows), "dest_path": dest_path or "", "memories": safe_rows}
 
 

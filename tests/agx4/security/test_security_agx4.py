@@ -164,7 +164,6 @@ class TestSecurityAndAutomationAGX4(unittest.TestCase):
 
     def test_run_tool_and_computer_authorization_audit(self):
         import agent
-        import security
 
         # Unknown tool default-denied
         unk = agent.run_tool("undeclared_tool_x", {}, approve=lambda *_: True, cwd=self.tmp.name)

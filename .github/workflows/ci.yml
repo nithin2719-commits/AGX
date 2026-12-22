@@ -19,8 +19,8 @@ jobs:
       matrix:
         python: ["3.10", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python }}
       - name: Install runtime and browser test dependencies
@@ -48,8 +48,8 @@ jobs:
     # Windows 10 bare-metal desktop UIA/audio hardware requires a local Windows 10 host/VM runner.
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
       - name: PowerShell installer syntax & requirements probe
@@ -73,11 +73,32 @@ jobs:
         run: |
           .\.venv\Scripts\python.exe -m unittest discover -s tests/agx4 -t . -v
 
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.17.8
+      - name: Real errors only (the rules are in pyproject.toml)
+        run: ruff check --output-format=github .
+
+  container-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: docker build -q -t agx .
+      - name: It solves a challenge without a key or a model
+        run: >
+          docker run --rm --network none --security-opt seccomp=unconfined --security-opt systempaths=unconfined
+          --security-opt apparmor=unconfined agx demo
+
   debian-bookworm-container:
     runs-on: ubuntu-latest
     container: debian:bookworm
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Debian Bookworm packages
         run: |
           apt-get update
@@ -91,7 +112,7 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Ubuntu 24.04 packages
         run: |
           apt-get update
@@ -105,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Arch base runtime packages
         run: pacman -Syu --noconfirm --needed python sqlite bubblewrap
       - name: Run Arch installer & offline core suite

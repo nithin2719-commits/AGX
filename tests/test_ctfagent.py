@@ -364,6 +364,19 @@ class Runs(unittest.TestCase):
         self.assertIsNone(rc)
         self.assertIn("tick", box.run(f"cat {log}")[1])
 
+    def test_a_script_that_ends_with_a_value_shows_it(self):
+        s = ctfagent.Solve(self.chal(), lanes=1)
+        s.task = "t"
+        lane = ctfagent.Lane(s, 0, 0)
+        self.addCleanup(lane.box.close)
+        py = lambda code: lane.tool("python", json.dumps({"code": code}))
+        self.assertIn("\n42", py("x = 6\nx * 7"))
+        self.assertIn("(no output)", py("x = 1\nNone"))
+        self.assertEqual(py("print('once')").count("once"), 1)
+        self.assertRegex(py("a = 1\n\nboom()"), r'File "s\d+\.py", line 3')
+        self.assertRegex(py("a = (\n"), r"s\d+\.py")
+        self.assertIn("[1, 4, 9]", py("from multiprocessing import Pool\ndef f(x): return x*x\nif __name__ == '__main__':\n    print(Pool(2).map(f, [1,2,3]))"))
+
     def test_a_flag_worked_out_by_hand_is_proven_in_a_clean_sandbox(self):
         path = os.path.join(self.tmp.name, "chal.txt")
         with open(path, "w") as fh:

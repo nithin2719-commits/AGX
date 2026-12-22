@@ -106,7 +106,7 @@ class VoiceUnitTests(unittest.TestCase):
         self.assertTrue(any(re.search(p, "Qwen/Qwen4-35B-A3B", re.I) for p in hf_big))
 
     def test_silence_wav_and_stt_hallucination_filter(self):
-        import io, wave
+        import wave
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
             wf.setnchannels(1)

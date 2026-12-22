@@ -83,7 +83,7 @@ def _tool_mounts():
 def search_path(extra=None):
     """Where a command run in the sandbox is looked for."""
     return ":".join([os.path.join(ctfengine.CTF_VENV, "bin")] + (_tool_mounts()[1] if extra is None else extra)
-                    + ["/usr/local/bin", "/usr/bin", "/bin", "/usr/bin/vendor_perl"])
+                    + ["/usr/local/bin", "/usr/bin", "/bin", "/usr/bin/vendor_perl", "/usr/sbin", "/sbin"])     # Debian keeps john in sbin
 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -843,7 +843,7 @@ class Lane(threading.Thread):
             code = str(a.get("code") or "")
             path = f"s{self.box.n + 1:03d}.py"
             confined.write_bytes(self.dir, path, code.encode("utf-8", "replace"))
-            cmd, shown = f"$CTF_PY {path}", f"python {path}\n{code}"
+            cmd, shown = f"$CTF_PY /agx/ctfkit/show.py {path}", f"python {path}\n{code}"
         else:
             cmd = shown = str(a.get("command") or a.get("cmd") or "")
         if not cmd.strip():
@@ -1067,7 +1067,7 @@ class Solve:
         confined.write_bytes(d, "proof.py", script.encode("utf-8", "replace"))
         box = self.open_box(d, self.network)
         try:
-            return box.run("$CTF_PY proof.py", 300 if self.remote else 120, self.stopped)[1], ""
+            return box.run("$CTF_PY /agx/ctfkit/show.py proof.py", 300 if self.remote else 120, self.stopped)[1], ""
         finally:
             box.close()
 
