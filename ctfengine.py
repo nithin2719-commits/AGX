@@ -675,7 +675,8 @@ CTF_VENV = _venv_place()
 # package on PyPI -> the module it brings
 CTF_LIBS = {"pwntools": "pwn", "pycryptodome": "Crypto", "z3-solver": "z3", "requests": "requests", "beautifulsoup4": "bs4",
             "sympy": "sympy", "gmpy2": "gmpy2", "numpy": "numpy", "pillow": "PIL", "scapy": "scapy", "flask-unsign": "flask_unsign",
-            "ropgadget": "ropgadget", "ropper": "ropper"}
+            "ropgadget": "ropgadget", "ropper": "ropper", "mmh3": "mmh3", "ecdsa": "ecdsa", "networkx": "networkx", "websocket-client": "websocket",
+            "msgpack": "msgpack", "cbor2": "cbor2", "dnslib": "dnslib"}
 # system packages worth having, by package manager (checked against Arch, Debian 12 and Ubuntu 24.04)
 CTF_PACKAGES = {
     "pacman": "sudo pacman -S --needed binwalk foremost perl-image-exiftool sqlmap john hashcat gdb radare2 ltrace wireshark-cli socat nmap zbar sox upx patchelf",

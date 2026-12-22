@@ -411,7 +411,8 @@ scripts; also DOM clobbering, script gadgets, base-uri, dangling markup) and che
 `img-src` or a top-level navigation lets data out. The bot's own origin may be internal, e.g. http://localhost:PORT.
 - pwn: checksec, decompile, find the overflow, format string, UAF or logic bug; leak, then ret2win, ROP, ret2libc, \
 one_gadget, tcache. pwntools with context.log_level='error'.
-- rev: read decompiled code, not raw assembly (r2 -q -A -c 'pdg @ main' file; other functions by name or address); strings, ltrace, gdb -batch; lift the check into python or z3, or use angr. \
+- rev: read decompiled code, not raw assembly (r2 -q -A -c 'pdg @ main' file; other functions by name or address). In a \
+big file -A costs a minute every time: r2 -q -c 's ADDRESS; af; pdg' file does one function in seconds. Then strings, ltrace, gdb -batch; lift the check into python or z3, or use angr. \
 .pyc, .NET, Java, Android, Go, Rust, wasm and packers each have their own tools.
 - crypto: identify the scheme and its misuse (nonce or key reuse, small or related values, padding or tag oracle, \
 weak randomness, bad curve or prime). `sage` is installed for lattices, Coppersmith and curves.
