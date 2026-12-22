@@ -130,7 +130,7 @@ class Escape(unittest.TestCase):
 
     def test_the_models_own_scripts_and_files(self):
         run, s = self.lanes()
-        lane = ctfagent.Lane(s, 0, 0)
+        lane = ctfagent.Lane(s, 0)
         self.addCleanup(lane.box.close)
         for name in ("s001.py", "notes.txt"):
             os.symlink(self.victim, os.path.join(lane.dir, name))
@@ -148,7 +148,7 @@ class Escape(unittest.TestCase):
             z.addfile(i)
         run, s = self.lanes(tar)
         os.symlink(self.secret, os.path.join(run.workspace, "gift"))
-        lane = ctfagent.Lane(s, 1, 1)
+        lane = ctfagent.Lane(s, 1)
         self.addCleanup(lane.box.close)
         with mock.patch.object(ctfagent.Box, "run", return_value=(0, "", "")):         # what it copies matters here, not what it finds
             s.quick()

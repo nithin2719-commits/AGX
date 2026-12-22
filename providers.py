@@ -418,10 +418,11 @@ class ProviderError(Exception):
 class RateLimited(ProviderError):
     """Too many requests. daily: the day's free requests are used up, so retry_after is when they are back."""
 
-    def __init__(self, msg, retry_after=60, daily=False):
+    def __init__(self, msg, retry_after=60, daily=False, guess=False):
         super().__init__(msg)
         self.retry_after = retry_after
         self.daily = daily
+        self.guess = guess                              # the provider did not say when; retry_after is only the usual minute
 
 
 _CB_LOCK = threading.Lock()
@@ -669,9 +670,9 @@ def _http_error(e):
             left = int(m.group(1)) / 1000 - time.time() if m else 86400 - time.time() % 86400
             return RateLimited(f"rate limited: {body}", int(max(60, min(left, 86400))), daily=True)
         try:
-            wait = int(float(e.headers.get("Retry-After", "60")))
-        except ValueError:
-            wait = 60                                   # free limits are by the minute
+            wait = int(float(e.headers.get("Retry-After") or ""))
+        except ValueError:                              # it did not say: free limits are by the minute
+            return RateLimited(f"rate limited: {body}", 60, guess=True)
         return RateLimited(f"rate limited: {body}", wait)
     return ProviderError(f"HTTP {e.code}: {body}")
 
@@ -756,6 +757,76 @@ def _stream_iter(url, payload, key, idle):
         raise ProviderError(f"unexpected reply: {e}")
     except Exception as e:  # timeouts, DNS, refused connections
         raise ProviderError(f"unreachable: {e}")
+
+
+class Stopped(ProviderError):
+    """The caller no longer needs this answer; nothing is wrong with the model."""
+
+
+def stream_turn(url, payload, key="", quiet=45, limit=400, heard=None, stopped=None):
+    """One whole model turn with its tool calls, read while it is being written: a message like the one a plain request
+    returns, and the token counts. A model that says nothing for `quiet` seconds has failed. One that goes on writing (or
+    thinking aloud) is waited for, up to `limit` seconds. heard() is called at its first word; when stopped() is true the
+    connection is closed, which also ends the work at the provider's side."""
+    t0, begun, text, think, calls, use = time.time(), False, [], [], {}, {}
+    queued = 0                                          # OpenRouter's ": PROCESSING" lines: someone is there, but busy
+    try:
+        with urllib.request.urlopen(_request(url, dict(payload, stream=True, stream_options={"include_usage": True}), key, True),
+                                    timeout=quiet) as r:
+            if "event-stream" not in r.headers.get("Content-Type", ""):
+                whole = json.loads(r.read().decode())
+                if not whole.get("choices"):
+                    raise ProviderError(f"no answer: {json.dumps(whole)[:200]}")
+                return whole["choices"][0].get("message") or {}, whole.get("usage") or {}
+            for raw in r:
+                if stopped and stopped():
+                    raise Stopped("not needed any more")
+                spent = time.time() - t0
+                if spent > limit or (not begun and spent > quiet * (3 if queued else 1)):
+                    raise ProviderError(f"timed out: {'still writing' if begun else 'no answer started'} after {int(spent)}s")
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    queued += line.startswith(":")
+                    continue
+                if line[5:].strip() == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(line[5:])
+                except ValueError:
+                    continue
+                if chunk.get("error"):
+                    err = chunk["error"]
+                    raise ProviderError(f"HTTP {err.get('code') if isinstance(err, dict) else None} in stream: {json.dumps(err)[:200]}")
+                use = chunk.get("usage") or use
+                for ch in chunk.get("choices") or []:
+                    delta = ch.get("delta") or {}
+                    said, thought = delta.get("content") or "", delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    text.append(said if isinstance(said, str) else "".join(p.get("text", "") for p in said if isinstance(p, dict)))
+                    think.append(thought if isinstance(thought, str) else "")
+                    for n, tc in enumerate(delta.get("tool_calls") or []):
+                        at = tc.get("index")
+                        call = calls.setdefault(n if at is None else at, {"name": "", "arguments": ""})
+                        fn = tc.get("function") or {}
+                        if fn.get("name") and fn["name"] != call["name"]:      # sent once, in pieces, or again with every piece
+                            call["name"] += fn["name"]
+                        args = fn.get("arguments")
+                        call["arguments"] += args if isinstance(args, str) else json.dumps(args) if args else ""
+                    if not begun and (said or thought or delta.get("tool_calls")):
+                        begun = True
+                        if heard:
+                            heard()
+    except urllib.error.HTTPError as e:
+        raise _http_error(e)
+    except ProviderError:
+        raise
+    except (KeyError, IndexError, TypeError, AttributeError) as e:
+        raise ProviderError(f"unexpected reply: {e}")
+    except Exception as e:                              # timeouts, DNS, refused and dropped connections
+        raise ProviderError(f"unreachable: {e}")
+    if not begun:
+        raise ProviderError("no answer: the reply was empty")
+    return {"content": "".join(text), "reasoning_content": "".join(think),
+            "tool_calls": [{"function": calls[k]} for k in sorted(calls)]}, use
 
 
 def _stream(url, payload, key, idle):

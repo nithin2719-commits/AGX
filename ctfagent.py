@@ -34,17 +34,20 @@ import ctfnotes
 import providers
 from agx_env.core import confined
 
-# Strongest first. Each lane starts on its own entry and moves down the list when
-# a model is busy, broken, or has worked a long stretch without a flag.
+# Strongest first. Every turn goes to the strongest model that is awake and that no other lane is waiting for, so the lanes
+# spread over the list, and a small quick model helps out for one turn instead of keeping the lane.
 CLOUD = [("nvidia", r"^nvidia/nemotron-3-ultra"), ("ovh", r"^Qwen3\.5-397B"), ("ovh", r"^DeepSeek-V4"),
          ("nvidia", r"^nvidia/nemotron-3\.5-super"), ("nvidia", r"^qwen/qwen4"),
          ("openrouter", r"^z-ai/glm-5\.\d+:free"), ("openrouter", r"^prime-intellect/intellect-\d"),
          ("openrouter", r"^nvidia/nemotron-3-ultra.*:free"), ("openrouter", r"^recursive/flint"),
-         ("nvidia", r"^thinkingmachines/inkling-\d+-mini"), ("nvidia", r"^z-ai/glm-5"),
+         ("nvidia", r"^thinkingmachines/inkling-\d+-small"), ("nvidia", r"^thinkingmachines/inkling-\d+-mini"), ("nvidia", r"^z-ai/glm-5"),
          ("nvidia", r"^moonshotai/kimi-k3")]
 NEEDS_KEY = {"ovh"}         # answers without a key too, but only about one call a year
 LANES = 3
 HEDGE = 12                  # seconds a model may stay silent, at most, before another one gets the same question
+THINK = 90                  # seconds a model may go on writing before another one is asked as well; the first lane waits longer
+GRACE = 20                  # seconds a quick answer waits for a stronger model that is already writing
+QUIET = 45                  # seconds without a word after which a model has failed
 ASKED = 3                   # models that may work on one question at the same time
 PING = {"nvidia"}           # asked for a word at the start, to know which models are awake; the others count every request
 EPOCH = 40                  # turns on one model before a summary and a fresh pair of eyes
@@ -56,6 +59,9 @@ DECOY = re.compile(r"fake|decoy|placeholder|redact|example|dummy|not_?(the_?)?(r
                    r"|your_?flag|flag_?here|local_?test|wrong|nope|almost|keep_?(looking|trying|going)|not_?here"
                    r"|bait|honey_?pot|sike|gotcha|nice_?try|too_?easy|haha|trick(ed)?|no_?flag|notflag|sample"
                    r"|\.\.\.|x{4,}|\*{3,}", re.I)
+# Words in a description that say the flag is a bare value.
+BARE = re.compile(r"\bis the flag\b|flag is (the|a|an|its|just|simply)\b|(no|without|not in)( \w+){0,3} (format|wrapper|braces|brackets)\b"
+                  r"|(submit|enter) (the|its|this) (password|name|md5|hash|sum|number|value|answer|key|secret|string|ip)\b", re.I)
 # Deliberately loose: it only finds text worth asking the model about.
 SHAPED = re.compile(r"[A-Za-z][A-Za-z0-9_]{1,24}\{[^{}\s\x00-\x1f\x7f-\uffff]{3,200}\}")
 
@@ -252,8 +258,10 @@ class Box:
 class Judge:
     """Decides whether a submitted flag really came out of the challenge."""
 
-    def __init__(self, flag_regex="", remote=False):
+    def __init__(self, flag_regex="", remote=False, words=""):
+        """`words` is the challenge's description, which may say that the flag has no braces."""
         rx = ctfengine.normalize_flag_regex(flag_regex)
+        self.bare = bool(BARE.search(words))
         self.specific = rx != ctfengine.DEFAULT_FLAG_RX
         self.rx = re.compile(rx)
         self.remote = remote
@@ -335,6 +343,9 @@ class Judge:
             why = "it is in the files that came with the challenge; the real one is on the remote target."
         elif crowd > 5:
             why = "it is one of many candidates in a brute-force listing. Verify it and print only the right one."
+        elif not self.specific and not self.bare and not re.fullmatch(r"[^\s{}]{0,40}\{.+\}", flag, re.S):
+            why = ("a flag normally looks like NAME{...}, and the challenge does not say that this one is different. A key or a password "
+                   "is usually a step on the way: use it to get the flag.")
         if not why:
             return "yes", ""
         with self.lock:
@@ -514,9 +525,13 @@ def _call_id():
     return "".join(random.choices(string.ascii_letters + string.digits, k=9))     # Mistral insists on nine
 
 
-def ask(prov, model, messages, tools=TOOLS, timeout=150):
-    """One model turn: (text, reasoning, [(name, arguments text)]). Raises ProviderError."""
-    t0, ok, use = time.time(), False, {}
+PLAIN = set()               # models that refuse to stream their tool calls
+
+
+def ask(prov, model, messages, tools=TOOLS, timeout=QUIET, heard=None, stopped=None):
+    """One model turn: (text, reasoning, [(name, arguments text)]). Raises ProviderError. `timeout` is how long it may stay
+    silent; heard() is called at its first word, and when stopped() is true the answer is no longer needed."""
+    t0, ok, dropped, use = time.time(), False, False, {}
     try:
         if prov == "ollama":                             # its native API, to be able to set the context length
             msgs = []
@@ -529,7 +544,7 @@ def ask(prov, model, messages, tools=TOOLS, timeout=150):
                 msgs.append(m)
             r = providers._http(providers.OLLAMA + "/api/chat", {
                 "model": model, "messages": msgs, "tools": tools, "stream": False, "keep_alive": "10m",
-                "options": {"num_ctx": 16384, "temperature": 0.4, "num_predict": 4096}}, timeout=max(timeout, 600))
+                "options": {"num_ctx": 16384, "temperature": 0.4, "num_predict": 4096}}, timeout=600)
             m = r.get("message") or {}
             use = {"prompt_tokens": r.get("prompt_eval_count"), "completion_tokens": r.get("eval_count")}
             calls = [(c["function"]["name"], json.dumps(c["function"].get("arguments") or {}))
@@ -538,11 +553,20 @@ def ask(prov, model, messages, tools=TOOLS, timeout=150):
             body = {"model": model, "messages": messages, "max_tokens": 16000, "temperature": 0.4}
             if tools:
                 body.update(tools=tools, tool_choice="auto")
-            r = providers._http(providers.PROVIDERS[prov]["url"] + "/chat/completions", body,
-                                key=providers.key_for(prov), timeout=timeout)
-            if not r.get("choices"):
-                raise providers.ProviderError(f"no answer: {json.dumps(r)[:200]}")
-            m, use = r["choices"][0].get("message") or {}, r.get("usage") or {}
+            url, key = providers.PROVIDERS[prov]["url"] + "/chat/completions", providers.key_for(prov)
+            m = None
+            if (prov, model) not in PLAIN:
+                try:
+                    m, use = providers.stream_turn(url, body, key, quiet=timeout, heard=heard, stopped=stopped)
+                except providers.ProviderError as e:
+                    if not re.match(r"HTTP 4(00|22)\b.*stream", str(e), re.S | re.I):
+                        raise
+                    PLAIN.add((prov, model))
+            if m is None:
+                r = providers._http(url, body, key=key, timeout=max(timeout, 150))
+                if not r.get("choices"):
+                    raise providers.ProviderError(f"no answer: {json.dumps(r)[:200]}")
+                m, use = r["choices"][0].get("message") or {}, r.get("usage") or {}
             calls = [(c["function"].get("name") or "", c["function"].get("arguments") or "{}")
                      for c in m.get("tool_calls") or []]
         text = m.get("content") or ""
@@ -559,10 +583,13 @@ def ask(prov, model, messages, tools=TOOLS, timeout=150):
                 calls = []
         ok = True
         return text, think if isinstance(think, str) else "", calls
+    except providers.Stopped:
+        dropped = True
+        raise
     finally:
         try:
             providers.record_usage(prov, model, int(use.get("prompt_tokens") or 0), int(use.get("completion_tokens") or 0),
-                                   latency_s=time.time() - t0, ok=ok, estimated=not use)
+                                   latency_s=time.time() - t0, ok=ok, estimated=not use, stopped=dropped)
         except Exception:
             pass
 
@@ -579,9 +606,9 @@ def _args(raw):
 
 # ------------------------------------------------------------------ the solve
 class Lane(threading.Thread):
-    def __init__(self, solve, idx, start):
+    def __init__(self, solve, idx):
         super().__init__(daemon=True)
-        self.s, self.idx, self.at = solve, idx, start
+        self.s, self.idx = solve, idx
         self.name_ = "ABCD"[idx]
         self.dir = os.path.join(solve.run.dir, "work" if idx == 0 else f"work{idx + 1}")
         if idx:
@@ -589,6 +616,9 @@ class Lane(threading.Thread):
         self.box = solve.open_box(self.dir, solve.network)
         self.msgs, self.turns, self.told, self.ran = [], 0, 0, {}
         self.model = None
+        self.met = {}                                    # model -> turns it has done here since the last summary
+        self.tired = None                                # did most of the last stretch: another one begins the next
+        self.waiting = []                                # the models asked for the current turn
         self.catch = None                                # the catcher's id
         self.quiet = 0
         self.last = ""
@@ -597,28 +627,40 @@ class Lane(threading.Thread):
     def log(self, text):
         self.s.log(f"{self.name_} · {text}")
 
+    def order(self, asked=()):
+        """The cloud models that can be asked now, the best choice first: the strongest that has not turned out dead and
+        that no other lane is waiting for."""
+        now, taken = time.time(), [m for l in self.s.lanes if l is not self for m in list(l.waiting)]
+        free = [p for p in self.s.pool if p[0] != "ollama" and p not in asked and self.s.rest.get(p, 0) <= now]
+        return sorted(free, key=lambda p: (self.s.dud(p), p == self.tired, taken.count(p), self.s.pool.index(p)))
+
+    def reserve(self):
+        """The best model that is free now, marked as taken in the same moment, so that two lanes never pick the same one."""
+        with self.s.lock:
+            best = self.order()
+            if best and self.s.local_user == self.idx:
+                self.s.local_user = None
+            pm = next((p for p in best if not self.s.dud(p)), None)
+            if not pm and self.s.local_user in (None, self.idx):
+                # Local models share one GPU; they are used only once no cloud model that answers is awake.
+                pm = next((p for p in self.s.pool if p[0] == "ollama" and self.s.rest.get(p, 0) <= time.time()), None)
+                if pm:
+                    self.s.local_user = self.idx
+            pm = pm or (best[0] if best else None)
+            self.waiting = [pm] if pm else []
+            return pm
+
     def pick(self):
-        """The next model that is not cooling down; waits when all of them are."""
+        """The model for the next turn; waits when all of them are cooling down."""
         told = False
         while not self.s.stopped():
-            pool, now = self.s.pool, time.time()
-            for k in range(len(pool)):
-                pm = pool[(self.at + k) % len(pool)]
-                busy = pm[0] == "ollama" and self.s.local_user not in (None, self.idx)
-                if self.s.rest.get(pm, 0) <= now and not busy:
-                    if pm[0] == "ollama":
-                        # Local models share one GPU; use them only once every cloud model is resting.
-                        if any(p[0] != "ollama" and self.s.rest.get(p, 0) <= now for p in pool):
-                            continue
-                        self.s.local_user = self.idx
-                    elif self.s.local_user == self.idx:
-                        self.s.local_user = None
-                    self.at = (self.at + k) % len(pool)
-                    return pm
+            pm = self.reserve()
+            if pm:
+                return pm
             if not told:
                 self.log("every model is busy or rate limited; waiting")
                 told = True
-            time.sleep(1)
+            time.sleep(0.5)
         return None
 
     def turn(self, tools=TOOLS):
@@ -627,61 +669,72 @@ class Lane(threading.Thread):
             pm = self.pick()
             if not pm:
                 return None
-            if pm != self.model:
-                self.model = pm
-                self.log(f"model {pm[1]} ({pm[0]})")
-                self.s.show_model(self)
             self.trim("local" if pm[0] == "ollama" else "cloud")
-            box, asked, msgs = {}, [pm], list(self.msgs)       # model -> its answer or its error
-            since, lock, over = time.time(), threading.Lock(), threading.Event()
+            box, begun, heard, msgs = {}, {}, set(), list(self.msgs)       # box: model -> its answer or its error
+            think = THINK * (3 if self.idx == 0 and self.s.n > 1 else 1)    # one lane thinks long, the others try things
+            lock, over, early = threading.Lock(), threading.Event(), None
 
-            def go(m, over=over, lock=lock, box=box, msgs=msgs):
-                t0 = time.time()
+            def go(m, over=over, lock=lock, box=box, begun=begun, heard=heard, msgs=msgs):
+                def first():
+                    heard.add(m)
+                    self.s.took(m, time.time() - begun[m])
                 try:
-                    got = ask(m[0], m[1], msgs, tools)
-                    self.s.took(m, time.time() - t0)
+                    got = ask(m[0], m[1], msgs, tools, heard=first, stopped=lambda: over.is_set() or self.s.stopped())
+                    if m not in heard:
+                        first()
                 except Exception as e:
                     got = e
                 with lock:
                     box[m] = got
                     late = over.is_set()
-                if late and isinstance(got, Exception) and not self.s.stopped():
+                if late and isinstance(got, Exception) and not isinstance(got, providers.Stopped) and not self.s.stopped():
                     self.rested(m, got)                       # nobody waits for it any more, but it is good to know
-            threading.Thread(target=go, args=(pm,), daemon=True).start()
+
+            def start(m):
+                begun[m] = time.time()
+                self.waiting = [*begun]
+                threading.Thread(target=go, args=(m,), daemon=True).start()
+            start(pm)
             while not self.s.stopped():
-                good = next((m for m in asked if isinstance(box.get(m), tuple)), None)
+                now, rank = time.time(), self.s.pool.index
+                good = min((m for m in begun if isinstance(box.get(m), tuple)), key=rank, default=None)
+                left = [m for m in begun if m not in box]
                 if good:
-                    with lock:
-                        over.set()
-                        failed = [(m, e) for m, e in box.items() if isinstance(e, Exception)]
-                    for m, e in failed:
-                        self.rested(m, e)
-                    self.s.fails[good] = 0
-                    if good != pm:                            # the quicker one keeps the lane
-                        self.model, self.at = good, self.s.pool.index(good)
-                        self.log(f"model {good[1]} ({good[0]})")
-                        self.s.show_model(self)
-                    return box[good]
-                if len(box) == len(asked):
+                    early = early or now
+                    if now - early > GRACE or not any(m in heard and rank(m) < rank(good) for m in left):
+                        break
+                elif not left:
                     break
-                if pm[0] != "ollama" and len(asked) < ASKED and time.time() - since > self.s.patience(asked[-1]):
-                    since, more = time.time(), self.other(asked)
+                elif pm[0] != "ollama" and len(left) < ASKED and all(now - begun[m] > (think if m in heard else self.s.patience(m)) for m in left):
+                    more = self.other(list(begun))
                     if more:
-                        asked.append(more)
-                        threading.Thread(target=go, args=(more,), daemon=True).start()
-                time.sleep(0.1)
+                        start(more)
+                time.sleep(0.05)
+            with lock:
+                over.set()
+                failed = [(m, e) for m, e in box.items() if isinstance(e, Exception)]
+            self.waiting = []
             if self.s.stopped():
                 return None
-            for m in asked:
-                self.rested(m, box[m])
+            for m, e in failed:
+                self.rested(m, e)
+            if good:
+                self.s.fails[good], self.tired = 0, None
+                self.met[good] = self.met.get(good, 0) + 1
+                if self.met[good] == 1:
+                    self.log(f"model {good[1]} ({good[0]})")
+                if good != self.model:
+                    self.model = good
+                    self.s.show_model(self)
+                return box[good]
         return None
 
     def other(self, asked):
-        """One more cloud model that is free now, for when those asked are silent: one no other solver is on, the
-        strongest of those that have been answering promptly if there is one."""
-        now, taken = time.time(), {l.model for l in self.s.lanes}
-        free = [p for p in self.s.pool if p not in asked and p[0] != "ollama" and self.s.rest.get(p, 0) <= now]
-        return min(free, key=lambda p: (p in taken, (self.s.usual(p) or 60) > HEDGE), default=None)
+        """One more cloud model, for when those asked are silent: one no other lane is on, the strongest of those that have
+        been answering promptly if there is one."""
+        best = self.order(asked)
+        taken = {m for l in self.s.lanes if l is not self for m in list(l.waiting)}
+        return min(best, key=lambda p: (self.s.dud(p), p in taken, (self.s.usual(p) or 60) > HEDGE, best.index(p)), default=None)
 
     def rested(self, pm, e):
         """A model failed: leave it alone for a while, longer each time."""
@@ -691,12 +744,17 @@ class Lane(threading.Thread):
             for p in self.s.pool:
                 if p[0] == pm[0]:
                     self.s.rest[p] = time.time() + wait
+        elif isinstance(e, providers.RateLimited) and e.guess:
+            wait = min(8 * 1.5 ** (n - 1), 60)           # full at the moment. The refusal comes at once, so ask again soon
         elif isinstance(e, providers.RateLimited):
             wait = min(max(getattr(e, "retry_after", 30) or 30, 8 * 2 ** min(n, 7)), 6 * 3600)
         elif re.search(r"HTTP 40[1234]", str(e)):
             wait = 3600                              # no access, no credit or gone: not worth asking again soon
+        elif re.search(r"HTTP 5\d\d", str(e)):
+            wait = min(10 * 2 ** (n - 1), 300)           # a refusal that comes at once as well
         else:
-            wait = min(20 * 2 ** n, 900)
+            self.s.mute.add(pm)
+            wait = min(120 * 4 ** (n - 1), 3600) if self.s.dud(pm) else min(15 * 2 ** (n - 1), 240)
         self.s.rest[pm] = time.time() + wait
         self.log(f"{pm[1]} resting {int(wait)}s: {' '.join(str(e).split())[:110]}")
 
@@ -792,7 +850,8 @@ class Lane(threading.Thread):
         got = self.turn(tools=None)
         if self.s.stopped():
             return
-        self.at = (self.at + 1) % len(self.s.pool)
+        self.tired = max(self.met, key=self.met.get, default=None)
+        self.met = {}
         self.fresh(got[0] if got else "")
 
     # -- the tools
@@ -954,7 +1013,8 @@ class Solve:
         self.lanes = []
         self.notes, self.rest, self.fails = [(None, t) for t in getattr(run, "earlier", [])], {}, {}
         run.bb.notes = [t for _, t in self.notes]
-        self.speed = {}                                  # model -> how long its last answers took
+        self.speed = {}                                  # model -> seconds until its first word, the last few times
+        self.mute = set()                                # models that were asked and stayed silent
         self.local_user = None
         self.over = threading.Event()
         self.flag, self.how, self.copied, self.proofs = "", "", False, 0
@@ -966,7 +1026,7 @@ class Solve:
         self.network = self.network or self.remote or run.bb.category in ("misc", "osint", "web")
         if sealed is not None:
             self.network = False
-        self.judge = Judge(run.bb.flag_regex, self.remote)
+        self.judge = Judge(run.bb.flag_regex, self.remote, run.description)
         self.pool = lineup(local)
         if model:
             prov, _, name = model.partition("/")
@@ -988,7 +1048,7 @@ class Solve:
             self.speed[pm] = (self.speed.get(pm, []) + [secs])[-7:]
 
     def usual(self, pm):
-        """Seconds this model normally takes, None when it has not answered yet."""
+        """Seconds until this model normally begins to answer, None when it has not answered yet."""
         got = sorted(self.speed.get(pm, []))
         return got[len(got) // 2] if got else None
 
@@ -996,6 +1056,10 @@ class Solve:
         """How long to wait for this model before asking another one as well."""
         usual = self.usual(pm)
         return HEDGE if usual is None else min(HEDGE, max(6, 2.5 * usual))
+
+    def dud(self, pm):
+        """Silent when it was asked, and it has never answered yet: asleep, or overrun."""
+        return pm in self.mute and self.usual(pm) is None
 
     def wake(self):
         """Ask the models for one word while the files are looked at, so that no solver starts on one that is asleep."""
@@ -1005,11 +1069,12 @@ class Solve:
             try:
                 ask(pm[0], pm[1], [{"role": "user", "content": "Reply with the word ready."}], tools=None, timeout=20)
                 awake.append(pm)
-            except providers.RateLimited as e:
-                self.rest[pm] = time.time() + (providers.cool_after(pm[0], e) if e.daily else 30)
+            except providers.RateLimited as e:           # it is there, only full at the moment
+                self.rest[pm] = time.time() + (providers.cool_after(pm[0], e) if e.daily else 5 if e.guess else 30)
             except Exception:
                 if awake:                                # the others answer, so it is this model and not the network
                     self.rest[pm] = time.time() + 600
+                    self.mute.add(pm)
         ts = [threading.Thread(target=one, args=(pm,), daemon=True) for pm in self.pool if pm[0] in PING]
         for t in ts:
             t.start()
@@ -1243,7 +1308,7 @@ class Solve:
                           "\nIf one is clearly the real flag, submit it; it may also be a decoy.")
         self.bb.phase = "WORKING"
         self.log(f"working on it with {self.n} solver(s); no step limit, stop it whenever you like")
-        self.lanes = [Lane(self, i, i) for i in range(self.n)]
+        self.lanes = [Lane(self, i) for i in range(self.n)]
         confined.copy_tree(run.workspace, os.path.join(run.dir, "quick"), ".logs")       # before anything runs in there
         self.copied = True
         for l in self.lanes:

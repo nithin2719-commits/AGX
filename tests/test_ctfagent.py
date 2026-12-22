@@ -48,6 +48,13 @@ class JudgeRules(unittest.TestCase):
         self.j.output("\n".join(f"flag{{cand_{i}}}" for i in range(20)))
         self.assertEqual(self.j.check("flag{cand_7}")[0], "no")
 
+    def test_a_bare_value_is_a_flag_only_when_the_challenge_says_so(self):
+        for words, verdict in (("Recover the key and get the flag.", "no"), ("The flag is the md5 of the file.", "yes"),
+                               ("Find the password. Note: no flag format here", "yes"), ("The admin password is the flag", "yes")):
+            j = ctfagent.Judge(words=words)
+            j.output("key = 21394454789003874661441386357")
+            self.assertEqual(j.check("21394454789003874661441386357")[0], verdict, words)
+
     def test_handout_flag_is_a_placeholder_when_there_is_a_remote(self):
         j = ctfagent.Judge(remote=True)
         j.handout = "FLAG = 'flag{local_copy}'"
@@ -81,7 +88,7 @@ class Runs(unittest.TestCase):
         t = threading.Timer(limit, run.stop)
         t.start()
         try:
-            with mock.patch.object(ctfagent, "ask", lambda p, m, msgs, tools=ctfagent.TOOLS, timeout=0: script(p, m, msgs, tools)), \
+            with mock.patch.object(ctfagent, "ask", lambda p, m, msgs, tools=ctfagent.TOOLS, **kw: script(p, m, msgs, tools)), \
                     mock.patch.object(ctfagent.Solve, "quick", ctfagent.Solve.quick if quick else lambda self: None):
                 return ctfagent.solve(run, lanes=lanes, **kw)
         finally:
@@ -128,18 +135,17 @@ class Runs(unittest.TestCase):
         self.assertEqual(used.count("one"), 1)
 
     def test_two_solvers_share_notes_and_one_flag_stops_both(self):
-        heard = threading.Event()
+        said = threading.Event()
 
         def script(p, m, msgs, tools):
-            if m == "one":
-                time.sleep(0.05)
-                return call("note", text="key is 7") if not heard.is_set() else call("shell", command="sleep 60")
-            if any("key is 7" in str(x.get("content")) for x in msgs[1:]):
-                heard.set()
+            time.sleep(0.05)
+            if any("key is 7" in str(x.get("content")) for x in msgs[1:] if x["role"] == "user"):              # told by the other one
                 return call("shell", command="tr a-z n-za-m < data.txt") if "tool" not in [x["role"] for x in msgs] \
                     else call("submit_flag", flag="flag{shared}", how="rot13")
-            time.sleep(0.05)
-            return "waiting", "", []
+            if not said.is_set():
+                said.set()
+                return call("note", text="key is 7")
+            return call("shell", command="sleep 60") if any("key is 7" in str(x.get("tool_calls")) for x in msgs) else ("waiting", "", [])
         t0 = time.time()
         res = self.solve(self.chal(files=[self.file("synt{funerq}")]), script, lanes=2)
         self.assertEqual(res["flag"], "flag{shared}")
@@ -203,7 +209,7 @@ class Runs(unittest.TestCase):
         self.assertLess(time.time() - t0, 6)
         solve = ctfagent.Solve(self.chal(), lanes=1)
         solve.pool = list(pool)
-        lane = ctfagent.Lane(solve, 0, 0)
+        lane = ctfagent.Lane(solve, 0)
         solve.took(pool[3], 2)
         solve.took(pool[1], 40)
         self.assertEqual(lane.other([pool[0]]), pool[3])
@@ -218,12 +224,12 @@ class Runs(unittest.TestCase):
                 mock.patch.object(providers, "resting", side_effect=lambda p, m: 600 if m == "c" else 0):
             solve = ctfagent.Solve(self.chal(), lanes=1)
         self.assertEqual(set(solve.rest), {pool[0], pool[2]})
-        self.assertEqual(ctfagent.Lane(solve, 0, 0).pick(), pool[1])
+        self.assertEqual(ctfagent.Lane(solve, 0).pick(), pool[1])
 
     def test_a_used_up_day_rests_all_free_models_of_that_provider(self):
         solve = ctfagent.Solve(self.chal(), lanes=1)
         a, b, c = solve.pool = [("openrouter", "a:free"), ("openrouter", "b:free"), ("nvidia", "c")]
-        lane = ctfagent.Lane(solve, 0, 0)
+        lane = ctfagent.Lane(solve, 0)
         with mock.patch.object(providers, "cool") as cool:
             lane.rested(a, providers.RateLimited("rate limited: free-models-per-day", 7200, daily=True))
         cool.assert_called_once_with("openrouter", 7200)                          # chats leave it alone as well
@@ -238,7 +244,7 @@ class Runs(unittest.TestCase):
         solve.pool = [("nvidia", "good"), ("nvidia", "asleep"), ("openrouter", "counted")]
         asked, up = [], True
 
-        def ask(p, m, msgs, tools=None, timeout=0):
+        def ask(p, m, msgs, tools=None, **kw):
             asked.append(m)
             if m == "asleep" or not up:
                 time.sleep(0.2)
@@ -290,7 +296,7 @@ class Runs(unittest.TestCase):
         run = self.chal()
         solve = ctfagent.Solve(run, lanes=1)
         solve.task = "t"
-        lane = ctfagent.Lane(solve, 0, 0)
+        lane = ctfagent.Lane(solve, 0)
         self.addCleanup(lane.box.close)
         use = lambda **a: lane.tool("session", json.dumps(a))
         self.assertIn(">>>", use(action="open", command="python3 -i -q", wait=15))
@@ -323,7 +329,7 @@ class Runs(unittest.TestCase):
     def test_a_long_conversation_is_cut_but_calls_keep_their_results(self):
         solve = ctfagent.Solve(self.chal(), lanes=1)
         solve.task = "t"
-        lane = ctfagent.Lane(solve, 0, 0)
+        lane = ctfagent.Lane(solve, 0)
         lane.fresh()
         for i in range(60):
             lane.msgs.append({"role": "assistant", "content": "", "tool_calls": [
@@ -377,7 +383,7 @@ class Runs(unittest.TestCase):
             ctfagent.remember(run)
             s = ctfagent.Solve(run, lanes=1)
             s.task, s.flag = "t", "flag{worked_out_from_the_file}"
-            lane = ctfagent.Lane(s, 0, 0)
+            lane = ctfagent.Lane(s, 0)
             self.addCleanup(lane.box.close)
             lane.tool("shell", json.dumps({"command": "base64 -d n.txt > left.txt"}))
             for code in scripts:
@@ -391,7 +397,7 @@ class Runs(unittest.TestCase):
     def test_a_script_that_ends_with_a_value_shows_it(self):
         s = ctfagent.Solve(self.chal(), lanes=1)
         s.task = "t"
-        lane = ctfagent.Lane(s, 0, 0)
+        lane = ctfagent.Lane(s, 0)
         self.addCleanup(lane.box.close)
         py = lambda code: lane.tool("python", json.dumps({"code": code}))
         self.assertIn("\n42", py("x = 6\nx * 7"))
@@ -412,7 +418,7 @@ class Runs(unittest.TestCase):
         with open(path) as fh:
             s.judge.handout = fh.read()
         s.task = "t"
-        lane = ctfagent.Lane(s, 0, 0)
+        lane = ctfagent.Lane(s, 0)
         self.addCleanup(lane.box.close)
         flag = "HTB{w1ll_y0u_St4nd_y0uR_Gr0uNd!!}"
         lane.tool("python", json.dumps({"code": f"open('note','w').write('{flag}'); print('{flag}')"}))
@@ -457,7 +463,7 @@ class Runs(unittest.TestCase):
         self.assertNotEqual(box.run(f"exec 3<>/dev/tcp/127.0.0.1/{other.getsockname()[1]}", 10)[0], 0)
         self.assertNotEqual(box.run("timeout 4 bash -c 'exec 3<>/dev/tcp/1.1.1.1/53'", 10)[0], 0)
         solve.task = "t"
-        lane = ctfagent.Lane(solve, 0, 0)
+        lane = ctfagent.Lane(solve, 0)
         for tool in ("web_search", "catcher"):
             self.assertIn("not available", lane.tool(tool, json.dumps({"query": "x", "action": "new"})))
         self.assertIn("no internet", solve.brief())
@@ -465,7 +471,7 @@ class Runs(unittest.TestCase):
     def test_files_cannot_be_written_outside_the_folder(self):
         solve = ctfagent.Solve(self.chal(), lanes=1)
         solve.task = "t"
-        lane = ctfagent.Lane(solve, 0, 0)
+        lane = ctfagent.Lane(solve, 0)
         for p in ("../../evil", "/etc/evil", "/work/../../evil"):
             lane.tool("write_file", json.dumps({"path": p, "content": "x"}))
         self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "evil")))

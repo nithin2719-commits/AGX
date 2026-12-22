@@ -12,7 +12,7 @@ sys.path.insert(0, ROOT)
 import ctfagent  # noqa: E402
 
 
-def script(prov, model, messages, tools=None, timeout=0):
+def script(prov, model, messages, tools=None, **kw):
     task = messages[1]["content"]
     ran = any(m["role"] == "tool" for m in messages)
     flag = "flag{second_answer}" if "refused these" in task else "flag{first_answer}"
