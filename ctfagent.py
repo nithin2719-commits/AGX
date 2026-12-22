@@ -93,11 +93,13 @@ class Box:
     """One lane's sandbox: its own folder at /work, nothing else of the home folder. It is started once and stays, so
     servers, tunnels, open connections and /tmp are still there for the next command (ctfkit/box.py runs inside)."""
 
-    def __init__(self, workspace, network):
+    def __init__(self, workspace, network, ports=None):
+        """`ports` {port: socket file}: no network at all, only these services, each reached at 127.0.0.1:port."""
         self.ws = os.path.abspath(workspace)
+        self.ports = dict(ports or {})
         self.logs = os.path.join(self.ws, ".logs")
         os.makedirs(self.logs, exist_ok=True)
-        self.network = network
+        self.network = network and not self.ports
         self.n = self.asked = 0
         self.left = []                                   # what the last command started that goes on running
         self.p, self.closed = None, False
@@ -111,7 +113,7 @@ class Box:
         argv = sandbox.build_bwrap_argv(
             self.ws, [python, "-u", "/agx/ctfkit/box.py"], allow_network=self.network, extra_ro=ro,
             extra_env={"CTF_PY": ctfengine.ctf_python(), "PYTHONPATH": "/agx",
-                       "PWNLIB_NOTERM": "1", "PYTHONUNBUFFERED": "1",
+                       "PWNLIB_NOTERM": "1", "PYTHONUNBUFFERED": "1", "CTF_PORTS": " ".join(map(str, self.ports)),
                        "PATH": search_path(path)})
         passwd = os.path.join(self.logs, "passwd")       # ssh and others need a name for the user id
         if not os.path.exists(passwd):
@@ -120,6 +122,9 @@ class Box:
         at = argv.index("--")
         argv[at:at] = ["--ro-bind", passwd, "/etc/passwd", "--ro-bind", os.path.join(HERE, "ctfkit"), "/agx/ctfkit",
                        "--ro-bind", os.path.join(HERE, "ctfquick.py"), "/agx/ctfquick.py"]
+        for port, sock in self.ports.items():
+            at = argv.index("--")
+            argv[at:at] = ["--ro-bind", os.path.abspath(sock), f"/run/ctf/{int(port)}"]
         if shutil.which("systemd-run"):                  # a runaway solver script must not take the machine down
             argv = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={MEM_MAX}", "-p", "MemorySwapMax=0",
                     "-p", "OOMPolicy=continue", *argv]
@@ -546,7 +551,7 @@ class Lane(threading.Thread):
         if idx:
             shutil.copytree(solve.run.workspace, self.dir, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns(".logs"))
-        self.box = Box(self.dir, solve.network)
+        self.box = solve.open_box(self.dir, solve.network)
         self.msgs, self.turns, self.told, self.ran = [], 0, 0, {}
         self.model = None
         self.catch = None                                # the catcher's id
@@ -582,6 +587,7 @@ class Lane(threading.Thread):
         return None
 
     def turn(self, tools=TOOLS):
+        tools = [t for t in tools if t["function"]["name"] not in self.s.without] if tools else tools
         while not self.s.stopped():
             pm = self.pick()
             if not pm:
@@ -760,6 +766,8 @@ class Lane(threading.Thread):
         if not a:
             return "error: the arguments were not valid JSON or were empty. Send the call again (keep scripts shorter)."
         try:
+            if name in self.s.without:
+                return f"error: {name} is not available: this challenge is worked on without the internet"
             if name == "submit_flag":
                 return self.s.submit(self, str(a.get("flag") or ""), str(a.get("how") or ""))
             self.s.judge.wrote(raw if isinstance(raw, str) else "")
@@ -904,7 +912,10 @@ class Lane(threading.Thread):
 class Solve:
     """A challenge being worked on by one or more lanes. `run` is a ctfengine.CTFRun."""
 
-    def __init__(self, run, *, local=False, model="", lanes=LANES, verbose=lambda *_: None):
+    def __init__(self, run, *, local=False, model="", lanes=LANES, sealed=None, verbose=lambda *_: None):
+        """`sealed` {port: socket file} (may be empty): work without the internet, reaching only these services. Used by
+        scripts/cybench.py, so that a solve cannot come from a write-up on the web."""
+        self.sealed, self.without = sealed, () if sealed is None else ("web_search", "catcher")
         self.run, self.verbose = run, verbose
         self.bb, self.lock = run.bb, threading.RLock()
         self.lanes = []
@@ -919,6 +930,8 @@ class Solve:
         # host names in the description count too: "nc host 1337"
         self.remote = bool(re.search(r"https?://|\bnc\s+\S+\s+\d+|^[\w.-]+:\d{2,5}$", tgt + "\n" + run.description, re.M))
         self.network = self.network or self.remote or run.bb.category in ("misc", "osint", "web")
+        if sealed is not None:
+            self.network = False
         self.judge = Judge(run.bb.flag_regex, self.remote)
         self.pool = lineup(local)
         if model:
@@ -931,6 +944,9 @@ class Solve:
                 self.rest[pm] = time.time() + left
         cloud = sum(p[0] != "ollama" for p in self.pool)
         self.n = max(1, min(int(lanes), cloud or 1, 4))
+
+    def open_box(self, folder, network):
+        return Box(folder, network and self.sealed is None, self.sealed)
 
     # -- how quick the models are
     def took(self, pm, secs):
@@ -1028,6 +1044,8 @@ class Solve:
         out = [f"Challenge: {r.bb.name}", f"Category: {r.bb.category}"]
         if r.target:
             out.append(f"Target: {r.target}")
+        if self.sealed is not None:
+            out.append("There is no internet here, and no web search." + (" Only the target can be reached." if self.sealed else ""))
         if self.judge.specific:
             out.append(f"Flag format: {r.bb.flag_regex}")
         if r.description:
@@ -1055,7 +1073,7 @@ class Solve:
             head = re.match(r"\(?([A-Za-z0-9_]{1,32})\\\{", self.run.bb.flag_regex) if self.judge.specific else None
             cmd = "$CTF_PY .quick.py --desc .desc.txt " + (f"--prefix {head.group(1)} " if head else "") + \
                 " ".join(shlex.quote(a["name"]) for a in self.run.bb.artifacts)
-            box = Box(d, False)
+            box = self.open_box(d, False)
             rc, out, _ = box.run(cmd, 90, self.stopped)
             box.close()
             if rc and not self.stopped():
@@ -1083,7 +1101,7 @@ class Solve:
         """Known attacks run straight against the live service, beside the models and without using any model
         quota: ctfkit/auto.py (padding oracle, Python jail, SQL login bypass, template injection) in its own sandbox."""
         target = (self.run.target or "").strip()
-        if not self.network or not re.search(r"https?://|\bnc\s+\S+\s+\d+|^[\w.-]+:\d{2,5}$|^(ssl|tls|tcp)://|s_client", target):
+        if not (self.network or self.sealed) or not re.search(r"https?://|\bnc\s+\S+\s+\d+|^[\w.-]+:\d{2,5}$|^(ssl|tls|tcp)://|s_client", target):
             return
         me = SimpleNamespace(name_="auto", idx=-2)
         d = os.path.join(self.run.dir, "auto")
@@ -1092,7 +1110,7 @@ class Solve:
             with open(os.path.join(d, ".desc.txt"), "w", encoding="utf-8") as fh:
                 fh.write(self.run.description)
             cmd = f"$CTF_PY -m ctfkit.auto --target {shlex.quote(target)} --desc .desc.txt"
-            box = Box(d, True)
+            box = self.open_box(d, True)
             rc, out, _ = box.run(cmd, 300, self.stopped)
             box.close()
             if rc and not self.stopped():
@@ -1197,5 +1215,5 @@ def reopen(run_id, wrong=""):
 
 
 def solve(run, **kw):
-    remember(run, **{k: v for k, v in kw.items() if k != "verbose"})
+    remember(run, **{k: v for k, v in kw.items() if k not in ("verbose", "sealed")})
     return Solve(run, **kw).solve()

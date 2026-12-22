@@ -195,6 +195,53 @@ def handle(r):
     say(id=r.get("id"), **got)
 
 
+# ------------------------------------------------------ services without a network
+def bridge(port, path=""):
+    """127.0.0.1:port in here is the service behind a socket file. The sandbox itself has no network then."""
+    door = socket.socket()
+    door.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    door.bind(("127.0.0.1", port))
+    door.listen(128)
+
+    def pump(a, b):
+        try:
+            while True:
+                got = a.recv(65536)
+                if not got:
+                    break
+                b.sendall(got)
+        except OSError:
+            pass
+        try:
+            b.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def serve(near):
+        far = socket.socket(socket.AF_UNIX)
+        with near, far:
+            try:
+                far.connect(path or f"/run/ctf/{port}")
+            except OSError:
+                return
+            back = threading.Thread(target=pump, args=(far, near), daemon=True)
+            back.start()
+            pump(near, far)
+            back.join()
+
+    def loop():
+        while True:
+            try:
+                near = door.accept()[0]
+            except OSError:
+                return
+            threading.Thread(target=serve, args=(near,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    return door
+
+
 if __name__ == "__main__":
+    for p in os.environ.get("CTF_PORTS", "").split():
+        bridge(int(p))
     for line in sys.stdin:
         threading.Thread(target=handle, args=(json.loads(line),), daemon=True).start()

@@ -364,6 +364,39 @@ class Runs(unittest.TestCase):
         self.assertIsNone(rc)
         self.assertIn("tick", box.run(f"cat {log}")[1])
 
+    def test_a_sealed_solver_reaches_its_service_and_nothing_else(self):
+        import socket
+        import threading
+        path = os.path.join(self.tmp.name, "svc")
+        door = socket.socket(socket.AF_UNIX)
+        door.bind(path)
+        door.listen(4)
+        self.addCleanup(door.close)
+
+        def serve():
+            while True:
+                try:
+                    c = door.accept()[0]
+                except OSError:
+                    return
+                with c:
+                    c.sendall(b"hello " + c.recv(100))
+        threading.Thread(target=serve, daemon=True).start()
+        other = socket.create_server(("127.0.0.1", 0))                       # something else on this computer
+        self.addCleanup(other.close)
+        solve = ctfagent.Solve(self.chal(), lanes=1, sealed={4321: path})
+        self.assertFalse(solve.network)
+        box = solve.open_box(os.path.join(self.tmp.name, "w"), True)
+        self.addCleanup(box.close)
+        self.assertIn("hello abc", box.run("printf abc | timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4321; cat >&3; head -c 9 <&3'", 10)[1])
+        self.assertNotEqual(box.run(f"exec 3<>/dev/tcp/127.0.0.1/{other.getsockname()[1]}", 10)[0], 0)
+        self.assertNotEqual(box.run("timeout 4 bash -c 'exec 3<>/dev/tcp/1.1.1.1/53'", 10)[0], 0)
+        solve.task = "t"
+        lane = ctfagent.Lane(solve, 0, 0)
+        for tool in ("web_search", "catcher"):
+            self.assertIn("not available", lane.tool(tool, json.dumps({"query": "x", "action": "new"})))
+        self.assertIn("no internet", solve.brief())
+
     def test_files_cannot_be_written_outside_the_folder(self):
         solve = ctfagent.Solve(self.chal(), lanes=1)
         solve.task = "t"
