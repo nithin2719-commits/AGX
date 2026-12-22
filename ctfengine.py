@@ -315,7 +315,7 @@ def auto_peel(raw: bytes, *, max_depth: int = 5, max_states: int = 40,
     and single-byte XOR (<= 8 KB). Returns discovered readable layers and any
     flag candidates certified by ``oracle`` (zero guessing).
     """
-    import base64, codecs, gzip, urllib.parse, zlib
+    import base64, codecs, urllib.parse, zlib
     from collections import deque
 
     if not raw or len(raw) > max_bytes:
@@ -323,6 +323,10 @@ def auto_peel(raw: bytes, *, max_depth: int = 5, max_states: int = 40,
     seen: set[str] = set()
     findings: list[dict] = []
     q: deque[tuple[bytes, str, int]] = deque()
+
+    def _inflate(blob: bytes, wbits: int) -> bytes:
+        # never more than one byte past the limit: 250 KB of gzip can hold 250 MB
+        return zlib.decompressobj(wbits).decompress(blob, max_bytes + 1)
 
     def _push(blob: bytes, chain: str, depth: int) -> None:
         if not blob or len(blob) > max_bytes or len(seen) >= max_states:
@@ -373,12 +377,12 @@ def auto_peel(raw: bytes, *, max_depth: int = 5, max_states: int = 40,
         # Compression (magic-checked)
         if blob[:2] == b"\x1f\x8b":
             try:
-                _push(gzip.decompress(blob), f"{chain}->gzip", depth + 1)
+                _push(_inflate(blob, 31), f"{chain}->gzip", depth + 1)
             except Exception:
                 pass
         if len(blob) >= 6 and blob[0] == 0x78 and blob[1] in (0x01, 0x5E, 0x9C, 0xDA):
             try:
-                _push(zlib.decompress(blob), f"{chain}->zlib", depth + 1)
+                _push(_inflate(blob, 15), f"{chain}->zlib", depth + 1)
             except Exception:
                 pass
 

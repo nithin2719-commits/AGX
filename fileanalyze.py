@@ -18,6 +18,19 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 
+UNPACKED = 64 * 2**20      # the most one file inside a document may grow to: a 600 KB file can hold gigabytes of nothing
+
+
+def _part(zf, name):
+    """A file from inside a document, refused when it unpacks to more than any real document has. The size written in the
+    archive is only a claim, so what comes out is counted."""
+    with zf.open(name) as fh:
+        raw = fh.read(UNPACKED + 1)
+    if len(raw) > UNPACKED:
+        raise ValueError(f"{name} unpacks to more than {_fmt_size(UNPACKED)}, which no normal document does")
+    return raw
+
+
 def _fmt_size(n):
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -43,7 +56,8 @@ def _analyze_zip_archive(data, name):
             if (not info.is_dir() and len(previews) < 8 and 0 < info.file_size <= 64_000
                     and not info.filename.startswith("__MACOSX/")):
                 try:
-                    raw = zf.read(info.filename)
+                    with zf.open(info) as fh:
+                        raw = fh.read(64_000)
                     if b"\0" not in raw[:2000]:
                         txt = raw.decode("utf-8", "replace").strip()
                         if txt:
@@ -89,7 +103,7 @@ def _analyze_docx(data):
         parts = []
         for member in sorted(zf.namelist()):
             if member == "word/document.xml" or re.match(r"word/(header|footer)\d*\.xml$", member):
-                raw = zf.read(member)
+                raw = _part(zf, member)
                 root = ET.fromstring(raw)
                 paras = []
                 for p in root.iter():
@@ -106,14 +120,14 @@ def _analyze_xlsx(data):
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         shared = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            root = ET.fromstring(_part(zf, "xl/sharedStrings.xml"))
             for si in root:
                 shared.append("".join(t for t in si.itertext()))
         sheets = sorted(n for n in zf.namelist() if re.match(r"xl/worksheets/sheet\d+\.xml$", n))
         out = []
         for s in sheets[:12]:
             out.append(f"=== {os.path.basename(s)} ===")
-            root = ET.fromstring(zf.read(s))
+            root = ET.fromstring(_part(zf, s))
             for row in root.iter():
                 if not row.tag.endswith("}row"):
                     continue
@@ -146,7 +160,7 @@ def _analyze_pptx(data):
         )
         out = []
         for s in slides:
-            txt = _xml_text(zf.read(s))
+            txt = _xml_text(_part(zf, s))
             if txt:
                 out.append(f"=== {os.path.basename(s)} ===\n{txt}")
         return "\n\n".join(out) or "(empty PPTX)", "pptx"
@@ -155,7 +169,7 @@ def _analyze_pptx(data):
 def _analyze_odf(data):
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         if "content.xml" in zf.namelist():
-            return _xml_text(zf.read("content.xml")) or "(empty ODF)", "odf"
+            return _xml_text(_part(zf, "content.xml")) or "(empty ODF)", "odf"
     return "(empty ODF)", "odf"
 
 
