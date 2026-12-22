@@ -218,9 +218,20 @@ def overflows(s):
         if code not in (-signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS, -signal.SIGILL):
             return None
         what, at = _debugged(s, before, text)
-        return (before, what, at) if what else None
+        return before, what or "return", at               # no canary and no crash in gdb: the program noticed it itself and gave up
     with ThreadPoolExecutor(4) as pool:
-        return [r for r in pool.map(one, BEFORE) if r]
+        found = [r for r in pool.map(one, BEFORE) if r]
+        for i, (before, what, at) in enumerate(found[:2]):
+            if at >= 0:
+                continue
+            # so much of it spoils something else first: less may reach the return alone, or a zero byte that ends the text early for
+            # whatever counts its length
+            for note, line in (("", text), (" when it starts with a zero byte", text[0] + "\0" + text[2:])):
+                hit = next(((w, k) for w, k in pool.map(lambda n: _debugged(s, before, line[:n]), range(32, 1056, 32)) if k >= 0), None)
+                if hit:
+                    found[i] = (before, hit[0] + note, hit[1])
+                    break
+        return found
 
 
 def formats(s):
@@ -299,9 +310,11 @@ def _facts(s, until):
     if not said and code is None:                         # it waits for something else than a line, or serves a port
         return "\n".join(out)
     for before, what, at in _once(overflows(s) if time.time() < until - 6 else []):
+        what, _, zero = what.partition(" ")
+        zero = zero and " (the line has to have a zero byte near its start: something counts its length)"
         out.append(f"Too much input{_after(before)} " + (
-            f"overwrites the return address, which lies {at} bytes after the start of your line." if what == "return" and at >= 0 else
-            f"overwrites the canary, which lies {at} bytes after the start of your line, with the return address behind it." if what == "canary" and at >= 0 else
+            f"overwrites the return address, which lies {at} bytes after the start of your line{zero}." if what == "return" and at >= 0 else
+            f"overwrites the canary, which lies {at} bytes after the start of your line{zero}, with the return address behind it." if what == "canary" and at >= 0 else
             "overwrites the canary." if what == "canary" else "crashes it, but not at a return: look at where in gdb."))
     for before, own, kinds in _once(formats(s) if time.time() < until - 4 else []):
         out.append(f"What you type{_after(before)} is used as a format string." + (f" Your own text is at %{own}$p." if own else "")

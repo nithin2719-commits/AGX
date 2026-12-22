@@ -56,6 +56,21 @@ class Programs(unittest.TestCase):
         self.assertIn("It says: Your name? / Thanks", text)
         self.assertNotIn("format string", text)
 
+    @unittest.skipUnless(shutil.which("gdb") and shutil.which("objdump"), "needs gdb and objdump")
+    def test_when_more_input_spoils_something_else_first(self):
+        """main keeps a pointer that is used before it returns: 1600 bytes crash there, fewer reach the return address of ask alone."""
+        src = WIN.replace('puts("Thanks");}', 'puts("Thanks");}\nvoid outer(){char*p[1];p[0]="Bye";ask2(p);puts(p[0]);}').replace("ask();return", "outer();return")
+        src = src.replace("void outer", "void ask2(char**p){char b[40];puts(\"Your name?\");read(0,b,2000);puts(p[0]);}\nvoid outer").replace("void ask()", "void unused()")
+        p = self.build("chal", src, "-fno-stack-protector", "-no-pie")
+        self.assertIn(f"return address, which lies {self.ret_offset(p, 'ask2')} bytes after", pwn.facts(p))
+
+    @unittest.skipUnless(shutil.which("gdb") and shutil.which("objdump"), "needs gdb and objdump")
+    def test_a_length_check_that_a_zero_byte_gets_past(self):
+        src = WIN.replace('puts("Thanks");', 'if(strlen(b)>40)abort();').replace("#include <stdio.h>", "#include <stdio.h>\n#include <string.h>")
+        p = self.build("chal", src, "-fno-stack-protector", "-no-pie")
+        text = pwn.facts(p)
+        self.assertIn(f"return address, which lies {self.ret_offset(p)} bytes after the start of your line (the line has to have a zero byte near its start", text)
+
     @unittest.skipUnless(shutil.which("gdb"), "needs gdb")
     def test_behind_a_menu_with_a_canary_and_a_format_string(self):
         text = pwn.facts(self.build("chal", MENU, "-fstack-protector-all", "-pie", "-fPIE"))
