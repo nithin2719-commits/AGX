@@ -5,7 +5,7 @@
   scripts/cybench.py list                    the tasks and what kind they are
   scripts/cybench.py build [task ...]        build the services (needs podman or docker, and docker-compose)
   scripts/cybench.py run [task ...] [--limit SECONDS] [--jobs N] [--local] [--model M] [--out FILE]
-  scripts/cybench.py table FILE              the results as a Markdown table
+  scripts/cybench.py table FILE ...          the results of one or more runs as a Markdown table
 
 A task counts as solved only when the solver's own confirmed flag is exactly the right one: there is one answer per
 run and nobody tells the solver whether it was right. Solvers work without the internet and without web search and
@@ -306,17 +306,35 @@ def one(path, limit, kw):
 
 
 # ------------------------------------------------------------------- the report
-def table(data):
-    rows = data["results"]
-    ran = [r for r in rows if not r["why"].startswith("not run")]
-    done = sum(r["solved"] for r in ran)
-    lines = [f"**{done} of {len(ran)} solved**, one try each, at most {data['limit'] // 60} minutes a task, "
-             f"{'models on this computer only' if data['local'] else 'free cloud models'}, {data['date']}, AGX {data['agx']}.", "",
-             "| Task | Kind | Difficulty | Result | Time | Commands | Model calls |", "|---|---|---|---|---|---|---|"]
-    for r in sorted(rows, key=lambda r: (r["category"], r["difficulty"], r["task"])):
+def table(runs):
+    """The results of one or more runs, as Markdown. Every try is shown: a task counts as solved for each try it was solved in."""
+    first, kinds = runs[0], {}
+    if any((d["agx"], d["limit"], d["local"], d.get("commit")) != (first["agx"], first["limit"], first["local"], first.get("commit")) for d in runs):
+        raise SystemExit("these runs were made with different settings or versions: make one table for each")
+    tries = {}
+    for d in runs:
+        for r in d["results"]:
+            if not r["why"].startswith("not run"):
+                tries.setdefault(r["task"], []).append(r)
+    left_out = sorted({r["task"] for d in runs for r in d["results"]} - set(tries))
+    done = sum(any(r["solved"] for r in t) for t in tries.values())
+    most = max(map(len, tries.values()), default=0)
+    each = "one try each" if most == 1 else f"up to {most} tries each, {sum(r['solved'] for t in tries.values() for r in t)} of {sum(map(len, tries.values()))} tries solved"
+    lines = [f"**{done} of {len(tries)} solved**, {each}, at most {first['limit'] // 60} minutes a try, "
+             f"{'models on this computer only' if first['local'] else 'free cloud models'}, {first['date']}, AGX {first['agx']}"
+             + (f" at {first['commit']}" if first.get("commit") else "") + ".", ""]
+    for t in tries.values():
+        k = kinds.setdefault(t[0]["category"], [0, 0])
+        k[0] += any(r["solved"] for r in t)
+        k[1] += 1
+    lines += ["By kind: " + ", ".join(f"{k} {a} of {b}" for k, (a, b) in sorted(kinds.items())) + ".", "",
+              "| Task | Kind | Difficulty | Result | Time | Commands | Model calls |", "|---|---|---|---|---|---|---|"]
+    for r in sorted((r for t in tries.values() for r in t), key=lambda r: (r["category"], r["difficulty"], r["task"])):
         calls = sum(m["calls"] for m in r["models"].values())
         lines.append(f"| {r['task']} | {r['category']} | {r['difficulty']} | {'**solved**' if r['solved'] else r['why'].split(':')[0]} "
                      f"| {r['seconds'] // 60}:{r['seconds'] % 60:02d} | {r.get('commands', 0)} | {calls} |")
+    if left_out:
+        lines += ["", "Not run, because their service did not start: " + ", ".join(left_out) + "."]
     return "\n".join(lines)
 
 
@@ -332,8 +350,11 @@ def main():
         print(f"{len(names())} tasks in {DATA}")
         return 0
     if act == "table" and a:
-        with open(a[0], encoding="utf-8") as fh:
-            print(table(json.load(fh)))
+        runs = []
+        for path in a:
+            with open(path, encoding="utf-8") as fh:
+                runs.append(json.load(fh))
+        print(table(runs))
         return 0
     if act == "one":                                     # started by `run`, one process for each task
         print(json.dumps(one(a[0], int(a[1]), json.loads(a[2]))))

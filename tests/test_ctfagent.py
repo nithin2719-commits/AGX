@@ -1,6 +1,7 @@
 """The CTF solver's own logic with scripted models: no network, no real model."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -363,6 +364,29 @@ class Runs(unittest.TestCase):
         rc, _, log = box.background("while :; do echo tick; sleep 0.2; done")
         self.assertIsNone(rc)
         self.assertIn("tick", box.run(f"cat {log}")[1])
+
+    def test_the_script_that_solved_it_is_kept_when_it_works_alone(self):
+        path = os.path.join(self.tmp.name, "n.txt")
+        with open(path, "w") as fh:
+            fh.write("ZmxhZ3t3b3JrZWRfb3V0X2Zyb21fdGhlX2ZpbGV9")
+        good = "import base64\nprint(base64.b64decode(open('n.txt').read()).decode())"
+        leans = "print(open('left.txt').read())"                                  # needs a file that only this run has
+        for scripts, kept in (([good, leans], good), ([leans], None)):
+            run = self.chal(files=[path], description="find it")
+            run.ingest()
+            ctfagent.remember(run)
+            s = ctfagent.Solve(run, lanes=1)
+            s.task, s.flag = "t", "flag{worked_out_from_the_file}"
+            lane = ctfagent.Lane(s, 0, 0)
+            self.addCleanup(lane.box.close)
+            lane.tool("shell", json.dumps({"command": "base64 -d n.txt > left.txt"}))
+            for code in scripts:
+                self.assertIn(s.flag, lane.tool("python", json.dumps({"code": code})))
+            s.over.set()                                                           # as it is when a flag was confirmed
+            s.keep_script()
+            self.assertEqual((s.bb.poc_cmd or None, s.bb.poc_verified), (kept, bool(kept)))
+            self.assertEqual(os.path.exists(os.path.join(run.dir, "solve.py")), bool(kept))
+            shutil.rmtree(run.dir)
 
     def test_a_script_that_ends_with_a_value_shows_it(self):
         s = ctfagent.Solve(self.chal(), lanes=1)

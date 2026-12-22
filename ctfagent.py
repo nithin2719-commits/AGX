@@ -12,6 +12,7 @@ proves nothing). Anything less is kept as a *possible* flag and work goes on.
 from __future__ import annotations
 
 import base64
+import collections
 import hashlib
 import json
 import os
@@ -861,6 +862,7 @@ class Lane(threading.Thread):
             state = (f"exit {rc}" if rc is not None else f"killed after {limit}s") + f", {time.time() - t0:.1f}s"
         self.s.judge.output(out)
         self.s.record(self, shown, rc, out, log)
+        self.s.printed.append((name, code if name == "python" else cmd, out))
         self.log(f"{first}  [{state}]")
         if rc is None and not a.get("background"):
             state += "; it hung or was too slow: give network reads a timeout, reuse one connection, and print progress"
@@ -955,6 +957,7 @@ class Solve:
         self.local_user = None
         self.over = threading.Event()
         self.flag, self.how, self.copied, self.proofs = "", "", False, 0
+        self.printed = collections.deque(maxlen=60)         # (shell or python, the script, what it printed)
         self.network = bool(run.sbx.allow_network)
         tgt = (run.target or "").strip()
         # host names in the description count too: "nc host 1337"
@@ -1054,6 +1057,10 @@ class Solve:
         when it is not run."""
         if self.judge.told(flag, script):
             return None, "the script has the flag, or most of it, written in it. It has to work it out from the challenge."
+        return self.clean_run(script, "python", 300 if self.remote else 120, self.stopped), ""
+
+    def clean_run(self, script, kind, limit, stopped):
+        """What a script prints next to nothing but the challenge's own files."""
         with self.lock:
             self.proofs += 1
             d = os.path.join(self.run.dir, f"proof{self.proofs}")
@@ -1064,12 +1071,28 @@ class Solve:
             if os.path.isfile(src):
                 with open(src, "rb") as fh:
                     confined.write_bytes(d, os.path.basename(src), fh.read())
-        confined.write_bytes(d, "proof.py", script.encode("utf-8", "replace"))
+        name = "proof.py" if kind == "python" else "proof.sh"
+        confined.write_bytes(d, name, script.encode("utf-8", "replace"))
         box = self.open_box(d, self.network)
         try:
-            return box.run("$CTF_PY /agx/ctfkit/show.py proof.py", 300 if self.remote else 120, self.stopped)[1], ""
+            return box.run(("$CTF_PY /agx/ctfkit/show.py " if kind == "python" else "bash ") + name, limit, stopped)[1]
         finally:
             box.close()
+
+    def keep_script(self):
+        """Looks for one script among those that printed the flag which prints it again next to nothing but the challenge's
+        files, and keeps it as solve.py or solve.sh. A live target is left alone: there the script is kept, but not run again."""
+        had = [(kind, code) for kind, code, out in self.printed if self.flag in out and not self.judge.told(self.flag, code)]
+        had = sorted(dict.fromkeys(reversed(had)), key=lambda c: c[0] != "python")       # a Python script first, and the latest
+        for kind, code in had[:1 if self.remote else 3]:
+            again = not self.remote and self.flag in self.clean_run(code, kind, 40, self.run._stop_ev.is_set)
+            if again or self.remote:
+                name = "solve.py" if kind == "python" else "solve.sh"
+                with open(os.path.join(self.run.dir, name), "w", encoding="utf-8", errors="replace") as fh:
+                    fh.write(code.rstrip("\n") + "\n")
+                self.bb.poc_cmd, self.bb.poc_verified = code, again
+                self.log(f"{name} prints the flag again from the challenge's files alone" if again else f"kept the script that got it as {name}")
+                return
 
     def submit(self, lane, flag, how, proof=""):
         flag = flag.strip()
@@ -1235,6 +1258,11 @@ class Solve:
             l.join(8)
             l.box.close()
         self.bb.how = self.how
+        if self.flag and not run._stop_ev.is_set():
+            try:
+                self.keep_script()
+            except Exception as e:                        # the flag is what counts
+                self.log(f"could not check the script again: {type(e).__name__}: {e}")
         return run.finish(self.flag or None)
 
 

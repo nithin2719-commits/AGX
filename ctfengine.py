@@ -1363,7 +1363,9 @@ class CTFRun:
             lines += [f"- {h}" for h in self.bb.hypotheses[-15:]]
             lines += [""]
         if self.bb.poc_cmd:
-            lines += ["## Verified PoC", "", f"```bash\n{self.bb.poc_cmd}\n```", ""]
+            py = os.path.exists(os.path.join(self.dir, "solve.py"))
+            lines += ["## Verified PoC" if self.bb.poc_verified else "## Script that got it (not run again)", "",
+                      f"```{'python' if py else 'bash'}\n{self.bb.poc_cmd}\n```", ""]
         lines += ["## Commands run (in sandbox)", ""]
         for a in self.bb.attempts:
             lp = f" ({a['log_path']})" if a.get("log_path") else ""
