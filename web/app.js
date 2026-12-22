@@ -2254,7 +2254,7 @@ function renderRoutines() {
     : next && due(next) ? `${next.name} is due now` : next ? `Next up: ${next.name}, ${stamp(next.next_run)}`
     : list.length ? 'Nothing scheduled' : 'Put AGX on a schedule');
   setText($('#rtsub'), list.length
-    ? `${on.length} on${list.length - on.length ? ` · ${list.length - on.length} paused` : ''} · ${plural(runs, 'run')} so far · a missed one runs when the computer is back`
+    ? `${on.length} on${list.length - on.length ? ` · ${list.length - on.length} paused` : ''}${runs ? ` · ${plural(runs, 'run')} so far` : ''} · a missed one runs when the computer is back`
     : 'A prompt and a time in plain words: every day at 8am, weekdays at 9:30, every 2 hours.');
   if (!list.length) {
     const ideas = rtIdeas();
@@ -2264,25 +2264,26 @@ function renderRoutines() {
         <b>${esc(x.name)}</b><small>${esc(x.when)}</small><span>${esc(x.about || x.prompt)}</span></button>`).join('')}</div></div>`);
     return;
   }
-  setHTML($('#rtlist'), list.map(r => `<article class="rcard${r.enabled ? '' : ' off'}${r.running ? ' running' : ''}" data-slug="${esc(r.slug)}">
+  const soon = r => (asMs(r.next_run) - Date.now() < 864e5 ? ` · ${rel(r.next_run)}` : '');      // later than that, the date says it
+  setHTML($('#rtlist'), list.map(r => `<article class="rcard${r.enabled ? '' : ' off'}${r.running ? ' running' : ''}${r.reminder ? ' mind' : ''}" data-slug="${esc(r.slug)}">
       <button class="switch" role="switch" aria-checked="${r.enabled}" data-do="rtToggle" aria-label="${r.enabled ? 'Pause' : 'Turn on'} ${esc(r.name)}"><i></i></button>
       <div class="rc-main">
-        <div class="rc-top"><h3>${esc(r.name)}</h3>
-          <span class="rc-when">${ic('clock')}${esc(r.schedule)}</span>
+        <div class="rc-top"><h3>${esc(r.reminder ? r.prompt : r.name)}</h3>
+          <span class="rc-when"${r.reminder ? ' title="Reminder"' : ''}>${ic(r.reminder ? 'bell' : 'clock')}${esc(r.next_run ? r.schedule.replace(/^once, .*/, 'once') : r.schedule)}</span>
           ${r.project ? `<a class="projtag" href="#/project/${encodeURIComponent(r.project)}">${ic('folder')}${esc(projName(r.project))}</a>` : ''}</div>
-        ${r.reminder && r.prompt === r.name ? '' : `<p class="rc-prompt">${esc(r.prompt)}</p>`}
+        ${r.reminder ? '' : `<p class="rc-prompt">${esc(r.prompt)}</p>`}
         <p class="rc-meta">
           ${r.running ? '<span class="pill ok">Running now</span>'
             : due(r) ? '<span title="It starts within a minute while the dashboard service runs">Due now</span>'
-            : r.enabled && r.next_run ? `<span>Next <b>${esc(stamp(r.next_run))}</b> · ${esc(rel(r.next_run))}</span>`
+            : r.enabled && r.next_run ? `<span>Next <b>${esc(stamp(r.next_run))}</b>${esc(soon(r))}</span>`
             : r.manual ? '<span>Runs when you press Run now</span>' : `<span>${r.passed ? 'Done' : 'Paused'}</span>`}
-          ${r.reminder ? '<span class="sep">Reminder</span>'
+          ${r.reminder ? ''
             : r.last_run ? `<span class="sep">Last ${rtPill(r.last_status)} ${esc(rel(r.last_run))}</span>` : '<span class="sep">Not run yet</span>'}
           ${r.runs && !r.reminder ? `<span class="sep">${plural(r.runs, 'run')}</span>` : ''}</p>
       </div>
       <div class="rc-acts">
-        ${r.reminder ? '' : `<button class="btn sm" data-do="rtRun" ${r.running ? 'disabled' : ''}>${r.running ? '<span class="xspin"></span>Running' : ic('play') + 'Run now'}</button>
-        <button class="btn sm" data-do="rtReports" ${r.runs ? '' : 'disabled'}>${ic('doc')}Reports</button>`}
+        ${r.reminder ? '' : `<button class="btn sm" data-do="rtRun" aria-label="Run now" data-tip="Run now" ${r.running ? 'disabled' : ''}>${r.running ? '<span class="xspin"></span><span>Running</span>' : ic('play') + '<span>Run now</span>'}</button>
+        ${r.runs ? `<button class="btn sm" data-do="rtReports" aria-label="Reports" data-tip="Reports">${ic('doc')}<span>Reports</span></button>` : ''}`}
         <button class="ibtn" data-do="rtEdit" aria-label="Edit ${esc(r.name)}" data-tip="Edit">${ic('pen')}</button>
         <button class="ibtn" data-do="rtDelete" aria-label="Delete ${esc(r.name)}" data-tip="Delete">${ic('trash')}</button>
       </div></article>`).join(''));
