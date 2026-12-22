@@ -667,7 +667,7 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
             os.path.relpath(root, REPO).replace(os.sep, ".")
             for root, _dirs, files in os.walk(os.path.join(REPO, "agx_env"))
             if "__init__.py" in files and "__pycache__" not in root)
-        self.assertEqual(sorted(st["packages"]), sorted(on_disk + ["agx_env.web"]),
+        self.assertEqual(sorted(st["packages"]), sorted(on_disk + ["agx_env.web", "ctfkit"]),
                          "a new agx_env subpackage must be added to [tool.setuptools] packages")
         self.assertEqual(st["package-dir"]["agx_env.web"], "web")
         import dashboard

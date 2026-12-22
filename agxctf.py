@@ -285,6 +285,53 @@ def work(agx, run, opts, s=None, asked=""):
     return out
 
 
+STORY = """The lighthouse keeper wrote down every ship that passed in the night. Most of them never knew that he was there, and
+that suited him well. On the last page of the book there was a single line that did not look like the others. He had
+written it slowly, in better ink, and then locked the book in the drawer under the lamp. It said: """
+
+
+def demo(agx):
+    """`agx demo`: makes a challenge with a new flag and key, and solves it. No key, no model and no internet are used."""
+    import secrets
+    import shutil
+    import tempfile
+
+    import ctfagent
+    import ctfengine
+    con, tmp = agx.con, tempfile.mkdtemp(prefix="agx-demo-")
+    flag, key = f"flag{{{secrets.token_hex(2)}_no_model_needed}}", secrets.token_bytes(secrets.choice((5, 6, 7, 8, 9)))
+    text = (STORY + flag).encode()
+    path = os.path.join(tmp, "locked.txt")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(bytes(b ^ key[i % len(key)] for i, b in enumerate(text)).hex())
+    con.print("\n  [acc]⚑[/acc] A challenge, made just now: a text was scrambled with a secret key of unknown length.")
+    con.print(f"    [dim]{open(path, encoding='utf-8').read()[:72]}…[/dim]")
+    con.print("    [mute]AGX gets only the scrambled text. It uses no model for this and no internet.[/mute]\n")
+    t0 = time.time()
+    try:
+        run = ctfengine.CTFRun("demo", category="crypto", name="agx demo", description="A text was encrypted. Find the flag in it.",
+                               files=[path], flag_regex="", run_dir=os.path.join(tmp, "run"))
+        run.ingest()
+        solve = ctfagent.Solve(run, local=True, lanes=1, verbose=lambda t: con.print(f"    [dim]{_esc(' '.join(str(t).split())[:150])}[/dim]"))
+        solve.quick()
+        good = solve.flag == flag
+    except Exception as e:
+        con.print(f"  [bad]the demo could not run: {_esc(e)}[/bad]")
+        good = False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if good:
+        con.print(f"\n  [ok]⚑ {solve.flag}[/ok]  [dim]in {time.time() - t0:.1f} seconds[/dim]")
+        con.print("\n  [mute]Next: a free key ([/mute][fg]agx key nvidia[/fg][mute]) for challenges that need thinking, then[/mute] "
+                  "[fg]agx ctf \"the challenge text\" file[/fg]\n")
+        return 0
+    if not shutil.which("bwrap"):
+        con.print("  [warn]it needs bubblewrap for its sandbox: install the package named bubblewrap[/warn]")
+    else:
+        con.print("  [warn]no flag this time. `agx diagnose` shows what is missing.[/warn]")
+    return 1
+
+
 AUTO = """agx ctf auto <address of a CTFd event> [--submit | --no-submit] [--until 07:00 | 3h] [--minutes N] [--only names] [--skip names] [--local]
 agx ctf auto status          how the events went"""
 

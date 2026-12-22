@@ -48,6 +48,8 @@ Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
                                with a real sandbox work until the flag is found
                                (--local: only models here). Authorized targets only
   agx ctf again [run] [--wrong "flag{..}"]      go on with a run, or past a decoy
+  agx ctf auto <address>       the autopilot: works through a whole CTFd event
+  agx demo                     a challenge made on the spot and solved, without a key or a model
   agx ctf setup [--check]                       get what the solver works with, and list what is missing
   agx ctf notes [get]                           the technique notes the solver looks things up in
   agx ctf models [pull [name]] the cyber models AGX has, or pull them from Ollama
@@ -3849,6 +3851,9 @@ def main(argv=None):
         return
 
     be = backend(args)
+    if cmd == "demo":
+        import agxctf
+        sys.exit(agxctf.demo(sys.modules[__name__]))
     if cmd == "ctf":
         cmd_ctf(be, sub)
         return

@@ -107,6 +107,7 @@ packages = [
     "agx_env.interfaces",
     "agx_env.platforms",
     "agx_env.web",
+    "ctfkit",
 ]
 include-package-data = false
 
