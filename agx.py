@@ -3280,6 +3280,10 @@ def cmd_ctf(be, words, s=None):
                   + ", ".join(t["id"] for t in (caps.get("staged_tools") or [])) + "[/dim]")
         return
 
+    if words[:1] == ["auto"] and (len(words) == 1 or words[1] == "status" or re.match(r"https?://|[\w-]+(\.[\w-]+)+", words[1])):
+        import agxctf
+        return agxctf.auto(sys.modules[__name__], words[1:], be.remote)
+
     if words[:1] == ["runs"]:
         import ctfengine
         rows = ctfengine.list_runs(25)

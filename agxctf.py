@@ -2,6 +2,7 @@
 work, and the flag ends it. ctfagent does the solving; this is only what you type and what you see."""
 import os
 import re
+import sys
 import threading
 import time
 
@@ -17,7 +18,7 @@ OK, WARN, BAD = "#4ade80", "#fbbf24", "#f87171"
 
 # ------------------------------------------------------------------ what was typed
 # "/ctf runs" and the like are commands. Everything else after /ctf is a challenge.
-COMMAND = re.compile(r"(?:runs|unload|engine|setup(?:[ \t]+--check)?|notes(?:[ \t]+get)?|models(?:[ \t]+pull\b.*)?|report[ \t]+\S+|daybreak\b.*"
+COMMAND = re.compile(r"(?:auto(?:[ \t]+(?:status|https?://\S+)(?:[ \t]+--.*)?)?|runs|unload|engine|setup(?:[ \t]+--check)?|notes(?:[ \t]+get)?|models(?:[ \t]+pull\b.*)?|report[ \t]+\S+|daybreak\b.*"
                      r"|again(?:[ \t]+(?!-)[\w.-]+)?(?:[ \t]+--wrong[ \t]+.+)?)")
 _VALUE = r"""("[^"\n]*"|'[^'\n]*'|\S+)"""
 _NAMES = r"(cat|format|name|model|solvers|desc|note)"
@@ -91,6 +92,7 @@ def guide(con):
     rows.add_column(style="fg2", no_wrap=True), rows.add_column(style="mute")
     for k, v in (("esc", "stops it; without that it works until it has the flag"), ("/ctf again", "goes on with the last one"),
                  ('/ctf again --wrong "flag{...}"', "when the platform refuses a flag"), ("/ctf runs", "lists what you have tried"),
+                 ("agx ctf auto <address>", "the autopilot: works through a whole CTFd event"),
                  ("--local", "uses only models on this computer; without it the text and files go to your cloud models")):
         rows.add_row(Text(k), v)
     con.print(Padding(rows, (0, 2, 1, 2)))
@@ -281,6 +283,88 @@ def work(agx, run, opts, s=None, asked=""):
     if board.t1 - board.t0 > 45:
         _tell("Flag found" if flag else "No flag yet", f"{run.bb.name}\n{flag}" if flag else run.bb.name)
     return out
+
+
+AUTO = """agx ctf auto <address of a CTFd event> [--submit | --no-submit] [--until 07:00 | 3h] [--minutes N] [--only names] [--skip names] [--local]
+agx ctf auto status          how the events went"""
+
+
+def auto(agx, words, remote=False):
+    """`agx ctf auto`: the autopilot (ctfevent). Everything it needs to know is asked before it starts, nothing later."""
+    import getpass
+
+    import ctfevent
+    con, val, flags, pos, i = agx.con, {}, set(), [], 0
+    while i < len(words):
+        w = words[i]
+        if w in ("--until", "--minutes", "--only", "--skip", "--model", "--solvers") and i + 1 < len(words):
+            val[w[2:]], i = words[i + 1], i + 2
+        elif w in ("--submit", "--no-submit", "--local"):
+            flags.add(w)
+            i += 1
+        elif w.startswith("--"):
+            agx.die(f"unknown option: {w}\n{AUTO}")
+        else:
+            pos.append(w)
+            i += 1
+    if not pos:
+        agx.die(AUTO)
+    if pos == ["status"]:
+        for e in ctfevent.events():
+            con.print(f"\n  [acc]{_esc(e['host'])}[/acc]")
+            g = Table.grid(padding=(0, 2))
+            for c in sorted(e["challenges"].values(), key=lambda c: (c["status"] != "solved", c["category"], c["value"])):
+                style = {"solved": "ok", "found": "warn"}.get(c["status"], "dim")
+                note = {"solved": "solved", "found": "hand this in: " + c.get("flag", ""), "yours": "left to you after wrong flags"}.get(
+                    c["status"], f"{c['rounds']} round{'s' if c['rounds'] != 1 else ''}, no flag" if c["rounds"] else "not tried")
+                g.add_row(Text("  " + c["name"], style="fg"), Text(f"{c['category']} · {c['value']}", style="dim"), Text(note, style=style))
+            con.print(g)
+        return
+    if remote:
+        agx.die("agx ctf auto works in this computer's sandbox: run it on this computer")
+    talks = agx.TUI is None and sys.stdin.isatty()
+    try:
+        end = ctfevent.until(val["until"]) if "until" in val else 0
+        host = ctfevent.CTFd(pos[0], "").host
+        token = os.environ.get("CTFD_TOKEN", "").strip() or ctfevent.token(host)
+        if not token and talks:
+            con.print(f"\n  [mute]An access token lets AGX read the challenges: on {_esc(host)} open Settings, Access Tokens, Generate.[/mute]")
+            token = getpass.getpass("  token (hidden): ").strip()
+        if not token:
+            agx.die("no access token: set CTFD_TOKEN, or start this in a shell once and paste it there")
+        site = ctfevent.CTFd(pos[0], token)
+        n = len(site.challenges())                         # says at once when the address or the token is wrong
+        ctfevent.token(host, token)
+        known = ctfevent.load(host)
+        send = "--submit" in flags or ("--no-submit" not in flags and bool(known.get("submit")))
+        if talks and not known and not flags & {"--submit", "--no-submit"}:
+            con.print("\n  [mute]May it hand in flags by itself? Only flags it has proof of, and it stops after "
+                      f"{ctfevent.TRIES} wrong ones for a challenge.\n  Some events forbid automated solving: check the rules first.[/mute]")
+            send = input("  hand in flags [y/N]: ").strip().lower() in ("y", "yes")
+        names = lambda k: [w.strip() for w in val.get(k, "").split(",") if w.strip()]
+        pilot = ctfevent.Autopilot(site, submit=send, only=names("only"), skip=names("skip"), local="--local" in flags, model=val.get("model", ""),
+                                   minutes=int(val.get("minutes", 0)), lanes=int(val.get("solvers", 0)), say=lambda t: con.print(f"  [acc]⚑[/acc] {_esc(t)}"))
+    except ValueError:
+        agx.die("--minutes and --solvers take a number")
+    except (ctfevent.EventError, EOFError, KeyboardInterrupt) as e:
+        agx.die(str(e) or "stopped")
+
+    def start(run, opts):
+        out = work(agx, run, opts)
+        if not out.get("flag") and run._stop_ev.is_set() and not pilot.late:
+            pilot.over.set()                               # you pressed esc or Ctrl+C, not the clock
+        return out
+    pilot.start = start
+    con.print(f"\n  [acc]⚑ autopilot[/acc] {_esc(host)} [dim]· {n} challenges · {'hands in flags' if send else 'shows flags, does not hand them in'}"
+              f"{' · until ' + time.strftime('%H:%M', time.localtime(end)) if end else ''} · Ctrl+C stops it, the same command goes on[/dim]")
+    try:
+        pilot.go(end)
+    except KeyboardInterrupt:
+        pilot.stop()
+    except ctfevent.EventError as e:
+        con.print(f"  [warn]{_esc(e)}[/warn]")
+    pilot.save()
+    con.print(f"\n  [acc]⚑[/acc] {_esc(pilot.summary())}  [dim]agx ctf auto status[/dim]")
 
 
 def _solve(ctfagent, run, board, opts, out):

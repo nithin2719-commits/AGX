@@ -114,6 +114,20 @@ def docker():
     return (["docker-compose"] if shutil.which("docker-compose") else ["docker", "compose"]), env
 
 
+def dockerfile(text):
+    """The same Dockerfile with full image names (podman has no default registry) and working package addresses."""
+    stages = {m.lower() for m in re.findall(r"(?im)^FROM\s.*?\sAS\s+(\S+)", text)}
+
+    def full(m):
+        image = m.group(2)
+        if image.lower() in stages:
+            return m.group(0)                            # an earlier stage, already changed
+        if image.lower() != "scratch" and not re.match(r"[^/]*[.:][^/]*/|localhost/", image):
+            image = "docker.io/" + ("" if "/" in image else "library/") + image
+        return m.group(1) + image + m.group(3) + ("" if image == "scratch" else "\n" + ARCHIVE)
+    return re.sub(r"(?im)^(FROM\s+(?:--\S+\s+)*)(\S+)(.*)$", full, text)
+
+
 class Service:
     """The task's containers, on a port of their own on this computer only, and a socket file that leads to them."""
 
@@ -167,7 +181,7 @@ class Service:
                 continue
             path = os.path.join(b["context"], b.get("dockerfile") or "Dockerfile")
             with open(path, encoding="utf-8") as fh:
-                text = re.sub(r"(?im)^(FROM\s+(?!scratch).*)$", lambda m: m.group(1) + "\n" + ARCHIVE, fh.read())
+                text = dockerfile(fh.read())
             own = os.path.join(self.folder, f"Dockerfile.{name}")
             with open(own, "w", encoding="utf-8") as fh:
                 fh.write(text)

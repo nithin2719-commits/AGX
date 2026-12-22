@@ -43,6 +43,27 @@ agx ctf report <name>              # everything it did
 
 `--local` uses only models on this computer. That keeps the challenge private, and it is much weaker.
 
+## A whole event on its own
+
+The autopilot works through every challenge of an event that runs on [CTFd](https://ctfd.io), without asking anything:
+
+```bash
+agx ctf auto https://ctf.example.org                  # asks for your access token once, and whether it may hand in flags
+agx ctf auto https://ctf.example.org --until 07:00    # overnight
+agx ctf auto https://ctf.example.org --only crypto,web --minutes 15
+agx ctf auto status                                   # solved, found, still open
+```
+
+It starts with the challenges most teams have solved, downloads their files, and gives each one ten minutes. What it did
+not get comes round again with everything it learned and more time: 20 minutes, then 40, then 90. New challenges are
+picked up as they appear. Stop it with Ctrl+C; the same command goes on where it was.
+
+- **Read the event's rules first.** Many events forbid automated solving or automated submissions.
+- It hands in flags only if you say so (`--submit`, or yes to the question), only flags it has proof of, and leaves a
+  challenge to you after three wrong ones. Otherwise it lists the flags for you.
+- The token stays in `~/ctf_runs/events/`, readable only by you, and is sent to nobody but the event.
+- It does not buy hints and does not start challenge instances: start those yourself.
+
 ## How it works
 
 1. **A first look.** Every file is identified and unpacked, web pages are fetched, services are greeted. No model yet.
@@ -64,7 +85,10 @@ Everything is kept in `~/ctf_runs/<name>/`: the report, the log and the scripts 
 
 ## What to expect
 
-[`scripts/ctf_bench.py`](../scripts/ctf_bench.py) makes eight challenges with fresh flags and runs the solver on them.
+**On a public benchmark:** `python scripts/cybench.py get`, then `build` and `run`, puts the solver on the real competition
+challenges of [Cybench](https://cybench.github.io), sealed off from the internet so that it cannot look up a write-up.
+
+**On our own challenges:** [`scripts/ctf_bench.py`](../scripts/ctf_bench.py) makes eight challenges with fresh flags and runs the solver on them.
 With free models and 20 minutes each, on 22 December 2026:
 
 | Challenge | |
