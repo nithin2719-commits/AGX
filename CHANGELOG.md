@@ -27,13 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Six more free picture engines** (FLUX.2 dev, Qwen-Image, Z-Image, Stable Diffusion 3.5, Krea, HiDream), none of which needs a key.
 
 ### Changed
-- **The web app is quieter.** All pages sit in one line of icons, the "More" menu is gone, the chat box has one bright button, every setting on the Phone page takes one line, and the voice globe and all glows take the theme's colour.
+- **The web app is quieter.** All pages sit in one line of icons, the "More" menu is gone, the chat box has one bright button, every setting on the Phone page takes one line, and the voice globe and all glows take the theme's colour. The opening lost its corner frame, and its four readings are whole words.
 - **The phone assistants write like a person texting**, in a few lines, with instructions of their own instead of the ones for coding. A new chat starts after six quiet hours. *lock*, *vol 40*, *battery* or *shutdown in 10 min* are done at once, without a model.
 - **An answer that says something was done although no tool ran** is sent back to the model once; if still nothing ran, AGX tells you.
 - **The CTF solver reads answers while they are written.** The strongest model that is awake gets each turn, a long thought is no longer cut off, and a model that is full is asked again when it has room.
 - **Free models are chosen by what they can do now**: catalogues are read from the providers, models that have disappeared are left out, and the limits each provider reports are respected.
 
 ### Fixed
+- **The CTF solver gave up at once when no model could be reached**, although its standard attacks need none. They run now, and it says what is missing only if they find nothing.
 - **WhatsApp stopped hearing you**: when a message could not be read, the first request for a new copy failed and was never repeated, so it came back unreadable on every connection. It is asked for up to five times now, and AGX tells you when one is lost for good. The saved login can no longer be cut in half by a power cut.
 - **Locking the screen from the phone** started the lock screen inside the bot's own command, which ended with it. It is started on its own now, and "Locked" is said once the screen really is.
 - **The crew kept starting an agent that could not work**: a model that no longer exists, a used-up plan or a missing sign-in now shows on its card with what to do, and costs one try instead of hundreds.

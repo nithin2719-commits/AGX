@@ -56,6 +56,8 @@ python3 scripts/run_tests.py voice ctf    # the files with "voice" or "ctf" in t
 python3 scripts/run_tests.py --no-browser # without the tests that need Chromium
 ```
 
+Changed how the web app looks? `python3 scripts/shots.py` takes the README's pictures again, with made-up data and a wallpaper of its own. (`images` also needs `--pictures DIR`.)
+
 The tests are offline: they talk to stand-in models, not to real ones. They keep their chats, logs and undo history in a temporary folder, never in the `state/` of the copy you run them from.
 
 ### Continuous integration

@@ -756,20 +756,6 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .boot-log li[data-state="warn"] b{color:var(--warn)}
 .boot-log li[data-state="bad"] b{color:var(--bad)}
 
-/* the HUD: thin corner brackets, and what the machine says in them */
-.boot-hud{position:absolute;inset:clamp(14px,2.8vmin,30px);pointer-events:none;font:500 var(--fs-xs)/1 var(--code);color:var(--dim)}
-.bc{position:absolute;width:20px;height:20px;border:0 solid color-mix(in oklab,var(--acc-3) 55%,transparent);opacity:0;
-  animation:bcorner .8s .15s var(--ease-out) forwards}
-.bc.tl{left:0;top:0;border-width:1px 0 0 1px;--dx:-14px;--dy:-14px}
-.bc.tr{right:0;top:0;border-width:1px 1px 0 0;--dx:14px;--dy:-14px}
-.bc.bl{left:0;bottom:0;border-width:0 0 1px 1px;--dx:-14px;--dy:14px}
-.bc.br{right:0;bottom:0;border-width:0 1px 1px 0;--dx:14px;--dy:14px}
-.bh{position:absolute;white-space:nowrap;font-variant-numeric:tabular-nums;opacity:0;animation:bfadein .6s .35s forwards}
-.bh.tl{left:32px;top:-4px;color:var(--fg-2)}
-.bh.tr{right:32px;top:-4px;color:var(--fg-2)}
-.bh.bl{left:32px;bottom:-4px}
-.bh.br{right:32px;bottom:-4px;color:var(--acc-3)}
-
 /* the lock: one soft line of light through the word, no wider than the ring, and a bloom */
 .boot-flare{position:absolute;left:50%;top:50%;width:calc(var(--S) * 1.9);height:1px;margin:-.5px 0 0 calc(var(--S) * -.95);
   pointer-events:none;opacity:0;transform:scaleX(0);
@@ -804,7 +790,6 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .boot.leave .boot-mark{animation:bmarkout .3s cubic-bezier(.4,0,1,1) forwards}
 .boot.shatter.leave .boot-mark{animation-duration:.12s}
 .boot.leave .boot-info{transition:opacity var(--dur-3),transform var(--dur-5) var(--ease-out);opacity:0;transform:translateY(12px)}
-.boot.leave .boot-hud{transition:opacity var(--dur-4),transform var(--dur-5) var(--ease-out);opacity:0;transform:scale(1.03)}
 @keyframes bfadein{to{opacity:1}}
 @keyframes bdraw{to{stroke-dashoffset:0}}
 @keyframes bbreathe{0%,100%{opacity:1;transform:none}50%{opacity:.75;transform:scale(1.05)}}
@@ -814,12 +799,11 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 @keyframes blog{to{opacity:1;transform:none}}
 @keyframes bscan{from{background-position:-70% 0,0 0}to{background-position:170% 0,0 0}}
 @keyframes bset{from{transform:scaleX(0)}}
-@keyframes bcorner{from{opacity:0;transform:translate(var(--dx),var(--dy))}to{opacity:1;transform:none}}
 @keyframes bcoreout{0%{transform:none;opacity:1}30%{opacity:1}100%{transform:scale(1.7);opacity:0}}
 @keyframes bmarkout{to{opacity:0;filter:blur(6px)}}
 
 /* a reload: the short version, just the ring and the word */
-.boot.quick::before,.boot.quick .boot-info,.boot.quick .boot-hud{display:none}
+.boot.quick::before,.boot.quick .boot-info{display:none}
 .boot.quick .br-ticks line{animation:btickq .3s calc(var(--i) * 3ms) var(--ease-out) forwards}
 @keyframes btickq{to{opacity:.6}}
 .boot.quick .br-orbit{animation-duration:.4s;animation-delay:0s}

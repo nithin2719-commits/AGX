@@ -2908,13 +2908,13 @@ async function phFetch() {
   if (!j || !j.ok) return null;
   PH.d = j;
   const wa = j.whatsapp || {};
-  const needs = wa.deps && !wa.linked && wa.state !== 'pairing';
-  $('#phonedot').hidden = !needs;
+  const lost = !!wa.unlinked_at && !wa.linked && wa.state !== 'pairing';      // it was linked once: that needs you. Never set up does not
+  $('#phonedot').hidden = !lost;
   const g = $('#greetphone');
-  if (g) g.hidden = !(needs && wa.unlinked_at);
-  bootLine('phone', wa.state === 'online' ? 'whatsapp online' : wa.unlinked_at ? 'whatsapp unlinked' : wa.deps ? 'whatsapp ' + (wa.state || 'off') : 'not set up',
-    wa.state === 'online' ? 'ok' : 'warn');
-  if (j.disk) bootLine('disk', `${gb(j.disk.free)} free · ${j.disk.pct}% used`, j.disk.free < 20e9 ? 'bad' : j.disk.pct >= 95 ? 'warn' : 'ok');
+  if (g) g.hidden = !lost;
+  bootLine('phone', wa.state === 'online' ? 'online' : wa.linked ? (wa.state || 'off') : wa.unlinked_at ? 'unlinked' : 'not set up',
+    wa.state === 'online' || !wa.linked && !wa.unlinked_at ? 'ok' : 'warn');
+  if (j.disk) bootLine('disk', `${gb(j.disk.free)} free`, j.disk.free < 20e9 ? 'bad' : j.disk.pct >= 95 ? 'warn' : 'ok');
   const gd = $('#greetdisk'), dk = j.disk;
   if (gd && dk) {
     gd.hidden = !(dk.free < 20e9 || dk.pct >= 98);       // a big disk at 97% with 30 GB left is fine
@@ -3823,7 +3823,7 @@ async function tick() {
     const ch = $('#chatchrome'); if (ch) ch.hidden = !raw.ext_connected;
     LOADED = true;
     const busy = DATA.reduce((n, p) => n + working(p).length, 0);
-    bootLine('crew', busy ? `${plural(busy, 'agent')} working` : `claude · agy idle · ${plural(DATA.length, 'repo')}`, 'ok');
+    bootLine('crew', busy ? `${busy} working` : DATA.length ? `idle · ${plural(DATA.length, 'repo')}` : 'no repos yet', 'ok');
     renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
       if (tick.n % 15 === 14) loadWall();                      // a new desktop wallpaper shows up within a minute
     if (VIEW === 'proj') renderDetail();
@@ -4048,6 +4048,12 @@ function powerLine(b) {
     : b.status === 'Full' || b.status === 'Not charging' ? 'plugged in' : (b.status || '').toLowerCase();
   return [`${b.pct}% · ${t}`, b.status === 'Discharging' && b.pct <= 15 ? 'bad' : b.status === 'Discharging' && b.pct <= 30 ? 'warn' : 'ok'];
 }
+function powerShort(b) {                       // for the opening, where a reading has room for a few words
+  if (!b) return 'mains';
+  const m = b.minutes, left = !m ? '' : m < 90 ? `${m} min left` : `${Math.round(m / 60)} h left`;
+  const t = b.status === 'Charging' ? 'charging' : b.status === 'Discharging' ? left : b.status === 'Full' ? 'full' : 'plugged in';
+  return `${b.pct}%${t ? ' · ' + t : ''}`;
+}
 // One quiet line about this computer under the greeting: a reading is tinted only when it needs you,
 // and the whole line opens the Computer page, which has the detail (and the sound and screen controls).
 function statList(d) {
@@ -4067,8 +4073,7 @@ function statList(d) {
 function hudRender() {
   const d = HUD.d;
   if (!d) return;
-  bootLine('power', ...powerLine(d.battery));
-  bootHost(d.host);
+  bootLine('power', powerShort(d.battery), powerLine(d.battery)[1]);
   const box = $('#gauges'), list = statList(d), off = !!WS.project;
   if (box.hidden !== off) box.hidden = off;
   list.forEach(g => {                                  // a refresh that changes nothing writes nothing
@@ -5465,16 +5470,6 @@ function bootGo(b, seen) {
   BOOT.go = true;
   BOOT.t0 = Date.now();
   b.classList.add('go');                     // also switches off the CSS 7 s fail-safe (for when app.js never runs)
-  let last = 0;
-  (function hud(now) {                        // the clock and how long this boot has taken, in the corners
-    if (BOOT.done) return;
-    if (now - last >= 33) {                   // ~30 updates a second is plenty for text (240 Hz screens)
-      last = now;
-      setText($('#boott'), `${(performance.now() / 1000).toFixed(2)} s`);
-      setText($('#bootclock'), new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'}));
-    }
-    requestAnimationFrame(hud);
-  })(performance.now());
   fxStart(!seen);
   if (!BOOT.fx && BOOT.hi) setTimeout(() => decode($('#boothi'), BOOT.hi), 950);
   setTimeout(bootLeave, 4800);               // never hold the page hostage (counted from the first frame)
@@ -5497,9 +5492,6 @@ function bootLine(k, text, state) {
   li.dataset.state = state || 'ok';
   decode($('b', li), text);
   bootQuarter(li, state || 'ok');
-  const all = $$('.boot-log li'), n = all.filter(l => l.dataset.v).length;
-  const warn = all.filter(l => l.dataset.state === 'warn' || l.dataset.state === 'bad').length;
-  setText($('#bootn'), n < all.length ? `${n} of ${all.length} checked` : warn ? plural(warn, 'warning') : 'All clear');
 }
 // A check's answer lights its quarter of the ring, in its colour, once the ring's first sweep has
 // passed (1.3 s from the first frame), so the ring fills in order as the answers come in.
@@ -5513,9 +5505,6 @@ function bootQuarter(li, state) {
     FX.lit[q] = {at: performance.now(), state};               // and sends a pulse down that quarter's wires
   }, wait);
 }
-function bootHost(host) {
-  if (!BOOT.done && host) setText($('#boothost'), host);
-}
 function bootDone() {                        // the first data is in: leave once the opening has played
   if (BOOT.waiting || BOOT.done) return;      // and its readout is complete (3.8 s at the most)
   BOOT.waiting = true;
@@ -5528,7 +5517,6 @@ function bootLeave() {
   const b = $('#boot');
   if (BOOT.done || !b) return;
   BOOT.done = true;
-  setText($('#boott'), `ready in ${(performance.now() / 1000).toFixed(2)} s`);
   const ms = BOOT.quick ? 560 : 950;
   if (!STILL && bootPixels(b, ms)) {
     const digits = VIEW === 'chat' && $('#view-chat').classList.contains('home') ? $$('#hclock .roll') : [], land = ms + (BOOT.quick ? 60 : 180);
@@ -5713,7 +5701,7 @@ function fxField(core) {
   cv.width = Math.ceil(B * FIELD.length * d); cv.height = Math.ceil(B * 2 * d);
   const x = cv.getContext('2d');
   x.scale(d, d); x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.font = `500 ${z}px ${getComputedStyle($('.boot-hud')).fontFamily}`;
+  x.font = `500 ${z}px ${getComputedStyle($('.boot-log')).fontFamily}`;
   [FX.tones[0], FX.tones[1]].forEach((c, row) => { x.fillStyle = c; [...FIELD].forEach((ch, i) => x.fillText(ch, i * B + B / 2, row * B + B / 2)); });
   const info = $('.boot-info').getBoundingClientRect(), log = $('.boot-log').getBoundingClientRect(), ring = core.width * 0.58, cells = [];
   for (let gy = B / 2; gy < FX.H; gy += B) for (let gx = B / 2; gx < FX.W; gx += B) {
