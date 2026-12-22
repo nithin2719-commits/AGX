@@ -454,7 +454,7 @@ def file_card(path, content, note="", ok=True, full=False, width=None, hint="", 
 
 # ------------------------------------------------------------------ welcome
 NAMES = {"nvidia": "NVIDIA", "opencode": "OpenCode", "openrouter": "OpenRouter", "ollama": "Ollama",
-         "ovh": "OVH", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
+         "ovh": "OVH", "kilo": "Kilo", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
          "groq": "Groq", "cerebras": "Cerebras", "mistral": "Mistral", "zai": "Z.ai",
          "chatanywhere": "ChatAnywhere"}
 TIPS = [("/img", "draw a picture"), ("/see", "ask about an image"), ("/project", "goal, notes and files"),

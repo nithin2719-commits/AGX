@@ -37,6 +37,29 @@ class Case(unittest.TestCase):
         return round(providers.resting(prov, model) / 60)
 
 
+class Refusals(Case):
+    """Three reasons for "too many requests", and who has to wait for each."""
+
+    def said(self, body, **headers):
+        return providers._http_error(urllib.error.HTTPError("https://x", 429, "Too Many Requests", headers, io.BytesIO(body.encode())))
+
+    def test_a_model_whose_own_host_is_full_rests_alone(self):
+        e = self.said('{"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"x:free is temporarily rate-limited '
+                      'upstream"}}}', **{"Retry-After": "1"})
+        self.assertNotIsInstance(e, Limited)
+        self.assertEqual(providers.failed("kilo", "x:free", e), providers.BUSY_REST)
+        self.assertEqual(providers.cooling("kilo"), 0)
+
+    def test_an_hour_that_is_used_up_rests_the_provider(self):
+        e = self.said('{"error":{"code":"PROMOTION_MODEL_LIMIT_REACHED"},"error_type":"rate_limit_exceeded"}')
+        self.assertEqual((e.daily, providers.failed("kilo", "x:free", e)), (True, 1800))
+        self.assertGreater(providers.cooling("kilo"), 1700)
+        self.assertEqual(providers.short_error(e), "this hour's free requests are used up")
+
+    def test_too_many_in_a_minute_rests_it_for_as_long_as_it_says(self):
+        self.assertEqual(providers.failed("groq", "m", self.said('{"error":"slow down"}', **{"Retry-After": "42"})), 42)
+
+
 class Rests(Case):
     def test_one_hiccup_costs_a_minute_and_only_repeated_failure_half_an_hour(self):
         got = [providers.rest_after("nvidia", "m", Err("HTTP 503: content safety screening is temporarily unavailable"))
@@ -357,7 +380,7 @@ class Lists(Case):
         with mock.patch.object(providers, "opencode_bin", lambda: "/bin/false"), \
                 mock.patch.object(providers, "opencode_config", lambda: __file__):
             t0 = time.monotonic()
-            self.assertCountEqual(dashboard._dashboard_health()["ready_providers"], ["opencode", "ovh"])
+            self.assertCountEqual(dashboard._dashboard_health()["ready_providers"], ["opencode", "ovh", "kilo"])
         self.assertLess(time.monotonic() - t0, 1.5)
 
 

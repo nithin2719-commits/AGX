@@ -19,8 +19,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class NothingYet(unittest.TestCase):
     def setUp(self):
-        self.keys = {}
-        for name, value in (("key_for", lambda p: self.keys.get(p, "")), ("opencode_bin", lambda: None),
+        self.keys, self.shared = {}, []                   # shared: what the endpoint without a key offers; nothing: out of reach
+        real = providers.models
+
+        def models(prov, refresh=False):
+            if not providers.PROVIDERS[prov].get("hourly"):
+                return real(prov, refresh)
+            if not self.shared:
+                raise providers.ProviderError("unreachable")
+            return self.shared
+        for name, value in (("key_for", lambda p: self.keys.get(p, "")), ("opencode_bin", lambda: None), ("models", models),
                             ("ollama_up", lambda *a: False), ("localai_up", lambda *a: False), ("is_offline", lambda: False)):
             mock.patch.object(providers, name, value).start()
         self.addCleanup(mock.patch.stopall)
@@ -31,6 +39,17 @@ class NothingYet(unittest.TestCase):
     def test_one_key_is_enough(self):
         self.keys["groq"] = "gsk_x"
         self.assertEqual(providers.first_steps(), "")
+
+    def test_no_key_is_enough_while_the_shared_models_answer(self):
+        self.shared = ["nvidia/nemotron-3-ultra-550b-a55b:free"]
+        with mock.patch.object(providers, "cooling", lambda p: 0):
+            self.assertEqual((providers.first_steps(), providers.guest()), ("", True))
+            self.keys["groq"] = "gsk_x"
+            self.assertEqual((providers.first_steps(), providers.guest()), ("", False))
+        self.keys.clear()
+        with mock.patch.object(providers, "cooling", lambda p: 900):          # this hour's requests are used up
+            self.assertIn("agx key", providers.first_steps())
+            self.assertFalse(providers.guest())
 
     def test_opencode_is_enough(self):
         with mock.patch.object(providers, "opencode_bin", lambda: "/usr/bin/opencode"):

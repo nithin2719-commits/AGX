@@ -17,10 +17,10 @@ import providers
 
 WEATHER = {"type": "function", "function": {"name": "get_weather", "description": "Weather now", "parameters": {
     "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
-ASK = [{"role": "user", "content": "How is the weather in Chennai?"}]
+ASK = [{"role": "user", "content": "How is the weather in Oslo?"}]
 
 
-def call_in_pieces(name="get_weather", args='{"city": "Chennai"}', cid="abc"):
+def call_in_pieces(name="get_weather", args='{"city": "Oslo"}', cid="abc"):
     """The way providers stream a call: its name first, then the arguments bit by bit."""
     first = {"index": 0, "id": cid, "type": "function", "function": {"name": name, "arguments": ""}}
     return [{"tool_calls": [first]}] + [{"tool_calls": [{"index": 0, "function": {"arguments": args[i:i + 6]}}]}
@@ -82,7 +82,7 @@ class OwnTools(unittest.TestCase):
         self.assertEqual(choice["message"]["content"], "Let me look.")
         call, = choice["message"]["tool_calls"]
         self.assertEqual((call["id"], call["function"]["name"], json.loads(call["function"]["arguments"])),
-                         ("abc", "get_weather", {"city": "Chennai"}))
+                         ("abc", "get_weather", {"city": "Oslo"}))
         sent, = p.asked
         self.assertEqual(([t["function"]["name"] for t in sent["tools"]], sent["tool_choice"], sent["temperature"]),
                          (["get_weather"], "auto", 0))
@@ -101,7 +101,7 @@ class OwnTools(unittest.TestCase):
 
     def test_the_result_goes_to_the_model_and_its_answer_comes_back(self):
         p = self.use(one=[{"content": "31 degrees "}, {"content": "and clear."}])
-        call = {"id": "abc", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Chennai"}'}}
+        call = {"id": "abc", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Oslo"}'}}
         got = api.completion({"tools": [WEATHER], "messages": ASK + [
             {"role": "assistant", "content": None, "tool_calls": [call]},
             {"role": "tool", "tool_call_id": "abc", "content": [{"type": "text", "text": "31 C, clear"}]}]})
@@ -123,10 +123,10 @@ class OwnTools(unittest.TestCase):
         self.assertIn("no model that can use tools", str(e.exception))
 
     def test_a_call_written_as_text_is_a_call(self):
-        self.use(one=[{"content": 'On it. <tool_call>{"name": "get_weather", '}, {"content": '"arguments": {"city": "Chennai"}}</tool_call>'}])
+        self.use(one=[{"content": 'On it. <tool_call>{"name": "get_weather", '}, {"content": '"arguments": {"city": "Oslo"}}</tool_call>'}])
         choice = api.completion({"messages": ASK, "tools": [WEATHER]})["choices"][0]
         self.assertEqual(choice["message"]["content"], "On it.")
-        self.assertEqual(json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]), {"city": "Chennai"})
+        self.assertEqual(json.loads(choice["message"]["tool_calls"][0]["function"]["arguments"]), {"city": "Oslo"})
 
     def test_one_function_can_be_asked_for(self):
         p = self.use(one=call_in_pieces())
@@ -143,12 +143,12 @@ class OwnTools(unittest.TestCase):
             self.assertEqual(e.exception.code, 400, bad)
 
     def test_without_tools_the_calls_are_told_in_words(self):
-        call = {"id": "abc", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Chennai"}'}}
+        call = {"id": "abc", "type": "function", "function": {"name": "get_weather", "arguments": '{"city": "Oslo"}'}}
         msgs, _ = api.clean(ASK + [{"role": "assistant", "content": "", "tool_calls": [call]},
                                    {"role": "tool", "tool_call_id": "abc", "content": "31 C"},
                                    {"role": "tool", "tool_call_id": "of a call that was cut off", "content": "x"}])
         self.assertEqual([(m["role"], m["content"]) for m in msgs[1:]], [
-            ("user", "How is the weather in Chennai?"), ("assistant", '(I called get_weather with {"city": "Chennai"})'),
+            ("user", "How is the weather in Oslo?"), ("assistant", '(I called get_weather with {"city": "Oslo"})'),
             ("user", "(What get_weather returned)\n31 C")])
 
     def test_a_long_task_keeps_calls_and_results_together(self):

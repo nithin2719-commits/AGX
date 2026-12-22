@@ -37,7 +37,8 @@ from agx_env.core import confined
 
 # Strongest first. Every turn goes to the strongest model that is awake and that no other lane is waiting for, so the lanes
 # spread over the list, and a small quick model helps out for one turn instead of keeping the lane.
-CLOUD = [("nvidia", r"^nvidia/nemotron-3-ultra"), ("ovh", r"^Qwen3\.5-397B"), ("ovh", r"^DeepSeek-V4"),
+CLOUD = [("nvidia", r"^nvidia/nemotron-3-ultra"), ("kilo", r"^nvidia/nemotron-3-ultra.*:free"),
+         ("ovh", r"^Qwen3\.5-397B"), ("ovh", r"^DeepSeek-V4"),
          ("nvidia", r"^nvidia/nemotron-3\.5-super"), ("nvidia", r"^qwen/qwen4"),
          ("openrouter", r"^z-ai/glm-5\.\d+:free"), ("openrouter", r"^prime-intellect/intellect-\d"),
          ("openrouter", r"^nvidia/nemotron-3-ultra.*:free"), ("openrouter", r"^recursive/flint"),

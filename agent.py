@@ -62,6 +62,7 @@ SKILL_DIRS = [os.path.join(BASE, "skills"), os.path.expanduser("~/.agx/skills")]
 TOOL_MODELS = [
     ("groq", r"^openai/gpt-oss-120b$"), ("cerebras", r"^gpt-oss-120b$"),      # only with their keys: fastest
     ("nvidia", r"^nvidia/nemotron-3-ultra-"), ("nvidia", r"^nvidia/nemotron-3\.5-super-vl-"),
+    ("kilo", r"^nvidia/nemotron-3-ultra.*:free$"), ("kilo", r"^nvidia/nemotron-3\.5-super-vl.*:free$"),      # no key (2026-12-23)
     ("nvidia", r"^mistralai/mistral-large-4"),
     ("nvidia", r"^nvidia/nemotron-3\.5-lightning-"), ("nvidia", r"^nvidia/nemotron-3-super-"),
     ("nvidia", r"^nvidia/nemotron-3-nano-omni-"),

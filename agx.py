@@ -2227,7 +2227,7 @@ def banner(be, s):
         ready = []
         con.print(f"  [bad]{e}[/bad]")
     names = {"nvidia": "NVIDIA", "opencode": "OpenCode", "openrouter": "OpenRouter", "ollama": "Ollama",
-             "ovh": "OVH", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
+             "ovh": "OVH", "kilo": "Kilo", "huggingface": "Hugging Face", "github": "GitHub", "gemini": "Gemini",
              "groq": "Groq", "cerebras": "Cerebras", "mistral": "Mistral", "zai": "Z.ai",
              "chatanywhere": "ChatAnywhere"}
     con.print(f"  [mute]chat · images · vision · crew   on {be.where}[/mute]")

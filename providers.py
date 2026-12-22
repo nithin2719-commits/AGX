@@ -195,6 +195,22 @@ PROVIDERS = {
             "vision": [r"^gpt-4o-mini$"],
         },
     },
+    "kilo": {
+        "label": "Kilo (free)",
+        "url": "https://api.kilo.ai/api/gateway",
+        "env": "", "prefix": "",
+        "signup": "https://kilo.ai/docs/gateway/models-and-providers",
+        "blurb": "no key needed: Nemotron 3 Ultra and Super VL, quick, 200 requests an hour. It may keep what you send",
+        # Its free models answer without an account; the limit is per address (kilo.ai/docs/gateway/authentication and
+        # usage-and-billing, read 2026-12-23). Tool calls tried the same day: Ultra, Super VL and Lightning in 1-2 s.
+        # Models marked "contributor" are left out: those exist to collect what people send.
+        "anon": True, "hourly": 200, "free_only": True,
+        "tiers": {
+            "big": [r"^nvidia/nemotron-3-ultra.*:free$", r"^nvidia/nemotron-3\.5-super-vl.*:free$", r"^kilo-auto/free$"],
+            "small": [r"^nvidia/nemotron-3\.5-lightning.*:free$", r"^upstage/solar-mini-.*free$", r"^kilo-auto/free$"],
+            "vision": [r"^nvidia/nemotron-3\.5-super-vl.*:free$", r"^nvidia/nemotron-3-nano-omni-.*:free$"],
+        },
+    },
     "ovh": {
         "label": "OVHcloud (free)",
         "url": "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
@@ -331,11 +347,11 @@ PROVIDERS = {
 # (about 2 s, against ~30 s for the local vision model); cyber work still keeps
 # to this machine first (RECOMMEND["cyber"]["order"]).
 ORDER = {
-    "big": ["nvidia", "groq", "cerebras", "opencode", "openrouter", "github", "gemini", "huggingface", "zai",
+    "big": ["nvidia", "groq", "cerebras", "kilo", "opencode", "openrouter", "github", "gemini", "huggingface", "zai",
             "mistral", "chatanywhere", "ovh", "ollama", "localai"],
-    "small": ["groq", "cerebras", "nvidia", "gemini", "github", "opencode", "openrouter",
+    "small": ["groq", "cerebras", "nvidia", "gemini", "github", "kilo", "opencode", "openrouter",
               "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama", "localai"],
-    "vision": ["nvidia", "ollama", "localai", "gemini", "opencode", "github", "huggingface", "ovh", "zai",
+    "vision": ["nvidia", "ollama", "localai", "gemini", "kilo", "opencode", "github", "huggingface", "ovh", "zai",
                "openrouter", "groq", "mistral"],
 }
 
@@ -416,7 +432,8 @@ class ProviderError(Exception):
 
 
 class RateLimited(ProviderError):
-    """Too many requests. daily: the day's free requests are used up, so retry_after is when they are back."""
+    """Too many requests. daily: the free requests of a longer time (a day, or Kilo's hour) are used up, so retry_after is
+    when they are back and no model of this provider is worth asking before."""
 
     def __init__(self, msg, retry_after=60, daily=False, guess=False):
         super().__init__(msg)
@@ -574,7 +591,7 @@ def short_error(e):
     if "402" in s or "credit" in s:
         return "out of free credits on this tier"
     if getattr(e, "daily", False):
-        return "today's free requests are used up"
+        return "today's free requests are used up" if e.retry_after > 3600 else "this hour's free requests are used up"
     if "429" in s or "rate" in s:
         return "rate limited right now"
     if "404" in s or "410" in s:
@@ -665,6 +682,10 @@ def _http_error(e):
     text = e.read(20000).decode(errors="replace")
     body = text[:300]
     if e.code == 429:
+        if "PROMOTION_MODEL_LIMIT_REACHED" in text:      # Kilo: this address has used its requests of the hour
+            return RateLimited(f"rate limited: {body}", 1800, daily=True)
+        if re.search(r"rate-limited upstream|Provider returned error", text):
+            return ProviderError(f"HTTP 429: busy upstream: {body}")      # that model's own host is full, not this provider
         if re.search(r"per[- ]day|\bdaily\b|requests today", text, re.I):
             m = re.search(r'X-RateLimit-Reset"?\s*:\s*"?(\d{13})', text)      # OpenRouter says when, in milliseconds
             left = int(m.group(1)) / 1000 - time.time() if m else 86400 - time.time() % 86400
@@ -1052,20 +1073,31 @@ def ready(prov):
     return bool(key_for(prov))
 
 
+def _can_talk(prov, cfg):
+    """Whether this provider is enough to work with: it is set up, and one whose word that is not (a local server, a
+    shared free endpoint) really has models."""
+    if cfg.get("anon") and not key_for(prov) and (not cfg.get("hourly") or cooling(prov)):
+        return False                                # OVH without a key allows a handful of questions
+    try:
+        return ready(prov) and (not (_is_local_provider(prov, cfg) or cfg.get("hourly")) or bool(models(prov)))
+    except ProviderError:
+        return False
+
+
+def guest():
+    """True while there is no key, no opencode and no local model, only an endpoint that serves everybody without a key."""
+    able = [p for p, cfg in PROVIDERS.items() if _can_talk(p, cfg)]
+    return bool(able) and all(PROVIDERS[p].get("hourly") and not key_for(p) for p in able)
+
+
 def first_steps():
-    """What a new installation still needs before it can talk, or "" once there is a key, opencode or a local model.
-    Without any of them only the anonymous endpoints are left, and those allow a handful of questions."""
-    for prov, cfg in PROVIDERS.items():
-        if cfg.get("anon") and not key_for(prov):
-            continue
-        try:
-            if ready(prov) and (not _is_local_provider(prov, cfg) or models(prov)):
-                return ""
-        except ProviderError:
-            continue
+    """What an installation still needs before it can talk, or "" once there is a key, opencode, a local model or an
+    endpoint that needs none of them."""
+    if any(_can_talk(prov, cfg) for prov, cfg in PROVIDERS.items()):
+        return ""
     if is_offline():
         return "AGX is in offline mode and no local model is running: start Ollama, or turn offline mode off."
-    return ("AGX has no model to talk to yet. Get a free key at build.nvidia.com or console.groq.com, then run `agx key` "
+    return ("AGX has no model it can use right now. Get a free key at build.nvidia.com or console.groq.com, then run `agx key` "
             "in a terminal or open Models & keys in the dashboard. (opencode and Ollama work without a key.)")
 
 
