@@ -21,7 +21,7 @@ class RecentChats(DashboardCase):
         chats = os.path.join(state_dir, "chats")
         os.makedirs(chats)
         for cid, title, source, ago, said in (
-                ("20261219-wa01", "hi", "whatsapp", 120, ["hi", "send a hi to nabin by email"]),
+                ("20261219-wa01", "hi", "whatsapp", 120, ["hi", "send a hi to sam by email"]),
                 ("20261218-cli1", "Plan the Munnar trip", "cli", 86400, ["Plan the Munnar trip"]),
                 ("20261210-web1", "Draw a batman bike", "web", 9 * 86400, ["Draw a batman bike"]),
                 ("20261201-web2", "An older one", "web", 18 * 86400, ["An older one"]),
@@ -44,7 +44,7 @@ class RecentChats(DashboardCase):
         items = pg.locator("#deckrecent .dr-item")
         self.assertEqual(items.count(), 3)
         first = items.nth(0).inner_text()
-        self.assertIn("send a hi to nabin by email", first)          # the phone chat, by its latest question
+        self.assertIn("send a hi to sam by email", first)          # the phone chat, by its latest question
         self.assertIn("WhatsApp", first)
         self.assertIn("Terminal", items.nth(1).inner_text())
         self.assertNotIn("d ago", items.nth(2).inner_text())          # over a week: a date, not "9 d ago"
@@ -56,9 +56,9 @@ class RecentChats(DashboardCase):
     def test_the_sidebar_names_phone_chats_by_their_latest_question_and_search_finds_it(self):
         pg = self.page(still=True)
         self.opened(pg)
-        pg.wait_for_selector("#sidechats .srow:has-text('send a hi to nabin')")
-        pg.fill("#chatq", "nabin")
-        pg.wait_for_selector("#sidechats .srow:has-text('send a hi to nabin')")
+        pg.wait_for_selector("#sidechats .srow:has-text('send a hi to sam')")
+        pg.fill("#chatq", "sam")
+        pg.wait_for_selector("#sidechats .srow:has-text('send a hi to sam')")
         self.assertEqual(pg.locator("#sidechats .srow:has-text('Munnar')").count(), 0)
 
     def test_the_home_is_the_clock_a_line_about_the_computer_and_the_chats(self):

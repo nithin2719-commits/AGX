@@ -46,9 +46,9 @@ class ChatStore(unittest.TestCase):
 
 class ListAndLabel(ChatStore):
     def test_the_list_carries_the_latest_thing_asked(self):
-        self.put(chat("a", "hi", "whatsapp", said=("hi", "send a hi to nabin by email")))
+        self.put(chat("a", "hi", "whatsapp", said=("hi", "send a hi to sam by email")))
         got = agent.list_chats(5)[0]
-        self.assertEqual(got["last"], "send a hi to nabin by email")
+        self.assertEqual(got["last"], "send a hi to sam by email")
         self.assertEqual(got["messages"], 2)
 
     def test_a_phone_chat_or_a_tiny_title_shows_the_latest_question_instead(self):
@@ -78,11 +78,11 @@ class WelcomeCard(unittest.TestCase):
         return con.export_text()
 
     def test_chats_are_grouped_by_day_and_numbered_as_load_knows_them(self):
-        recent = [dict(chat("a", "hi", "whatsapp", 300), last="send a hi to nabin", n=1),
+        recent = [dict(chat("a", "hi", "whatsapp", 300), last="send a hi to sam", n=1),
                   dict(chat("b", "Plan the Munnar trip", "cli", 3 * 86400), n=3)]
         text = self.draw(recent)
         self.assertIn("Your chats", text)
-        self.assertRegex(text, r"1 send a hi to nabin\s+WhatsApp\s+5m ago")
+        self.assertRegex(text, r"1 send a hi to sam\s+WhatsApp\s+5m ago")
         self.assertRegex(text, r"3 Plan the Munnar trip\s+terminal\s+3d ago")
         self.assertIn(agxui._day(recent[0]["at"]), text)
         self.assertIn("This week", text)
