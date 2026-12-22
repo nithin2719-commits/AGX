@@ -203,7 +203,6 @@ PROVIDERS = {
         "blurb": "no key needed: Nemotron 3 Ultra and Super VL, quick, 200 requests an hour. It may keep what you send",
         # Its free models answer without an account; the limit is per address (kilo.ai/docs/gateway/authentication and
         # usage-and-billing, read 2026-12-23). Tool calls tried the same day: Ultra, Super VL and Lightning in 1-2 s.
-        # Models marked "contributor" are left out: those exist to collect what people send.
         "anon": True, "hourly": 200, "free_only": True,
         "tiers": {
             "big": [r"^nvidia/nemotron-3-ultra.*:free$", r"^nvidia/nemotron-3\.5-super-vl.*:free$", r"^kilo-auto/free$"],
@@ -1097,6 +1096,11 @@ def first_steps():
         return ""
     if is_offline():
         return "AGX is in offline mode and no local model is running: start Ollama, or turn offline mode off."
+    rest = [left for left in (cooling(p) for p, cfg in PROVIDERS.items() if cfg.get("anon") and not key_for(p)) if left]
+    if rest:
+        return (f"The free models that everybody shares are used up on your internet connection for now. They are back in about "
+                f"{max(1, round(min(rest) / 60))} min. With a free key of your own you do not have to wait: run `agx key nvidia` "
+                "in a terminal, or open Models & keys in the dashboard.")
     return ("AGX has no model it can use right now. Get a free key at build.nvidia.com or console.groq.com, then run `agx key` "
             "in a terminal or open Models & keys in the dashboard. (opencode and Ollama work without a key.)")
 
@@ -1193,6 +1197,9 @@ def _fetch_models(prov, cfg):
                 if float(p.get("prompt", 1)) or float(p.get("completion", 1)):
                     continue
             except (TypeError, ValueError):
+                continue
+            # music and picture models cannot chat, and "contributor" ones exist to collect what people send
+            if set((m.get("architecture") or {}).get("output_modalities") or ["text"]) != {"text"} or "contributor" in mid:
                 continue
         ids.append(mid)
     return ids

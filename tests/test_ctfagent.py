@@ -382,6 +382,25 @@ class Runs(unittest.TestCase):
         self.assertIsNone(rc)
         self.assertIn("tick", box.run(f"cat {log}")[1])
 
+    def test_the_box_starts_where_systemd_does_not_answer_or_is_old(self):
+        bin_ = os.path.join(self.tmp.name, "bin")
+        os.makedirs(bin_)
+        said = os.path.join(self.tmp.name, "asked")
+        refuses = "exit 1"                                                           # a container, WSL, a login without a session
+        old = 'for a; do [ "$a" = OOMPolicy=continue ] && exit 1; done; while [ "${1#-}" != "$1" ]; do [ "$1" = -p ] && shift; shift; done; exec "$@"'
+        for name, does, limits in (("nobody answers", refuses, 0), ("Ubuntu 22.04", old, 2)):
+            with open(os.path.join(bin_, "systemd-run"), "w") as fh:
+                fh.write(f'#!/bin/bash\necho "$*" >> {said}\n{does}\n')
+            os.chmod(os.path.join(bin_, "systemd-run"), 0o755)
+            with self.subTest(name), mock.patch.object(ctfagent, "_LIMIT", []), \
+                    mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}):
+                box = ctfagent.Box(os.path.join(self.tmp.name, name.replace(" ", "")), network=False)
+                self.addCleanup(box.close)
+                self.assertEqual(box.run("echo it runs")[:2], (0, "it runs\n"))
+                self.assertEqual(ctfagent.memory_limit().count("-p"), limits)
+        with open(said) as fh:
+            self.assertIn("bwrap", fh.read())                                        # the old one was really used for the sandbox
+
     def test_the_script_that_solved_it_is_kept_when_it_works_alone(self):
         path = os.path.join(self.tmp.name, "n.txt")
         with open(path, "w") as fh:

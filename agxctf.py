@@ -307,12 +307,16 @@ def demo(agx):
     con.print("\n  [acc]⚑[/acc] A challenge, made just now: a text was scrambled with a secret key of unknown length.")
     con.print(f"    [dim]{open(path, encoding='utf-8').read()[:72]}…[/dim]")
     con.print("    [mute]AGX gets only the scrambled text. It uses no model for this and no internet.[/mute]\n")
-    t0 = time.time()
+    t0, said = time.time(), []
+
+    def say(t):
+        said.append(str(t))
+        con.print(f"    [dim]{_esc(' '.join(str(t).split())[:150])}[/dim]")
     try:
         run = ctfengine.CTFRun("demo", category="crypto", name="agx demo", description="A text was encrypted. Find the flag in it.",
                                files=[path], flag_regex="", run_dir=os.path.join(tmp, "run"))
         run.ingest()
-        solve = ctfagent.Solve(run, local=True, lanes=1, verbose=lambda t: con.print(f"    [dim]{_esc(' '.join(str(t).split())[:150])}[/dim]"))
+        solve = ctfagent.Solve(run, local=True, lanes=1, verbose=say)
         solve.quick()
         good = solve.flag == flag
     except Exception as e:
@@ -325,7 +329,7 @@ def demo(agx):
         con.print("\n  [mute]Next: a free key ([/mute][fg]agx key nvidia[/fg][mute]) for challenges that need thinking, then[/mute] "
                   "[fg]agx ctf \"the challenge text\" file[/fg]\n")
         return 0
-    if any(map(os.path.exists, ("/.dockerenv", "/run/.containerenv"))) and shutil.which("bwrap"):
+    if any("bwrap: " in t for t in said) and any(map(os.path.exists, ("/.dockerenv", "/run/.containerenv"))):
         con.print("  [warn]This container may not start the solver's sandbox. Start it with[/warn]\n"
                   "    podman run --security-opt seccomp=unconfined --security-opt unmask=ALL ...\n"
                   "    docker run --security-opt seccomp=unconfined --security-opt systempaths=unconfined ...", highlight=False)

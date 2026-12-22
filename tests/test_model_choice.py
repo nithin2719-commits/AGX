@@ -307,6 +307,17 @@ class Assistant(Case):
         self.assertEqual(self.plain, [])
 
 
+class Catalogue(unittest.TestCase):
+    def test_what_costs_money_makes_music_or_collects_is_not_offered(self):
+        def model(name, price="0", out=("text",)):
+            return {"id": name, "pricing": {"prompt": price, "completion": price}, "architecture": {"output_modalities": list(out)}}
+        told = {"data": [model("a/free-one:free"), model("a/paid", "0.000001"), model("a/song", out=("text", "audio")),
+                         model("a/painter", out=("text", "image")), model("a/beam-contributor"), {"id": "a/plain", "pricing": {"prompt": 0, "completion": 0}},
+                         {"id": "a/no-price"}]}
+        with mock.patch.object(providers, "_http", lambda *a, **k: told):
+            self.assertEqual(providers._fetch_models("kilo", providers.PROVIDERS["kilo"]), ["a/free-one:free", "a/plain"])
+
+
 class Lists(Case):
     """The lists of models are fetched now and then, and nobody waits for that while an older one is there."""
 

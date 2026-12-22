@@ -49,6 +49,7 @@ class NothingYet(unittest.TestCase):
         self.keys.clear()
         with mock.patch.object(providers, "cooling", lambda p: 900):          # this hour's requests are used up
             self.assertIn("agx key", providers.first_steps())
+            self.assertIn("back in about 15 min", providers.first_steps())
             self.assertFalse(providers.guest())
 
     def test_opencode_is_enough(self):

@@ -104,6 +104,28 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PRELUDE = 'ulimit -f 4194304\nnc() { /usr/bin/python3 /agx/ctfkit/nc.py "$@"; }; export -f nc\n'
 
 
+# bwrap itself is process 1 in the sandbox, and what is inside can read its environment: no keys in it
+BOX_ENV = ("PATH", "HOME", "USER", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+_LIMIT = []
+
+
+def memory_limit():
+    """What to put in front of a sandbox's command so that it gets at most MEM_MAX of memory, or [] where this is not possible.
+    It is tried out: containers, WSL and logins without a session have systemd-run but nobody who answers it, and the one in
+    Ubuntu 22.04 does not know OOMPolicy for this."""
+    if not _LIMIT and shutil.which("systemd-run"):
+        most = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={MEM_MAX}", "-p", "MemorySwapMax=0"]
+        for argv in (most + ["-p", "OOMPolicy=continue"], most):
+            try:
+                if subprocess.run(argv + ["true"], capture_output=True, stdin=subprocess.DEVNULL, timeout=10,
+                                  env={k: v for k, v in os.environ.items() if k in BOX_ENV}).returncode == 0:
+                    _LIMIT[:] = argv
+                    break
+            except (OSError, subprocess.TimeoutExpired):
+                break
+    return list(_LIMIT)
+
+
 class Box:
     """One lane's sandbox: its own folder at /work, nothing else of the home folder. It is started once and stays, so
     servers, tunnels, open connections and /tmp are still there for the next command (ctfkit/box.py runs inside)."""
@@ -143,10 +165,7 @@ class Box:
         for port, sock in self.ports.items():
             at = argv.index("--")
             argv[at:at] = ["--ro-bind", os.path.abspath(sock), f"/run/ctf/{int(port)}"]
-        if shutil.which("systemd-run"):                  # a runaway solver script must not take the machine down
-            argv = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={MEM_MAX}", "-p", "MemorySwapMax=0",
-                    "-p", "OOMPolicy=continue", *argv]
-        return argv
+        return memory_limit() + argv                     # a runaway solver script must not take the machine down
 
     def _hear(self, p):
         for line in p.stdout:
@@ -168,9 +187,7 @@ class Box:
                 return {"gone": True}
             if self.p is None or self.p.poll() is not None:
                 with open(os.path.join(self.own, "box.err"), "wb") as err:
-                    # bwrap itself is process 1 in there, and what is inside can read its environment: no keys in it
-                    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "USER", "LANG", "XDG_RUNTIME_DIR",
-                                                                        "DBUS_SESSION_BUS_ADDRESS")}
+                    env = {k: v for k, v in os.environ.items() if k in BOX_ENV}
                     self.p = subprocess.Popen(self._argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                               start_new_session=True, text=True, bufsize=1, env=env)
                 threading.Thread(target=self._hear, args=(self.p,), daemon=True).start()
@@ -1284,7 +1301,8 @@ class Solve:
             rc, out, _ = box.run(cmd, 90, self.stopped)
             box.close()
             if rc and not self.stopped():
-                self.log(f"quick · did not finish (exit {rc})")
+                why = re.search(r"\[the sandbox ended: (.*?); files are kept", out, re.S)
+                self.log(f"quick · did not finish ({why.group(1) if why else f'exit {rc}'})")
         except Exception as e:
             self.log(f"quick · {type(e).__name__}: {e}")
             return
