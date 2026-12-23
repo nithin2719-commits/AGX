@@ -3,9 +3,11 @@ on, then the chat box, and nothing else. Phone chats are named by the latest thi
 first "hi"), and a run of chats with one name is one row in the sidebar."""
 import json
 import os
+import struct
 import sys
 import time
 import unittest
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -14,12 +16,24 @@ from webharness import NO_BROWSER, DashboardCase
 NOW = int(time.time() * 1000)
 
 
+def _chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", struct.pack(">IIBBBBB", 320, 180, 8, 2, 0, 0, 0)) + \
+    _chunk(b"IDAT", zlib.compress((b"\0" + b"\x20\x30\x60" * 320) * 180)) + _chunk(b"IEND", b"")
+
+
 @unittest.skipIf(NO_BROWSER, "needs Playwright and Chromium")
 class RecentChats(DashboardCase):
     @classmethod
     def prepare(cls, state_dir):
         chats = os.path.join(state_dir, "chats")
         os.makedirs(chats)
+        hyde = os.path.join(os.path.dirname(state_dir), "home", ".cache", "hyde")       # a wallpaper of its own: a server has none
+        os.makedirs(hyde)
+        with open(os.path.join(hyde, "wall.set"), "wb") as f:
+            f.write(PNG)
         for cid, title, source, ago, said in (
                 ("20261219-wa01", "hi", "whatsapp", 120, ["hi", "send a hi to sam by email"]),
                 ("20261218-cli1", "Plan the Munnar trip", "cli", 86400, ["Plan the Munnar trip"]),

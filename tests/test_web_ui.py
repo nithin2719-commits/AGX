@@ -140,13 +140,14 @@ class WebApp(DashboardCase):
             pg = self.page()
             pg.goto(self.url, wait_until="domcontentloaded")
             pg.wait_for_function("BOOT.go", timeout=10000)
-            t0 = time.time()
+            self.assertFalse(pg.evaluate("BOOT.done"))
+            pg.evaluate("BOOT.min = 60000")                # left alone it would play for a minute: only the key or the click can end it
             if how == "key":
                 pg.keyboard.press("Space")
             else:
                 pg.mouse.click(400, 300)
+            self.assertTrue(pg.evaluate("BOOT.done"), f"{how} did not skip the opening")
             pg.wait_for_selector("#boot", state="detached", timeout=5000)
-            self.assertLess(time.time() - t0, 2.0, f"{how} did not skip the opening")
             self.assertFalse(pg.evaluate("document.querySelector('.app') && getComputedStyle(document.querySelector('.app')).visibility === 'hidden'"))
 
     def test_a_bright_wallpaper_darkens_the_panels_and_a_dark_one_does_not(self):
