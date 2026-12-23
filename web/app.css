@@ -474,8 +474,6 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .donebox{margin-top:6px;border-top:1px solid var(--line);padding-top:6px}
 .donebox summary{cursor:pointer;font-size:var(--fs-sm);color:var(--mute);padding:6px 0;list-style:none}
 .donebox summary::-webkit-details-marker{display:none}
-.donebox summary::before{content:"▸ ";color:var(--dim)}
-.donebox[open] summary::before{content:"▾ "}
 .plantext{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg-2);font-size:var(--fs-md);line-height:1.55;max-height:220px;
   overflow:auto;-webkit-mask:linear-gradient(#000 80%,transparent);mask:linear-gradient(#000 80%,transparent)}
 .plantext.none{color:var(--mute);-webkit-mask:none;mask:none}
@@ -688,6 +686,7 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 @keyframes appsafe{to{visibility:visible}}
 @keyframes bootsafe{to{opacity:0;visibility:hidden;pointer-events:none}}
 .boot.px{background:transparent;cursor:default}
+.boot.leave{pointer-events:none}              /* the page under it can be used at once */
 .boot::before{content:"";position:absolute;inset:0;pointer-events:none;opacity:0;
   background:radial-gradient(circle at center,rgb(255 255 255 / .1) 1px,transparent 1.6px) 0 0/var(--px) var(--px);
   -webkit-mask:radial-gradient(ellipse 65% 65% at 50% 50%,#000 10%,transparent);
@@ -709,7 +708,7 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .br-orbit{stroke:var(--acc-3);stroke-width:.6;stroke-opacity:.45;stroke-dasharray:100;stroke-dashoffset:100;
   transform:rotate(-90deg);animation:bdraw .9s .1s cubic-bezier(.65,0,.25,1) forwards}
 .br-ticks line{--bc:var(--acc);stroke:var(--acc-3);stroke-width:1.3;stroke-linecap:round;opacity:0;
-  animation:btick .55s calc(.3s + var(--i) * 10ms) var(--ease-out) forwards}
+  animation:btick .55s calc(.12s + var(--i) * 10ms) var(--ease-out) forwards}
 .br-ticks line.mj{stroke-width:2.1}
 .br-ticks line[data-s]{stroke:var(--bc);filter:drop-shadow(0 0 1.5px var(--bc));
   animation:btickon .45s calc(var(--j) * 16ms) var(--ease-out) both}
@@ -728,6 +727,11 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .boot-mark span:nth-child(1){animation-delay:.5s,1.3s}
 .boot-mark span:nth-child(2){animation-delay:.6s,1.38s}
 .boot-mark span:nth-child(3){animation-delay:.7s,1.46s}
+
+/* which AGX this is, under the word */
+.boot-ver{position:absolute;left:0;right:0;top:calc(50% + var(--S) * .155);text-align:center;font:500 var(--fs-xs)/1 var(--code);letter-spacing:.14em;
+  color:color-mix(in srgb,var(--acc-3) 80%,transparent);transition:opacity var(--dur-2)}
+.boot.leave .boot-ver,.boot.quick .boot-ver{opacity:0}
 
 /* hello and the check, under the ring */
 .boot-info{position:absolute;left:0;right:0;top:calc(50% + var(--S) / 2 + 30px);display:grid;justify-items:center;gap:26px;
@@ -799,7 +803,7 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 @keyframes blog{to{opacity:1;transform:none}}
 @keyframes bscan{from{background-position:-70% 0,0 0}to{background-position:170% 0,0 0}}
 @keyframes bset{from{transform:scaleX(0)}}
-@keyframes bcoreout{0%{transform:none;opacity:1}30%{opacity:1}100%{transform:scale(1.7);opacity:0}}
+@keyframes bcoreout{0%{transform:none;opacity:1}30%{opacity:1}100%{transform:translate(var(--bx,0),var(--by,0)) scale(1.7);opacity:0}}
 @keyframes bmarkout{to{opacity:0;filter:blur(6px)}}
 
 /* a reload: the short version, just the ring and the word */
@@ -884,6 +888,8 @@ body.arrive .side,body.arrive .main{animation:appin .4s var(--ease-out) both}
 .tchip{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:5px 11px 5px 9px;border-radius:999px;
   background:var(--s1);border:1px solid var(--line);font-size:var(--fs-sm);color:var(--fg-2);animation:rise .25s ease both}
 .tchip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62ch}
+.tchip code{padding:0;border:0;background:none;color:inherit;font:500 .94em/1 var(--code)}
+.wmsg .tchip:not(.run,.bad) code{color:var(--fg-2)}
 .tchip .i{width:14px;height:14px;color:var(--accent);flex:none}
 .tchip.run{border-color:rgba(255,255,255,0.175);background:linear-gradient(110deg,var(--s1) 30%,#202024 50%,var(--s1) 70%) 0 0/250% 100%;
   animation:sheen 1.4s linear infinite}
@@ -1876,8 +1882,15 @@ html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{
 
 /* the last act of the opening: the pixels AGX was made of fly down and become the time */
 body.regroup #hclock .roll{opacity:0}
-body.regrouped #hclock .roll{animation:clockset .5s var(--ease-out) both}
-@keyframes clockset{from{opacity:0;filter:brightness(2.2) blur(3px)}}
+body.regrouped #hclock .roll{animation:clockset .45s var(--ease-out) both}
+@keyframes clockset{0%{opacity:0;filter:brightness(1.6)}40%{opacity:1}}
+/* what stands round the clock waits out of the pixels' way, then is there in one fade: not a second show */
+body.regroup :is(#hdate,#hsec,#greeth,#greetp,#hwx,.deck-line){opacity:0}
+body.regrouped :is(#hdate,#hsec,#greeth,#greetp,#hwx,.deck-line){transition:opacity .4s var(--ease-out)}
+@media (max-width:700px){                       /* on a phone the readings are in their way too */
+  body.regroup #gauges{opacity:0}
+  body.regrouped #gauges{transition:opacity .4s var(--ease-out)}
+}
 
 /* ---------- the opening: the wallpaper comes up out of the blur as the black breaks away ---------- */
 body.arrive .wall{animation:wallin 1.3s var(--ease-out) both}
@@ -2444,3 +2457,16 @@ body.lv-staged{overflow:hidden}
 #view-remote.is-empty .rc-feed{padding-inline:0}
 @media (max-width:1100px){.ph{grid-template-columns:minmax(0,1fr)}}
 
+
+/* ---------- one arrow for everything that opens: menus of the browser and folds ---------- */
+:root{--chev:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%239aa3b2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5L8 10l3.5-3.5'/%3E%3C/svg%3E")}
+:root select:not([multiple],[size]){-webkit-appearance:none;appearance:none;padding-right:32px;text-overflow:ellipsis;
+  background-image:var(--chev);background-repeat:no-repeat;background-position:right 10px center;background-size:16px}
+:is(.donebox,.wk-agents,.ctf-cat,.ctf-fold)>summary{display:flex;align-items:center;gap:6px;list-style:none}
+:is(.donebox,.wk-agents,.ctf-cat,.ctf-fold)>summary::-webkit-details-marker{display:none}
+:is(.donebox,.wk-agents,.ctf-cat,.ctf-fold)>summary::before{content:"";flex:none;width:16px;height:16px;background:var(--chev) center/16px no-repeat;
+  transform:rotate(-90deg);transition:transform var(--dur-3) var(--ease-out)}
+:is(.donebox,.wk-agents,.ctf-cat,.ctf-fold)[open]>summary::before{transform:none}
+@media (hover:hover){:is(.donebox,.wk-agents,.ctf-cat,.ctf-fold)>summary:hover{color:var(--fg)}}
+@media (prefers-reduced-motion:reduce){:is(.donebox,.wk-agents,.ctf-cat,.ctf-fold)>summary::before{transition:none}}
+@media (forced-colors:active){:root select:not([multiple],[size]){-webkit-appearance:auto;appearance:auto;background-image:none}}

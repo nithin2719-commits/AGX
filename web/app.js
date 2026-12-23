@@ -1311,7 +1311,9 @@ function thinkHTML(m) {
     <small>${m.model ? esc(viaShort(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
 }
 const TOOL_ICON = {web_search: 'search', read_url: 'ext', browser: 'globe', remember: 'ai', use_skill: 'file', run_code: 'play',
-  computer: 'monitor', draw: 'image'};
+  computer: 'monitor', draw: 'image', run_command: 'term', read_file: 'file', write_file: 'pen', edit_file: 'pen', list_files: 'folder', make_dir: 'folder',
+  find_files: 'search', search_files: 'search', search_chats: 'chat', knowledge_search: 'search', project_note: 'note', remind: 'bell'};
+const toolText = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');           // commands in a label read as code, not with their backticks
 function toolLabel(t) {
   const a = t.args || {};
   if (t.name === 'browser') {
@@ -1337,7 +1339,7 @@ function toolLabel(t) {
 function toolsHTML(m) {
   const tools = m.tools || [], shots = tools.filter(t => t.media);
   return `<div class="tools">${tools.map(t => `<span class="tchip${t.running ? ' run' : ''}${t.err ? ' bad' : ''}">
-      ${ic(TOOL_ICON[t.name] || 'ai')}<span>${esc(t.label)}</span></span>`).join('')}</div>`
+      ${ic(TOOL_ICON[t.name] || 'ai')}<span>${toolText(t.label)}</span></span>`).join('')}</div>`
     + (shots.length ? `<div class="tshots">${shots.slice(-4).map(t => `<a${t.name === 'draw' ? ' class="drawn"' : ''} href="${esc(t.media)}" target="_blank" rel="noopener"
       title="${esc(t.label)}"><img src="${esc(t.media)}" alt="${esc(t.label)}" loading="lazy"></a>`).join('')}</div>` : '');
 }
@@ -5455,6 +5457,9 @@ const FX = {on: false, dust: [], bits: [], wires: [], field: [], lit: {}};      
     BOOT.hi = hi;
   }
   if (STILL) BOOT.min = 300;
+  const ver = $('#bootver').dataset.v;
+  BOOT.ver = /^\d/.test(ver) ? ver : '';                          // an older AGX leaves the placeholder: say nothing then
+  if (STILL) $('#bootver').textContent = BOOT.ver;
   // the ring: 60 ticks, a longer one every five, like a dial; a quarter each
   // for the four checks, clockwise from twelve
   $('#bootticks').innerHTML = Array.from({length: 60}, (_, i) =>
@@ -5471,7 +5476,7 @@ function bootGo(b, seen) {
   BOOT.t0 = Date.now();
   b.classList.add('go');                     // also switches off the CSS 7 s fail-safe (for when app.js never runs)
   fxStart(!seen);
-  if (!BOOT.fx && BOOT.hi) setTimeout(() => decode($('#boothi'), BOOT.hi), 950);
+  if (!BOOT.fx && BOOT.hi) setTimeout(() => { decode($('#boothi'), BOOT.hi); if (!STILL) decode($('#bootver'), BOOT.ver); }, 950);
   setTimeout(bootLeave, 4800);               // never hold the page hostage (counted from the first frame)
 }
 const GLYPHS = '▚▞▘▝▖▗▙▟01';
@@ -5520,21 +5525,30 @@ function bootLeave() {
   const ms = BOOT.quick ? 560 : 950;
   if (!STILL && bootPixels(b, ms)) {
     const digits = VIEW === 'chat' && $('#view-chat').classList.contains('home') ? $$('#hclock .roll') : [], land = ms + (BOOT.quick ? 60 : 180);
+    let gone = ms + 40;
     if (digits.length) {                       // the word's pixels fly to the clock and become the time
       document.body.classList.add('regroup');
+      bootAim(digits);
       fxRegroup(digits, (land - 140) / 1000);
       setTimeout(() => document.body.classList.replace('regroup', 'regrouped'), land - 120);
+      gone = land + 320;                       // the pixels stay until the digits under them are solid
       setTimeout(() => { document.body.classList.remove('regrouped'); wallPlay(); }, land + 700);
     } else fxShatter();
     b.classList.add('leave');
     setTimeout(() => { document.body.classList.add('arrive'); }, 60);
-    setTimeout(() => { FX.on = false; b.remove(); }, ms + 40);
+    setTimeout(() => { FX.on = false; b.remove(); }, gone);
     setTimeout(() => document.body.classList.remove('arrive'), ms + 1700);
     return;
   }
   b.classList.add('out');
   document.body.classList.add('arrive');
   setTimeout(() => { FX.on = false; b.remove(); document.body.classList.remove('arrive'); }, 900);
+}
+// The ring opens over the clock, not over the middle of the screen (the side panel puts the two apart).
+function bootAim(digits) {
+  const core = $('.boot-core'), c = core.getBoundingClientRect(), a = digits[0].getBoundingClientRect(), z = digits[digits.length - 1].getBoundingClientRect();
+  core.style.setProperty('--bx', Math.round((a.left + z.right) / 2 - (c.left + c.right) / 2) + 'px');
+  core.style.setProperty('--by', Math.round((a.top + a.bottom) / 2 - (c.top + c.bottom) / 2) + 'px');
 }
 // The opening's full-screen canvases: sharp, but never more than ~2.1 megapixels each. At 2560x1440
 // and 240 Hz the full device resolution costs the GPU far more than the particles need.
@@ -5625,13 +5639,13 @@ function fxStart(assemble) {
     new Promise(res => setTimeout(res, 650))]).then(() => {
     if (BOOT.done) return;
     const at = Math.max(0, (performance.now() - FX.t0) / 1000), g = fxSample();
-    if (g) fxBits(g, Math.max(at, 0.2));
-    const lock = g ? Math.max(at, 0.2) * 1000 + 850 - (performance.now() - FX.t0) : 0;
+    if (g) fxBits(g, Math.max(at, 0.1));
+    const lock = g ? Math.max(at, 0.1) * 1000 + 850 - (performance.now() - FX.t0) : 0;
     setTimeout(() => {
       if (BOOT.done) return;
       b.classList.add('lock');
       FX.lockAt = performance.now();
-      setTimeout(() => decode($('#boothi'), BOOT.hi || ''), 260);
+      setTimeout(() => { decode($('#bootver'), BOOT.ver); decode($('#boothi'), BOOT.hi || ''); }, 260);
     }, Math.max(0, lock));
   });
 }
@@ -5812,7 +5826,7 @@ function fxRegroup(digits, secs) {            // every pixel of the word finds a
     return {fly: true, x0: x, y0: y, mx: x + Math.cos(a) * d, my: y + Math.sin(a) * d * 0.8, ex, ey, t: now + Math.random() * 0.12,
       dur: secs - 0.12 - Math.random() * 0.1, end: now + secs, c: p.c, o: Math.max(0.75, p.o), z0: FX.g || 3, z1: to.g};
   });
-  FX.lockAt = null; FX.hold = secs + 0.3;
+  FX.lockAt = null; FX.hold = secs + 0.5;
   $('#boot').classList.add('shatter');
 }
 function fxShatter() {                        // the word breaks back into its pixels, which drift out and fade
@@ -5857,7 +5871,7 @@ function fxFrame(now) {
       const k = cl((t - p.t) / p.dur), e = k * k * (3 - 2 * k), q = 1 - e;
       x = q * q * p.x0 + 2 * q * e * p.mx + e * e * p.ex; y = q * q * p.y0 + 2 * q * e * p.my + e * e * p.ey;
       z = p.z0 + (p.z1 - p.z0) * e - 0.6;
-      o *= 1 - cl((t - p.end) / 0.16);
+      o *= 1 - cl((t - p.end - 0.12) / 0.26);     // the digits come up under the pixels before those fade
     } else if (p.vx != null) {                       // released: out from the middle, slowing as it goes, fading
       const k = t - p.bt, d = (1 - Math.exp(-k * 3.4)) / 3.4;
       x = p.tx + p.vx * d; y = p.ty + p.vy * d;

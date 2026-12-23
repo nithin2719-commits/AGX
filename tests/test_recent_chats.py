@@ -98,7 +98,8 @@ class WelcomeCard(unittest.TestCase):
         self.assertGreater(self.draw(recent, 127, 50).count("chat number"), self.draw(recent, 127, 36).count("chat number"))
         short = self.draw(recent, width=110, height=24)
         self.assertLessEqual(len(short.rstrip("\n").split("\n")), 24)
-        self.assertNotIn("█", short)                      # too short for the big logo: the small mark instead
+        self.assertNotIn("╗", short)                      # too short for the big logo: the small one, with the welcome beside it
+        self.assertRegex(short, r"█▄▄█ .*every free model")
 
     def test_a_run_of_chats_with_one_name_is_one_line_with_a_count(self):
         recent = [dict(chat(f"r{i}", "Reply in five words: system online.", "web", 9 * 86400 + i), n=i + 1) for i in range(10)]

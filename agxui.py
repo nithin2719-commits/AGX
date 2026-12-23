@@ -54,7 +54,14 @@ LETTERS = {
     "G": [" ██████╗ ", "██╔════╝ ", "██║  ███╗", "██║   ██║", "╚██████╔╝", " ╚═════╝ "],
     "X": ["██╗  ██╗", "╚██╗██╔╝", " ╚███╔╝ ", " ██╔██╗ ", "██╔╝ ██╗", "╚═╝  ╚═╝"],
 }
+# The same three letters in half blocks, for a window too short for the big ones.
+SMALL = {
+    "A": ["▄▀▀▄", "█▄▄█", "█  █"],
+    "G": ["▄▀▀▀", "█ ▀█", "▀▄▄█"],
+    "X": ["▀▄ ▄▀", "  █  ", "▄▀ ▀▄"],
+}
 ORDER = ["A", "G", "X"]
+SOLID = "█▀▄"
 
 # Thinking verbs, rotated while a model works.
 VERBS = ["Thinking", "Routing", "Reasoning", "Weaving", "Distilling", "Untangling",
@@ -109,16 +116,16 @@ def edge(x, width, lit=1.0):
     return c if lit >= 1 else _mix(LINE, c, lit)
 
 
-def edge_run(ch, x0, n, width, lit=1.0, spark=None):
+def edge_run(ch, x0, n, width, lit=1.0, spark=None, power=1.0):
     """[(text, colour)] for n characters of a horizontal edge from column x0; spark is a column where a passing
-    light is, with its tail behind it (to the left, or to the right when it is negative)."""
+    light is, with its tail behind it (to the left, or to the right when it is negative); power dims that light."""
     out = []
     for x in range(x0, x0 + n):
         c = edge(x, width, lit)
         if spark is not None:
             d = (spark - x) if spark >= 0 else (x + spark)
             if 0 <= d < 14:
-                c = _mix("#ffffff", c, d / 14)
+                c = _mix(c, "#ffffff", (1 - d / 14) * power)
         if out and out[-1][1] == c:
             out[-1][0] += ch
         else:
@@ -130,13 +137,13 @@ def edge_run(ch, x0, n, width, lit=1.0, spark=None):
 GHOST = 0.46          # seconds a letter takes to come together out of its two colours
 
 
-def _colour(ch, letter, row, glow):
-    """Colour of one character of the logo; glow 0..1 brightens it."""
+def _colour(ch, letter, row, glow, rows=6):
+    """Colour of one character of the logo, in this row of so many; glow 0..1 brightens it."""
     if ch == " ":
         return None
-    solid = ch == "█"
+    solid = ch in SOLID
     if letter == "X":
-        base = _mix(BLUE_HI, BLUE_LO, row / 5) if solid else "#2b4c8f"
+        base = _mix(BLUE_HI, BLUE_LO, row / (rows - 1)) if solid else "#2b4c8f"
     else:
         base = FG if solid else "#3a4658"
     return _mix(base, "#ffffff", glow * (0.85 if solid else 0.6)) if glow else base
@@ -153,8 +160,22 @@ class Logo:
     IDLE = 1.3                            # one idle beat
     W = 28
 
-    def __init__(self, t0=None, headroom=1):
+    SMALL_W = 17
+
+    def __init__(self, t0=None, headroom=1, small=False):
         self.t0, self.headroom = t0, headroom
+        self.letters, self.gap = (SMALL, 2) if small else (LETTERS, 1)
+        if small:
+            self.W = self.SMALL_W
+
+    def solid(self):
+        """[(row, column, which letter)] of the filled cells, at rest: where the pixels of the opening land."""
+        x, out = 0, []
+        for i, name in enumerate(ORDER):
+            art = self.letters[name]
+            out += [(self.headroom + r, x + c, i) for r, ln in enumerate(art) for c, ch in enumerate(ln) if ch in SOLID]
+            x += len(art[0]) + self.gap
+        return out
 
     @staticmethod
     def wave(t, i, amp=1.2, span=1.0):
@@ -163,8 +184,8 @@ class Logo:
         return round(-math.sin(t * 9 - i * 1.1) * amp * decay)
 
     def frame(self, t, idle=None):
-        hr = self.headroom
-        rows = hr + 6 + 1                 # headroom above, the letters, one row below
+        hr, tall = self.headroom, len(self.letters["A"])
+        rows = hr + tall + 1                 # headroom above, the letters, one row below
         grid = [[(" ", None)] * self.W for _ in range(rows)]
         band = None
         if t is not None and 0.45 < t < 1.6:
@@ -173,7 +194,7 @@ class Logo:
             band = idle / self.IDLE * 40 - 6
         x = 0
         for i, name in enumerate(ORDER):
-            art = LETTERS[name]
+            art = self.letters[name]
             w = len(art[0])
             off, visible = 0, True
             if t is not None:
@@ -197,7 +218,7 @@ class Logo:
                     for side, col in ((-split, EDGE[0]), (split, EDGE[1])) if split else ():
                         for c, ch in enumerate(line):
                             xx = x + c + side
-                            if ch == "█" and max(0, x - 1) <= xx <= min(self.W - 1, x + w):
+                            if ch in SOLID and max(0, x - 1) <= xx <= min(self.W - 1, x + w):
                                 grid[rr][xx] = (ch, _mix("#0b0f16", col, 0.45 + 0.4 * noise))
                     for c, ch in enumerate(line):
                         glow, xx = 0.0, x + c + tear[r]
@@ -208,8 +229,8 @@ class Logo:
                         if noise and ch != " " and random.random() < 0.75 * noise:
                             grid[rr][xx] = (random.choice(GLITCH), _mix(EDGE[c % 2], FG, 1 - noise))
                         else:
-                            grid[rr][xx] = (ch, _colour(ch, name, r, glow))
-            x += w + 1
+                            grid[rr][xx] = (ch, _colour(ch, name, r, glow, tall))
+            x += w + self.gap
         return grid
 
     def render(self, t=None, idle=None, indent=2):
@@ -294,15 +315,22 @@ class Shimmer:
 
 # ------------------------------------------------------------------ boxes
 class Frame:
-    """A rounded box with a title at the left of its top edge and a note at the right. lit > 0 lights its edges."""
+    """A rounded box with a title at the left of its top edge and a note at the right. lit > 0 lights its edges.
+    light 0..1 is how far a passing light has come: along the top, then back along the bottom, where it fades."""
 
-    def __init__(self, body, title=None, note=None, width=None, lit=0.0, colour=None):
+    def __init__(self, body, title=None, note=None, width=None, lit=0.0, colour=None, light=None):
         self.body, self.title, self.note, self.width, self.lit, self.colour = body, title, note, width, lit, colour
+        self.light = light
 
     def __rich_console__(self, console, options):
         w = max(12, min(self.width or options.max_width, options.max_width))
         style = lambda c: Style(color=c)
-        run = lambda ch, x, n: [Segment(t, style(self.colour or c)) for t, c in edge_run(ch, x, n, w, self.lit)] if n > 0 else []
+        over, under, power = None, None, 1.0
+        if self.light is not None:
+            at, power = self.light * (2 * w + 13), min(1.0, (1 - self.light) / 0.2)
+            over, under = (at, None) if at < w + 14 else (None, at - 2 * w - 14)
+        run = lambda ch, x, n, spark=over: [Segment(t, style(self.colour or c)) for t, c in
+                                            edge_run(ch, x, n, w, self.lit, spark, power)] if n > 0 else []
         segs = lambda t: [x for x in console.render(t, options.update(width=w, no_wrap=True)) if x.text != "\n"]
         note = self.note.copy() if self.note else None
         used = 5 + (cell_len(note.plain) + 2 if note else 0)
@@ -320,11 +348,11 @@ class Frame:
             top += [Segment(" ")] + segs(note) + [Segment(" ")]
         yield from top + run("─", w - 2, 1) + run("╮", w - 1, 1)
         yield Segment.line()
-        left, right = run("│", 0, 1), run("│", w - 1, 1)
+        left, right = run("│", 0, 1, None), run("│", w - 1, 1, None)
         for ln in console.render_lines(self.body, options.update(width=w - 4, height=None), pad=True):
             yield from left + [Segment(" ")] + ln + [Segment(" ")] + right
             yield Segment.line()
-        yield from run("╰", 0, 1) + run("─", 1, w - 2) + run("╯", w - 1, 1)
+        yield from run("╰", 0, 1, under) + run("─", 1, w - 2, under) + run("╯", w - 1, 1, under)
         yield Segment.line()
 
 
@@ -701,13 +729,27 @@ def _ready_rows(info, width, lines):
     return rows + bool(info.get("projects"))
 
 
-def home(info, t=None, idle=None, width=100, height=None):
+def home_fit(info, width, height):
+    """(which logo: "big", "small" or "mark", is there room only for the start and the chats, rows of the left side)
+    for a home this wide that may fill `height` rows."""
+    wide = width >= 84
+    rw = 38 if wide else width - 6
+    # a small window has no room for everything one under the other: how to start and your chats are what stays
+    tight = bool(not wide and height and height < HOME_FIXED - 6 + 9 + _ready_rows(info, rw, 2) + 2 + 9)
+    rows = 1 + len(TIPS) + 2 + (0 if tight else 2 + _ready_rows(info, rw, 2)) + (3 if info.get("phone") and not tight else 0)
+    big = not height or height >= HOME_FIXED + rows + (0 if wide else 8)
+    return "mark" if width < 40 else "big" if big else "small", tight, rows
+
+
+def home(info, t=None, idle=None, width=100, height=None, light=None):
     """The full-screen home, as in the first agx: the bouncing logo at the top left, a welcome line, then a
     full-width card. Its left side is how to start and what is ready; its right side is your chats, grouped
-    as the web app's sidebar groups them, as many as `height` (the rows the home may fill) has room for."""
+    as the web app's sidebar groups them, as many as `height` (the rows the home may fill) has room for. A window too
+    short for that logo gets it small, with the welcome and where you are beside it. `light` runs round the card."""
     if width < 40:
         return Group(small_mark(), Text(""))
-    logo = Logo(headroom=1).render(t, idle, indent=1)
+    kind, tight, left_rows = home_fit(info, width, height)
+    logo = Logo(headroom=1, small=kind == "small").render(t, idle, indent=1)
     tag = Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}"),
                         ("  ·  every free model, images and your crew in one terminal" if width >= 84
                          else "  ·  free models in one terminal", MUTE))
@@ -720,8 +762,6 @@ def home(info, t=None, idle=None, width=100, height=None):
         tips.add_row(k, v)
     rw = 38 if wide else cw - 6
     left = [head("Start here"), tips]
-    # a small window has no room for everything one under the other: how to start and your chats are what stays
-    tight = not wide and height and height < HOME_FIXED - 6 + 9 + _ready_rows(info, rw, 2) + 2 + 9
     if not tight:
         left += [Text(""), head("Ready"), ready(info, rw, lines=2)]
     phone = None if tight else info.get("phone")
@@ -734,10 +774,7 @@ def home(info, t=None, idle=None, width=100, height=None):
             bits += [("● ", col), (name + " ", FG2), (state + ("  /phone link" if state == "unlinked" else ""), DIM), ("   ", "")]
         left += [Text(""), head("Phone"), Text.assemble(*bits[:-1], overflow="ellipsis", no_wrap=True)]
     recent = info.get("recent") or []
-    left_rows = 1 + len(TIPS) + 2 + (0 if tight else 2 + _ready_rows(info, rw, 2)) + (3 if phone else 0)
-    fixed = HOME_FIXED
-    if height and height < fixed + left_rows + (0 if wide else 8):
-        logo, fixed = Group(Text(""), small_mark()), HOME_FIXED - 6     # a short screen: the mark, not the big logo
+    fixed = HOME_FIXED - (6 if kind == "small" else 0)
     inner = (height - fixed) if height else 0
     if wide:
         rows = max(8, inner - 1)                      # under the "Your chats" heading
@@ -754,14 +791,22 @@ def home(info, t=None, idle=None, width=100, height=None):
         body.add_row(Group(*left), Group(*right))
     else:
         body = Group(*left, Text(""), *right)
-    card = Frame(body, title, width=cw, lit=0.75)
+    card = Frame(body, title, width=cw, lit=0.75, light=light)
     where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
     remote = info.get("where") not in (None, "this machine")
-    room = cw - len(info.get("model", "auto")) - len("remote " + info["where"] if remote else "local") - 8
+    beside = Logo.SMALL_W + 4 if kind == "small" else 0
+    room = cw - beside - len(info.get("model", "auto")) - len("remote " + info["where"] if remote else "local") - 8
     if len(where) > room > 10:
         where = "…" + where[-(room - 1):]
     foot = Text.assemble((" " + info.get("model", "auto"), f"bold {BLUE}"),
                          (f" · {'remote ' + info['where'] if remote else 'local'} · {where}", DIM))
+    if beside:
+        head = Table.grid(padding=0)
+        head.add_column(width=beside, no_wrap=True)
+        head.add_column(no_wrap=True, overflow="ellipsis")
+        say = Text.assemble((" every free model, images and your crew in one terminal" if width >= 80 else " free models in one terminal", MUTE))
+        head.add_row(logo, Group(Text(""), Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}")), say, foot))
+        return Group(head, card)
     return Group(logo, tag, Text(""), card, foot)
 
 

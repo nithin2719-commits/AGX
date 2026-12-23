@@ -20,7 +20,7 @@ conversation, and the work for each message runs in a thread so the screen
 keeps drawing, scrolling and taking input (a message typed while a reply is
 still coming is queued).
 """
-import asyncio, io, math, os, queue, random, re, shutil, subprocess, sys, threading, time
+import asyncio, functools, io, math, os, queue, random, re, shutil, subprocess, sys, threading, time
 
 from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.data_structures import Point
@@ -97,6 +97,9 @@ class Card(Item):
     """The home screen: the logo bounces in, then hops under a passing light
     every few seconds while nothing else is on the screen."""
     EVERY = 6.0
+    LEAD = 0.35                              # pixels are on their way this long before the first letter forms
+    LONG = LEAD + agxui.Logo.DURATION
+    LIGHT = (0.85, 1.65)                     # when the light runs round the card
 
     def __init__(self, info):
         super().__init__()
@@ -108,13 +111,13 @@ class Card(Item):
         return (time.time() - self.t0) * agxui.SPEED
 
     def animating(self):
-        return agxui.animate() and self._t() < agxui.Logo.DURATION
+        return agxui.animate() and self._t() < self.LONG
 
     def idle(self, ui):
         """Seconds into an idle beat, or None between beats and once chatting."""
         if not agxui.animate() or len(ui.items) != 1:
             return None
-        p = self._t() - agxui.Logo.DURATION - 2.5
+        p = self._t() - self.LONG - 2.5
         if p < 0:
             return None
         p %= self.EVERY
@@ -123,9 +126,13 @@ class Card(Item):
     def lines(self, ui, width):
         idle, height = self.idle(ui), home_rows()
         if self.animating() or idle is not None or self.info.get("pending"):
-            t = self._t()
-            got = ui.render(agxui.home(self.info, t if t < agxui.Logo.DURATION else None, idle, width, height), width)
-            return unfold(got, t, width) if self.animating() else got
+            if not self.animating():
+                return ui.render(agxui.home(self.info, None, idle, width, height), width)
+            t, small = self._t() - self.LEAD, agxui.home_fit(self.info, width, height)[0] == "small"
+            light = (t - self.LIGHT[0]) / (self.LIGHT[1] - self.LIGHT[0])
+            got = ui.render(agxui.home(self.info, t, None, width, height, light if 0 <= light < 1 else None), width)
+            got = unfold(got, t, width, agxui.Logo.SMALL_W + 2 if small else 0)
+            return gather(got, t, width, small) if width >= 40 else got
         got = self.cache.get((width, height))          # the chat list fills the height, so both are the key
         if got is None:
             got = self.cache[(width, height)] = ui.render(agxui.home(self.info, width=width, height=height), width)
@@ -135,26 +142,69 @@ class Card(Item):
 UNFOLD = (0.3, 1.25)          # when the card under the logo starts and ends writing itself
 
 
-def unfold(lines, t, width):
+def unfold(lines, t, width, keep=0):
     """The home screen while it opens: under the logo the rows arrive from the top, the newest still noise in the
-    colours of the lit edge."""
+    colours of the lit edge. The small logo stands beside the first rows: `keep` columns of those are its own."""
     first = next((i for i, ln in enumerate(lines) if any("Welcome" in f[1] for f in ln)), 0)
     front = (t - UNFOLD[0]) / (UNFOLD[1] - UNFOLD[0]) * (len(lines) - first)
     out = lines[:first]
     for i, ln in enumerate(lines[first:]):
-        age = front - i
+        age, own = front - i, keep if i < 4 else 0
         if age >= 3:
             out.append(ln)
         elif age < 0:
-            out.append([])
+            out.append(_cells(ln)[:own])
         else:
             x, row = 0, []
             for style, text in ln:
                 for ch in text:
-                    noisy = ch != " " and random.random() > 0.15 + age * 0.28
+                    noisy = x >= own and ch != " " and random.random() > 0.15 + age * 0.28
                     row.append(("fg:" + agxui.edge(x, width), random.choice(agxui.GLITCH)) if noisy else (style, ch))
                     x += 1
             out.append(row)
+    return out
+
+
+def _cells(line):
+    return [(style, ch) for style, text in line for ch in text]
+
+
+@functools.lru_cache(maxsize=4)
+def _motes(width, rows, small):
+    """The pixels the logo is made of: (start, seconds, from column and row, to column and row, brightness). They
+    come from all over the screen and land as their letter forms."""
+    rnd, out = random.Random(7), []
+    for r, c, i in agxui.Logo(small=small).solid() * (2 if small else 1):
+        dur = 0.38 + rnd.random() * 0.22
+        land = 0.09 * i + 0.1 + rnd.random() * 0.16
+        out.append((land - dur, dur, rnd.random() * (width - 1), rnd.random() ** 0.8 * (rows - 1), c + 1, r, 0.55 + rnd.random() * 0.45))
+    return out
+
+
+def gather(lines, t, width, small=False):
+    """The first act of the opening, as on the web: pixels fly in from the whole screen and become the logo. They
+    pass only over empty cells, so nothing that can be read is ever covered."""
+    put, out = {}, list(lines)
+    for t0, dur, sx, sy, tx, ty, o in _motes(width, max(1, len(lines)), small):
+        for lag, dim in ((0.14, 0.3), (0.07, 0.55), (0, 1)):          # two fainter copies behind it, then the pixel
+            k = (t - t0) / dur - lag
+            if not 0 < k < 1:
+                continue
+            e = k * k * (3 - 2 * k)
+            x, y = round(sx + (tx - sx) * e), round(sy + (ty - sy) * e)
+            glyph = "·" if lag or k < 0.3 else "∙" if k < 0.6 else "▪"
+            put.setdefault(y, {})[x] = ("fg:" + agxui._mix("#0b0e13", agxui._mix(agxui.BLUE_HI, agxui.FG, k), o * dim * min(1, k * 6)), glyph)
+    for y, row in put.items():
+        cells = _cells(out[y]) if y < len(out) else None
+        if cells is None:
+            continue
+        if any(get_cwidth(ch) != 1 for _, ch in cells):
+            continue
+        cells += [("", " ")] * (max(row) + 1 - len(cells))
+        for x, got in row.items():
+            if cells[x][1] == " ":
+                cells[x] = got
+        out[y] = cells
     return out
 
 
@@ -1686,7 +1736,8 @@ class TUI:
             if moving or was:                    # and once more after it stops, to draw the still frame
                 self.refresh()
             was = moving
-            time.sleep(1 / 24 if moving else 0.25)
+            opening = moving and any(isinstance(it, Card) and it.animating() for it in self.items[:1])
+            time.sleep(1 / 40 if opening else 1 / 24 if moving else 0.25)
 
     def run(self):
         agx = self.agx

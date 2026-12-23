@@ -526,10 +526,16 @@ def web_page(name):
     return web_asset(name)[0]
 
 
+def filled(page):
+    """The page with the token for its own requests and the version its opening shows."""
+    from agx_env import VERSION
+    return page.replace("__AGX_TOKEN__", TOKEN).replace("__AGX_VERSION__", VERSION)
+
+
 def index_page():
     """web/index.html with the token filled in for the page's own requests.
     Read on every request so a UI edit shows up on reload."""
-    return web_page("index.html").replace("__AGX_TOKEN__", TOKEN)
+    return filled(web_page("index.html"))
 
 
 def proj_by_name(name):
@@ -1646,7 +1652,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self._send(b"not allowed", "text/plain; charset=utf-8", 403)
         else:
             page, ok = web_asset("index.html")
-            self._send(page.replace("__AGX_TOKEN__", TOKEN).encode(), "text/html; charset=utf-8",
+            self._send(filled(page).encode(), "text/html; charset=utf-8",
                        200 if ok else 503)
 
     def do_POST(self):

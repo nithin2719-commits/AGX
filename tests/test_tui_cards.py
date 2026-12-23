@@ -1,5 +1,5 @@
 """The terminal's cards (a command and its output, an edit, a new file), the lit edges, the opening and the command list."""
-import os, sys, threading, types, unittest
+import io, os, sys, threading, types, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -145,6 +145,46 @@ class Light(unittest.TestCase):
         self.assertEqual(agxtui.unfold(still, 9, 40), still)
         for ln, was in zip(agxtui.unfold(still, .8, 40), still):
             self.assertIn(sum(len(f[1]) for f in ln), (0, sum(len(f[1]) for f in was)))
+
+    def test_the_small_logo_fits_its_grid_and_comes_to_rest(self):
+        for i in range(-40, 200):
+            grid = agxui.Logo(small=True).frame(i / 100)
+            self.assertTrue(len(grid) == 5 and all(len(r) == agxui.Logo.SMALL_W and all(len(c[0]) == 1 for c in r) for r in grid))
+        rest = [[c[0] for c in r] for r in agxui.Logo(small=True).frame(None)]
+        self.assertEqual([[c[0] for c in r] for r in agxui.Logo(small=True).frame(agxui.Logo.DURATION)], rest)
+
+    def test_a_window_of_any_height_gets_a_logo_that_moves(self):
+        """The big logo needs about 37 rows; under that there was only a still "AGX", so a tiled window had no opening."""
+        info = {"version": "1", "phone": {"wa": "online"}, "recent": [], "providers": ["groq"]}
+        for width in (40, 78, 110, 200):
+            for height in range(18, 60):
+                kind = agxui.home_fit(info, width, height)[0]
+                self.assertIn(kind, ("small", "big"))
+                self.assertTrue(any(ch in agxui.SOLID for row in agxui.Logo(small=kind == "small").frame(None) for ch, _ in row))
+        self.assertEqual(agxui.home_fit(info, 39, 50)[0], "mark")
+
+    def test_the_flying_pixels_never_cover_what_can_be_read(self):
+        lines = [[], [("", "Welcome to AGX")], [("", "chat   with   gaps")], [("", "日本語")], []]
+        for small in (True, False):
+            for i in range(-40, 80):
+                got = agxtui.gather(lines, i / 100, 60, small)
+                self.assertEqual(len(got), len(lines))
+                self.assertEqual(got[3], lines[3], "a row with wide characters is left alone: its columns would shift")
+                for new, old in zip(got, lines):
+                    a, b = "".join(t for _, t in new), "".join(t for _, t in old)
+                    self.assertLessEqual(len(a), max(60, len(b)))
+                    self.assertTrue(all(x == y for x, y in zip(a, b) if y != " "))
+            self.assertEqual(agxtui.gather(lines, 3, 60, small), lines, "nothing is left when they have landed")
+
+    def test_the_light_runs_round_a_box_without_changing_its_shape(self):
+        def draw(light):
+            con = Console(width=60, file=io.StringIO(), color_system="truecolor", force_terminal=True)
+            rows = con.render_lines(agxui.Frame(Text("hello"), Text("AGX"), width=60, lit=.75, light=light))
+            return ["".join(s.text for s in r) for r in rows], {s.style.color.name for r in rows for s in r if s.style and s.style.color}
+        still, _ = draw(None)
+        for i in range(0, 100, 3):
+            self.assertEqual(draw(i / 100)[0], still)
+        self.assertTrue(draw(.3)[1] - draw(None)[1], "the light can be seen on the way")
 
     def test_every_logo_frame_fits_its_grid(self):
         for i in range(0, 200):

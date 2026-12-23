@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Six more free picture engines** (FLUX.2 dev, Qwen-Image, Z-Image, Stable Diffusion 3.5, Krea, HiDream), none of which needs a key.
 
 ### Changed
+- **The terminal's opening plays in every window.** Below about 37 rows there was only a still "AGX"; now a small logo stands beside the welcome, in the same number of rows. Pixels fly in from the whole screen and become the logo, and one light runs round the card.
+- **The web app's opening hands over cleanly**: the ring carries the pixels to the clock, they stay until the time is solid (it used to blink), nothing is drawn over the greeting, and the page can be used at once. The version stands under the word.
+- **Smaller things on the web**: commands in a tool line read as code with their own icon, and every menu and fold has the same arrow.
 - **The web app is quieter.** All pages sit in one line of icons, the "More" menu is gone, the chat box has one bright button, every setting on the Phone page takes one line, and the voice globe and all glows take the theme's colour. The opening lost its corner frame, and its four readings are whole words.
 - **The phone assistants write like a person texting**, in a few lines, with instructions of their own instead of the ones for coding. A new chat starts after six quiet hours. *lock*, *vol 40*, *battery* or *shutdown in 10 min* are done at once, without a model.
 - **An answer that says something was done although no tool ran** is sent back to the model once; if still nothing ran, AGX tells you.

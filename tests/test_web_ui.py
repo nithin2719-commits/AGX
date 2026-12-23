@@ -241,6 +241,45 @@ class WebApp(DashboardCase):
         self.assertEqual(pg.evaluate("document.querySelectorAll('#bootticks line').length"), 60)
         self.assertEqual(pg.evaluate("document.querySelectorAll('.br-arc').length"), 0, "the spinning arcs are gone")
 
+    def test_the_word_becomes_the_time_without_a_gap_or_an_overlap(self):
+        """The pixels used to vanish with the opening just before the digits faded in, so the clock blinked, and on their
+        way they crossed the greeting. Now they stay until the digits are solid, and what is round the clock waits."""
+        pg = self.page()
+        pg.add_init_script("""window.__h = [];
+          function ringAim() {           // how far from the middle of the time the ring is told to open, in pixels
+            const c = document.querySelector('#hclock').getBoundingClientRect();
+            return Math.abs(innerWidth / 2 + parseFloat(document.querySelector('.boot-core').style.getPropertyValue('--bx')) - (c.left + c.right) / 2);
+          }
+          (function look() {
+          const b = document.querySelector('#boot'), d = document.querySelector('#hclock .roll'), g = document.querySelector('#greeth');
+          if (document.body && b && d && b.classList.contains('leave')) __h.push({cls: document.body.className,
+            digit: +getComputedStyle(d).opacity, hello: +getComputedStyle(g).opacity, bits: FX.on && FX.bits.length > 0, aim: ringAim(), block: getComputedStyle(b).pointerEvents});
+          else if (!b && !window.__after && d) window.__after = {digit: +getComputedStyle(d).opacity};
+          requestAnimationFrame(look); })();""")
+        pg.goto(self.url + "?intro", wait_until="domcontentloaded")
+        pg.wait_for_function("window.__after", timeout=20000)
+        seen = pg.evaluate("window.__h")
+        fly = [s for s in seen if "regroup" in s["cls"].split()]
+        self.assertTrue(fly, "the flight was not observed")
+        self.assertTrue(all(s["digit"] == 0 and s["hello"] == 0 and s["bits"] for s in fly))
+        self.assertEqual({s["block"] for s in seen}, {"none"}, "the page can be used while the opening leaves")
+        self.assertEqual(pg.evaluate("window.__after.digit"), 1, "the opening is gone before the time is solid")
+        self.assertLess(max(s["aim"] for s in fly), 6, "the ring opens beside the clock, not over it")
+
+    def test_the_opening_names_the_version_that_runs(self):
+        from agx_env import VERSION
+        pg = self.page()
+        pg.goto(self.url + "?intro", wait_until="domcontentloaded")
+        pg.wait_for_function("v => document.querySelector('#bootver') && document.querySelector('#bootver').textContent === v", arg=VERSION, timeout=8000)
+
+    def test_a_command_in_a_tool_line_reads_as_code_and_stays_text(self):
+        pg = self.page(still=True)
+        self.opened(pg)
+        got = pg.evaluate("toolsHTML({tools: [{name: 'run_command', label: 'ran `echo <img src=x onerror=alert(1)>` · exit 0'}]})")
+        self.assertIn("<code>echo &lt;img", got)
+        self.assertNotIn("<img", got)
+        self.assertIn("#i-term", got)
+
     def test_reload_plays_the_short_opening(self):
         pg = self.page()
         pg.add_init_script(self.WATCH)
