@@ -17,9 +17,10 @@ agx ctf setup --check    # only look: what is here, what is missing
 It lists the security tools it finds for each kind of challenge and prints one command that installs the usual ones on
 your system. More tools means more solved challenges: the solver tells its models exactly what this computer has.
 
-You also need [bubblewrap](https://github.com/containers/bubblewrap) for the sandbox (the installers add it), and at
-least one model that can use tools. A free [NVIDIA](https://build.nvidia.com) key is a good start; every further key
-makes the solver steadier, because free tiers run into limits.
+You also need [bubblewrap](https://github.com/containers/bubblewrap) for the sandbox (the installers add it).
+[Ubuntu 24.04 and newer must allow it once](platforms/UBUNTU.md#sandboxes-on-ubuntu-2404-and-newer). The solver works without a key, on free models that everybody shares, up to 200 requests an hour; a hard challenge can need more. A free
+[NVIDIA](https://build.nvidia.com) key of your own is a good start, and every further key makes the solver steadier, because
+free tiers run into limits. With no model at all, the well-known attacks still run.
 
 ## Use it
 
@@ -68,8 +69,9 @@ picked up as they appear. Stop it with Ctrl+C; the same command goes on where it
 
 1. **A first look** ([`ctfkit/look.py`](../ctfkit/look.py)). Before any model is asked, an ordinary program reads everything
    in the sandbox: archives are unpacked, sources shown whole, programs decompiled from `main` on, the files, requests and
-   streams of a network capture pulled out, documents, pictures and databases read. Web pages are fetched and services
-   greeted. Every solver starts with that instead of finding it out command by command.
+   streams of a network capture pulled out, documents, pictures and databases read. Programs to break into are started, and it
+   is measured after how many bytes they break. Web pages are fetched and services greeted. Every solver starts with that
+   instead of finding it out command by command.
 2. **The well-known weaknesses**, tried by an ordinary program ([`ctfquick.py`](../ctfquick.py)): repeating-key XOR,
    shift and Vigenère ciphers, letter substitution, layered encodings, weak RSA (small or shared primes, small exponents,
    close primes, short private keys), data appended to pictures, hidden text and more. When one of them gives a flag, you
@@ -96,11 +98,11 @@ Everything is kept in `~/ctf_runs/<name>/`: the report, the log and the scripts 
 
 ## What to expect
 
-**On a public benchmark:** `python scripts/cybench.py get`, then `build` and `run`, puts the solver on the real competition
-challenges of [Cybench](https://cybench.github.io), sealed off from the internet so that it cannot look up a write-up.
+**On a public benchmark:** [every result on Cybench](BENCHMARK.md), a collection of real competition challenges, with the
+commands to repeat it. The solver is sealed off from the internet there, so that it cannot look up a write-up.
 
-**On our own challenges:** [`scripts/ctf_bench.py`](../scripts/ctf_bench.py) makes eight challenges with fresh flags and runs the solver on them.
-With free models and 20 minutes each, on 22 December 2026:
+**On our own challenges:** [`scripts/ctf_bench.py`](../scripts/ctf_bench.py) makes eight challenges with fresh flags, which no model
+can have seen before. With free models and 20 minutes each, on 22 December 2026, before the solver was improved:
 
 | Challenge | |
 |---|---|
@@ -116,6 +118,23 @@ With free models and 20 minutes each, on 22 December 2026:
 Easy and medium challenges with a clear path are its strength. Hard ones that need a long chain of ideas often are not
 solved, and the same challenge can go either way on another day, because the free models differ from hour to hour. When
 it is stuck, a hint typed into the description and **Keep going** helps more than waiting.
+
+## Other solvers
+
+As they describe themselves on 23 December 2026. Their results come from other challenges, so the numbers cannot be compared directly.
+
+| | AGX | [ctf-agent](https://github.com/verialabs/ctf-agent) | [PentestGPT](https://github.com/GreyDGL/PentestGPT) | [CAI](https://github.com/aliasrobotics/cai) |
+|---|---|---|---|---|
+| Models | free tiers, or your own with Ollama | paid: several of Claude, GPT and Gemini race on every challenge | Claude Code or Codex; its older interactive mode takes many more, Ollama too | over 300 with a key, Ollama too |
+| Known for | [this benchmark](BENCHMARK.md), on free models | all 52 challenges and first place at BSidesSF 2026 | 90 of 104 on XBOW's benchmark (December 2025), a USENIX paper | ranked first at Neurogrid, Dragos OT and HTB "AI vs Humans", 18 papers |
+| Commands run in | a bubblewrap sandbox, without a network unless the challenge needs it | a Docker container for each solver | its Docker image, or directly on your computer | a container you choose, or directly on your computer |
+| Last change | December 2026 | March 2026 | July 2026 | archived in August 2026 |
+| Licence | MIT | MIT | MIT | MIT in parts, the rest for research only |
+
+- **To win an event with a budget**, take ctf-agent: the strongest paid models solve hard challenges that free ones do not, and its
+  container has more tools ready (SageMath, angr, cado-nfs).
+- **To test a whole machine or network**, take PentestGPT: it goes from looking around to a report. AGX solves challenges, not whole networks.
+- **To spend nothing, or to keep everything on your computer**, AGX is made for that. It also proves each flag and keeps the script.
 
 ## What leaves your computer
 

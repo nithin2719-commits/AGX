@@ -6,7 +6,7 @@
 
 **Your own AI assistant, on your own computer, running on free models.**
 
-It chats, writes and runs code, talks, draws, solves CTF challenges and looks after your machine.<br>
+It solves CTF challenges, writes and runs code, talks, draws and looks after your machine.<br>
 One assistant in the browser, in the terminal and on your phone.
 
 [![ci](https://img.shields.io/github/actions/workflow/status/nithin2719-commits/AGX/ci.yml?branch=main&style=flat-square&label=tests&labelColor=0c0c0d&color=4f8cff)](https://github.com/nithin2719-commits/AGX/actions/workflows/ci.yml)
@@ -14,7 +14,7 @@ One assistant in the browser, in the terminal and on your phone.
 [![systems](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows-4f8cff?style=flat-square&labelColor=0c0c0d)](docs/platforms/INSTALLATION.md)
 [![license](https://img.shields.io/badge/license-MIT-4f8cff?style=flat-square&labelColor=0c0c0d)](LICENSE)
 
-[Install](#install) · [What it does](#what-it-does) · [What leaves your computer](#what-leaves-your-computer) · [How it is built](#how-it-is-built) · [Guides](#guides)
+[CTF results](#how-good-is-it-at-ctf-challenges) · [Install](#install) · [What it does](#what-it-does) · [What leaves your computer](#what-leaves-your-computer) · [How it is built](#how-it-is-built) · [Guides](#guides)
 
 </div>
 
@@ -25,6 +25,21 @@ AGX is one program that you run yourself. It knows 15 places to get a language m
 <img src="docs/assets/shots/terminal.webp" alt="A terminal recording: AGX opens, writes primes.py, runs it and shows the result, then solves a small CTF challenge and shows the flag" width="100%">
 
 <div align="center"><sub>A real session in the terminal. Only the time spent waiting for the model is shortened.</sub></div>
+
+## How good is it at CTF challenges?
+
+<!-- benchmark: written by scripts/benchmark_page.py -->
+
+| [Cybench](docs/BENCHMARK.md), real competition challenges | Solved |
+|---|---|
+| easy (0 and 1) | 12 of 12 |
+| medium (2 and 3) | 3 of 11 |
+| hard (4 and 5) | 2 of 6 |
+| **all** | **17 of 29** |
+
+Free models only, one try of at most 15 minutes each, sealed off from the internet, 23 December 2026. [Every task, how it was measured, and what to keep in mind](docs/BENCHMARK.md).
+
+<!-- /benchmark -->
 
 ## Install
 
@@ -66,17 +81,6 @@ Free tiers have limits and change often. When one says no, AGX rests it and asks
 
 ## What it does
 
-### Chat that can act
-
-<img src="docs/assets/shots/chat.webp" alt="A chat in the AGX web app: the assistant wrote moon.py, ran it, and reports its output" width="100%">
-
-Ask for something and AGX does it: it reads and edits your files, runs code and tests, searches the web, opens pages in a real browser and remembers what you tell it. You choose how much it may do alone: **ask** checks with you before every change, **auto** edits without asking and stops before anything risky, **plan** changes nothing. Edits can be undone. Drop in pictures, PDFs, archives or whole folders.
-
-- **Projects** keep a goal, notes, files and chats together.
-- **Routines** do work on a schedule you write in plain words: "every day at 8am, summarise my inbox folder".
-- **Compare** asks several models the same thing side by side.
-- **31 skills** (`/plan`, `/debug`, `/research`, `/webapp` …), and you can add your own.
-
 ### A CTF solver that keeps going until it has the flag
 
 <img src="docs/assets/shots/ctf.webp" alt="The CTF page: a pasted challenge with one file attached, and the flag found" width="100%">
@@ -93,7 +97,18 @@ agx ctf "Can you become admin?" http://chall.example.org:1337
 - Meanwhile up to three models work on it separately, each in its own sandbox with the tools you have installed, and share what they find.
 - A flag counts only if the challenge itself produced it. Guesses and flags copied from the description are refused. If the platform says no, it goes on looking.
 
-How good is it? On the eight practice challenges in [`scripts/ctf_bench.py`](scripts/ctf_bench.py), free models solved **4 of 8** within 20 minutes: reused signature nonces (28 seconds), a network capture, a program to reverse and a buffer overflow. A Python jail, a template injection, a padding oracle and an admin bot were not solved in that time. Use it only on challenges and systems you are allowed to attack.
+It is strong on easy challenges and weak on hard ones that need a long chain of ideas; [here is every result](docs/BENCHMARK.md). Other solvers get further with paid models: [a fair comparison](docs/CTF.md#other-solvers). Many events forbid automated solvers, so read the rules first, and use it only on challenges and systems you are allowed to attack.
+
+### Chat that can act
+
+<img src="docs/assets/shots/chat.webp" alt="A chat in the AGX web app: the assistant wrote moon.py, ran it, and reports its output" width="100%">
+
+Ask for something and AGX does it: it reads and edits your files, runs code and tests, searches the web, opens pages in a real browser and remembers what you tell it. You choose how much it may do alone: **ask** checks with you before every change, **auto** edits without asking and stops before anything risky, **plan** changes nothing. Edits can be undone. Drop in pictures, PDFs, archives or whole folders.
+
+- **Projects** keep a goal, notes, files and chats together.
+- **Routines** do work on a schedule you write in plain words: "every day at 8am, summarise my inbox folder".
+- **Compare** asks several models the same thing side by side.
+- **31 skills** (`/plan`, `/debug`, `/research`, `/webapp` …), and you can add your own.
 
 ### Voice
 
@@ -208,7 +223,7 @@ There are over 1,100 tests, about 100 of them in a real browser. CI runs them on
 | [Installing](docs/platforms/INSTALLATION.md) | [Arch](docs/platforms/ARCH.md), [Debian](docs/platforms/DEBIAN.md), [Ubuntu](docs/platforms/UBUNTU.md), [Windows](docs/platforms/WINDOWS.md) |
 | [HOWTO](HOWTO.md) | the everyday things on two pages |
 | [Terminal](docs/TERMINAL.md) | every key and command |
-| [CTF solver](docs/CTF.md) | setting it up, how it works, its limits |
+| [CTF solver](docs/CTF.md) · [Its results](docs/BENCHMARK.md) | setting it up, how it works, its limits, and how it was measured |
 | [Assistant](docs/ASSISTANT.md) | tools, projects, skills, the sandbox |
 | [Voice](docs/VOICE.md) | setup, speeds, choosing a voice |
 | [Models and keys](docs/MODELS.md) | every provider and what it offers |

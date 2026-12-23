@@ -11,14 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The CTF sandbox had two ways out.** A hostile challenge could reach files and keys outside it. Both are closed, no challenge command runs without the sandbox any more, and small files can no longer unpack to gigabytes. Do not open challenges from people you do not trust with 4.3.0 or older.
 - **Code in the assistant's sandbox** no longer inherits AGX's keys through the environment.
 - **No other site can show the dashboard in a frame** (`X-Frame-Options`, `frame-ancestors`).
+- **Nobody is told to `pip install` somebody else's program any more**: a few messages and guides named the package "agx", which on PyPI is another product.
 - New: a [threat model](docs/THREAT-MODEL.md), what [free providers do with what you send](docs/PROVIDER-TERMS.md), attack tests for the dashboard, CodeQL and Scorecard in CI, and pinned actions.
 
 ### Added
 - **The CTF autopilot**: `agx ctf auto <address>` works through every challenge of an event on CTFd, overnight if you like. It hands in flags only if you say so.
 - **`ctfkit`**: about thirty tested attacks the solver's models can call instead of writing them from memory: padding oracles, CBC tokens, length extension, Mersenne Twister, RSA from scattered digits, biased ECDSA nonces, weak curves, AES-GCM with a nonce used twice, Python jails, template injection and more.
-- **A first look worth reading**: before any model is asked, archives are unpacked, programs decompiled from `main` on, and files, requests and streams pulled out of network captures.
+- **A first look worth reading**: before any model is asked, archives are unpacked, programs decompiled from `main` on, and files, requests and streams pulled out of network captures. Programs to break into are started, with their own loader if they bring one, and it is measured what breaks them.
 - **`agx demo`** solves a fresh challenge without a key or a model, to see that everything works.
-- **`scripts/cybench.py`** runs the solver on Cybench, a public benchmark, sealed off from the internet.
+- **A measured score**: [docs/BENCHMARK.md](docs/BENCHMARK.md) has every result on Cybench, a public benchmark of real challenges, with the failures, the raw data and the commands to repeat it (`scripts/cybench.py`, sealed off from the internet).
 - **Reminders**: "remind me tomorrow at 7pm to call the dentist", by typing, by voice or from the phone. One-time, weekly and monthly.
 - **`agx pc`**: this computer's readings and controls from the shell, with a time if you like (`agx pc shutdown 30m`, `agx pc cancel`).
 - **No key needed any more**: with nothing set up, chat, tools and the CTF solver use free models on Kilo's gateway (200 requests an hour, and they may keep what you send; the page says so). Your own keys and local models still come first.
@@ -34,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Free models are chosen by what they can do now**: catalogues are read from the providers, models that have disappeared are left out, and the limits each provider reports are respected.
 
 ### Fixed
+- **On Ubuntu 24.04 and newer no sandbox may start until it is allowed**, so neither code nor challenges ran, without a word why. The installer, `agx demo`, the solver and the assistant now say so, with the command that allows it.
+- **On Ubuntu 22.04, and wherever systemd does not answer** (WSL, containers), the CTF solver's sandbox ended as soon as it was started. Its memory limit is tried out before it is used now.
 - **The CTF solver gave up at once when no model could be reached**, although its standard attacks need none. They run now, and it says what is missing only if they find nothing.
 - **WhatsApp stopped hearing you**: when a message could not be read, the first request for a new copy failed and was never repeated, so it came back unreadable on every connection. It is asked for up to five times now, and AGX tells you when one is lost for good. The saved login can no longer be cut in half by a power cut.
 - **Locking the screen from the phone** started the lock screen inside the bot's own command, which ended with it. It is started on its own now, and "Locked" is said once the screen really is.
