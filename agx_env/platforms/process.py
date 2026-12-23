@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -108,6 +110,69 @@ def kill_tree(proc_or_pid: subprocess.Popen[Any] | int | None, *, timeout: float
         elif _wait_pid_exit(pid, wait_s):          # a bare pid gets the same grace period before SIGKILL
             return True
     return True
+
+
+OUTPUT_MAX = 16_000_000                       # bytes: nobody reads more, and what prints more rarely ends by itself
+
+
+def collect(proc: subprocess.Popen[bytes], timeout: float, data: bytes = b"", most: int = OUTPUT_MAX) -> tuple[bytes, bytes, str]:
+    """What `communicate` does, with a limit: (stdout, stderr, why it was stopped or ""). Without one, a menu whose input is
+    over asks again and again, and all of that piles up in AGX's memory: 1.4 GB in a second."""
+    pipes = [p for p in (proc.stdout, proc.stderr) if p is not None]
+    got = {p: bytearray() for p in pipes}
+    over = threading.Event()
+
+    def hear(pipe: Any) -> None:
+        try:
+            while piece := os.read(pipe.fileno(), 65536):
+                got[pipe] += piece
+                if len(got[pipe]) > most:
+                    over.set()
+                    return
+        except (OSError, ValueError):
+            pass
+
+    def feed() -> None:
+        try:
+            proc.stdin.write(data)  # type: ignore[union-attr]
+            proc.stdin.close()  # type: ignore[union-attr]
+        except (OSError, ValueError):
+            pass
+
+    ears = [threading.Thread(target=hear, args=(p,), daemon=True) for p in pipes]
+    for t in ears + ([threading.Thread(target=feed, daemon=True)] if proc.stdin is not None else []):
+        t.start()
+    end, ended = time.monotonic() + timeout, False
+    while not (ended or over.is_set()) and time.monotonic() < end:
+        busy = next((t for t in ears if t.is_alive()), None)
+        if busy:
+            busy.join(0.05)
+            continue
+        try:
+            proc.wait(max(0.01, end - time.monotonic()))
+            ended = True
+        except subprocess.TimeoutExpired:
+            pass
+    why = ""
+    if over.is_set():
+        why = (f"stopped: it printed more than {most // 1_000_000} MB. A program that asks for input gets none here and may ask "
+               "without end: give it the input, or cut its output with `| head`")
+    elif not ended:
+        why = f"stopped after {timeout:g} s"
+    if why:
+        kill_tree(proc, timeout=2.0)
+        for t in ears:                                         # what it had printed is kept
+            t.join(2.0)
+    for p, t in zip(pipes, ears):
+        if not t.is_alive():
+            p.close()
+    out, err = (bytes(got.get(p, b"")) for p in (proc.stdout, proc.stderr))
+    return out, err, why
+
+
+def plain(data: bytes) -> str:
+    """A program's output as text: any bytes, and one kind of line end."""
+    return re.sub(r"\r\n?", "\n", data.decode("utf-8", "replace"))
 
 
 def _posix_descendants(pid: int) -> list[int]:

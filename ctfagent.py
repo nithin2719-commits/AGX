@@ -225,6 +225,9 @@ class Box:
                        timeout=timeout, detach=detach)
         self.left = got.get("left") or []
         out = self.read(log)
+        if got.get("flood"):
+            out += ("\n[ended: it printed more than 64 MB. A program that asks for input gets none here and may ask without end: "
+                    "send it the input from a script, open it as a session, or cut its output with `| head`]")
         if got.get("gone") and not stopped() and not self.closed:
             try:
                 with open(os.path.join(self.own, "box.err"), "rb") as fh:

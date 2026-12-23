@@ -2,8 +2,9 @@
 the next: a server, a tunnel, cookies in /tmp, an open connection.
 
 One JSON request per line on stdin, one JSON answer per line on stdout:
-  {"id", "op": "run", "script", "log", "timeout", "detach"}      -> {"id", "rc", "left"}
-        rc is null when it was cut off (or, with detach, still runs); left: what it started that goes on running
+  {"id", "op": "run", "script", "log", "timeout", "detach"}      -> {"id", "rc", "left", "flood"}
+        rc is null when it was cut off (or, with detach, still runs); left: what it started that goes on running;
+        flood: it was ended because it printed too much
   {"id", "op": "open", "name", "target" | "command", "log"}      -> {"id", "text", "alive"}
   {"id", "op": "send", "name", "hex", "wait"}                    -> {"id", "text", "alive"}
   {"id", "op": "close", "name"}
@@ -20,6 +21,9 @@ import time
 
 QUIET = 0.4                  # seconds of silence after which an answer counts as complete
 MOST = 200_000               # characters of one answer
+LOG_MAX = 64_000_000         # bytes of one command's output: what prints more rarely ends by itself, and would fill the disk
+FLOOD = b"\n[ended: it printed more than 64 MB]\n"
+LOGS = {}                    # the logs something may still write to -> whether that was ended
 TALKS = {}
 _LOCK = threading.Lock()
 
@@ -61,8 +65,54 @@ def end(session):
         time.sleep(0.02)
 
 
+def writers(path):
+    """The processes that have this file open."""
+    file, out = os.stat(path), []
+    for pid in processes():
+        try:
+            if any(os.path.samestat(os.stat(f"/proc/{pid}/fd/{fd}"), file) for fd in os.listdir(f"/proc/{pid}/fd")):
+                out.append(pid)
+        except OSError:
+            continue
+    return out
+
+
+def cut(log):
+    """Ends everything that writes to this log when there is too much in it. Whether it was too much."""
+    try:
+        if os.path.getsize(log) <= LOG_MAX:
+            return False
+        for _ in range(5):
+            mine = writers(log)
+            for pid in mine:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:                        # it has just ended by itself
+                    pass
+            if not mine:
+                break
+            time.sleep(0.02)
+        os.truncate(log, LOG_MAX)
+        with open(log, "ab") as fh:
+            fh.write(FLOOD)
+        LOGS[log] = True
+        return True
+    except OSError:
+        return False
+
+
+def watch():
+    """Most often it is a menu whose input is over, asking again and again, perhaps in the background."""
+    while True:
+        time.sleep(0.2)
+        for log, ended in list(LOGS.items()):
+            if not ended:
+                cut(log)
+
+
 def run(r):
     before = processes()
+    LOGS[r["log"]] = False
     with open(r["log"], "ab") as log:
         # from a file and not with -c: `pkill -f server.py` must not find its own command line
         p = subprocess.Popen(["bash", r["script"]], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -76,7 +126,10 @@ def run(r):
     known = {s for s, _ in before.values()}               # a loop from earlier has new children all the time
     left = [] if rc is None else [f"{cmd[:120]} (pid {pid})" for pid, (s, cmd) in processes().items()
                                   if pid not in before and s not in known and cmd and not cmd.startswith("bash /work/.logs/")]
-    return {"rc": 128 - rc if rc is not None and rc < 0 else rc, "left": left[:6]}
+    flood = LOGS[r["log"]] or cut(r["log"])
+    if flood or not (left or r.get("detach")):
+        LOGS.pop(r["log"], None)
+    return {"rc": 128 - rc if rc is not None and rc < 0 else rc, "left": left[:6], "flood": flood}
 
 
 # ------------------------------------------------------------ conversations
@@ -119,6 +172,12 @@ class Talk:
             self.last = time.monotonic()
             self.log.write(got)
             self.log.flush()
+            if self.log.tell() > LOG_MAX:
+                self.log.write(FLOOD)
+                self.log.flush()
+                self.data += FLOOD
+                self.close()
+                break
         self.alive = False
         if self.pid:
             try:
@@ -241,6 +300,7 @@ def bridge(port, path=""):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=watch, daemon=True).start()
     for p in os.environ.get("CTF_PORTS", "").split():
         bridge(int(p))
     for line in sys.stdin:

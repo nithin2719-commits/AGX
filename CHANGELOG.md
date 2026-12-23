@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Free models are chosen by what they can do now**: catalogues are read from the providers, models that have disappeared are left out, and the limits each provider reports are respected.
 
 ### Fixed
+- **A program that prints without end** (a menu whose input is over asks again and again) could use up the memory or the disk: AGX collected all of it, and the CTF solver kept logs of up to 4 GB. It is stopped now, and the model is told what to do instead. Output that is no text no longer breaks running code.
 - **On Ubuntu 24.04 and newer no sandbox may start until it is allowed**, so neither code nor challenges ran, without a word why. The installer, `agx demo`, the solver and the assistant now say so, with the command that allows it.
 - **On Ubuntu 22.04, and wherever systemd does not answer** (WSL, containers), the CTF solver's sandbox ended as soon as it was started. Its memory limit is tried out before it is used now.
 - **The CTF solver gave up at once when no model could be reached**, although its standard attacks need none. They run now, and it says what is missing only if they find nothing.

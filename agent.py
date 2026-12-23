@@ -1166,7 +1166,7 @@ def is_safe_command(command):
 
 def run_command(command, root=None, timeout=120, sandbox=False):
     """Run a command inside an isolated workspace with scrubbed/minimal env and structured policy checks."""
-    from agx_env.platforms.process import kill_tree, popen_kwargs, shell_argv
+    from agx_env.platforms.process import collect, popen_kwargs, shell_argv
     from agx_env.platforms.sandbox import build_bwrap_argv, minimal_sandbox_env, scrub_command_env
 
     root = os.path.realpath(root or os.getcwd())
@@ -1206,17 +1206,9 @@ def run_command(command, root=None, timeout=120, sandbox=False):
         env=proc_env,
         **popen_kwargs(hide_window=True, new_group=True),
     )
-    try:
-        out, _ = proc.communicate(timeout=timeout)
-        code = proc.returncode
-    except subprocess.TimeoutExpired:
-        kill_tree(proc, timeout=2.0)
-        try:
-            out, _ = proc.communicate(timeout=2.0)
-        except Exception:
-            out = b""
-        code = None
-    text = out.decode("utf-8", "replace") if isinstance(out, bytes) else (out or "")
+    out, _, why = collect(proc, timeout)
+    code = None if why else proc.returncode
+    text = out.decode("utf-8", "replace")
     cut = len(text) > 20000
     if cut:                                        # the end usually holds the error
         text = text[:4000] + f"\n… {len(text) - 18000} characters left out …\n" + text[-14000:]
@@ -1230,8 +1222,8 @@ def run_command(command, root=None, timeout=120, sandbox=False):
         "truncated": cut,
         "sandboxed": use_bwrap,
     }
-    if code is None:
-        res["error"] = f"stopped after {timeout} s"
+    if why:
+        res["error"] = why
     return res
 
 
@@ -1407,6 +1399,7 @@ def lang_of(name):
 def _bwrap(work, cmd, stdin, timeout):
     """Run inside minimal bwrap namespace with --clearenv and no $HOME or host secret mounts. bwrap itself gets a
     minimal environment too: it is process 1 in there, and the code inside can read /proc/1/environ."""
+    from agx_env.platforms.process import collect, plain, popen_kwargs
     from agx_env.platforms.sandbox import build_bwrap_argv, minimal_sandbox_env
 
     args = build_bwrap_argv(
@@ -1420,17 +1413,15 @@ def _bwrap(work, cmd, stdin, timeout):
             "GOTOOLCHAIN": "local",
         },
     )
-    try:
-        r = subprocess.run(args, input=stdin or "", capture_output=True, text=True, timeout=timeout, env=minimal_sandbox_env(work))
-        return r.returncode, r.stdout, r.stderr
-    except subprocess.TimeoutExpired as e:
-        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        return 124, out, f"stopped after {timeout} s"
+    proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=minimal_sandbox_env(work),
+                            **popen_kwargs(new_group=True))
+    out, err, why = collect(proc, timeout, (stdin or "").encode("utf-8", "replace"))
+    return (124, plain(out), why) if why else (proc.returncode, plain(out), plain(err))
 
 
 def _win_job_run(work, cmd, stdin, timeout):
     """Run opt-in isolated Windows command inside Win32JobObject with scrubbed env."""
-    from agx_env.platforms.process import Win32JobObject, kill_tree, popen_kwargs
+    from agx_env.platforms.process import Win32JobObject, collect, plain, popen_kwargs
     from agx_env.platforms.sandbox import minimal_sandbox_env
 
     env = minimal_sandbox_env(work, extra={"GOCACHE": os.path.join(work, ".gocache"), "GOPATH": os.path.join(work, ".go")})
@@ -1442,17 +1433,12 @@ def _win_job_run(work, cmd, stdin, timeout):
             stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
             env=env,
             **popen_kwargs(hide_window=True, new_group=True),
         )
         job.assign_pid(proc.pid)
-        try:
-            so, se = proc.communicate(input=stdin or None, timeout=timeout)
-            return proc.returncode, so or "", se or ""
-        except subprocess.TimeoutExpired:
-            kill_tree(proc, timeout=2.0)
-            return 124, "", f"stopped after {timeout} s"
+        out, err, why = collect(proc, timeout, (stdin or "").encode("utf-8", "replace"))
+        return (124, plain(out), why) if why else (proc.returncode, plain(out), plain(err))
     finally:
         job.close()
 

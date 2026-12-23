@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -80,6 +82,27 @@ class TestCrossPlatformAdapters(unittest.TestCase):
 
             caps = sandbox.sandbox_capabilities()
             self.assertIn("os_namespace_sandbox", caps)
+
+    def test_a_program_that_prints_without_end_is_stopped(self):
+        """A menu whose input is over asks again and again: all of that piled up in memory, 1.4 GB in a second."""
+        def start(code, **more):
+            return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, **more,
+                                    **process.popen_kwargs())
+        begun = time.monotonic()
+        for stream in ("stdout", "stderr"):
+            p = start(f"import sys\nwhile True: sys.{stream}.write('Invalid choice!' * 500)")
+            out, err, why = process.collect(p, 60, most=2_000_000)
+            self.assertIn("printed more than 2 MB", why)
+            self.assertIsNotNone(p.poll())
+            self.assertLess(len(out + err), 2_200_000)
+            self.assertTrue((out or err).startswith(b"Invalid choice!"))
+        self.assertLess(time.monotonic() - begun, 30)
+        out, err, why = process.collect(start("import sys; d = sys.stdin.read(); print(len(d), d[-3:]); sys.exit(3)", stdin=subprocess.PIPE),
+                                        30, b"x" * 300_000 + b"end")
+        self.assertEqual((process.plain(out), process.plain(err), why), ("300003 end\n", "", ""))
+        out, err, why = process.collect(start("import time; print('first', flush=True); time.sleep(60)"), 1.5)
+        self.assertEqual((process.plain(out), why), ("first\n", "stopped after 1.5 s"))
+        self.assertEqual(process.plain(b"a\r\nb\rc\xff"), "a\nb\nc\ufffd")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "bubblewrap exists only on Linux")
     def test_a_sandbox_that_may_not_start_says_what_to_do(self):

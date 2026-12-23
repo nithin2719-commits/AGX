@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -127,6 +128,27 @@ class Escape(unittest.TestCase):
         s = ctfagent.Solve(run, lanes=2)
         s.task = "t"
         return run, s
+
+    def test_a_program_that_prints_without_end_does_not_fill_the_disk(self):
+        """One menu whose input was over wrote 4 GB into its log, and it was in the background, where nobody looked."""
+        b, logs = self.box(), os.path.join(self.tmp, "w", ".logs")
+        begun = time.monotonic()
+        rc, out, _ = b.run("yes 'Invalid choice!'", 60)
+        self.assertEqual(rc, 137)
+        self.assertTrue(out.startswith("Invalid choice!"))
+        self.assertIn("printed more than 64 MB", out[-300:])
+        b.background("(while true; do echo again; done) & setsid yes far & sleep 300")
+        b.run("sleep 300 > /dev/null &")                                                # what prints nothing goes on
+        got, _ = b.session("open", "menu", command="yes session")
+        while time.monotonic() - begun < 40:
+            left = b.run("ps -eo args")[1]
+            if "yes" not in left and not b.session("send", "menu", wait=0.1)[0]["alive"]:
+                break
+            time.sleep(0.3)
+        self.assertNotIn("yes", left)
+        self.assertIn("sleep 300", left)
+        self.assertLess(time.monotonic() - begun, 40)
+        self.assertLess(max(os.path.getsize(os.path.join(logs, f)) for f in os.listdir(logs)), 66_000_000)
 
     def test_the_models_own_scripts_and_files(self):
         run, s = self.lanes()

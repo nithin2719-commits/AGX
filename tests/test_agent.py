@@ -526,6 +526,15 @@ class TestSystemPrompt(unittest.TestCase):
 )
 class TestRunCode(unittest.TestCase):
 
+    def test_endless_output_and_bytes_that_are_no_text(self):
+        t = time.time()
+        r = agent.run_code("bash", "yes 'Invalid choice!'")
+        self.assertIn("printed more than 16 MB", r["stderr"])
+        self.assertIn("Invalid choice!", r["stdout"])
+        self.assertLess(time.time() - t, 10)
+        r = agent.run_code("python", "import sys; sys.stdout.buffer.write(bytes([255, 254]) + b' fine')")      # this was a crash
+        self.assertEqual((r["exit"], r["stdout"]), (0, "\ufffd\ufffd fine"))
+
     def test_python_hello_world(self):
         result = agent.run_code("python", "print('hello world')")
         self.assertEqual(result["exit"], 0)

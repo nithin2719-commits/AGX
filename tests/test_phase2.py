@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -239,13 +240,11 @@ class TestKnowledgeAndTrendsAndCrews(unittest.TestCase):
         self.assertEqual(visited, ["Node: BNode", "Node: CNode"])
 
     def test_run_command_bwrap_and_chroma_boost(self):
-        fake_proc = mock.MagicMock()
-        fake_proc.communicate.return_value = (b"sandboxed-ok\n", None)
-        fake_proc.returncode = 0
+        proc = subprocess.Popen([sys.executable, "-c", "print('sandboxed-ok')"], stdout=subprocess.PIPE)
         with mock.patch("agent.shutil.which", return_value="/usr/bin/bwrap"), \
-             mock.patch("agent.subprocess.Popen", return_value=fake_proc) as popen:
+             mock.patch("agent.subprocess.Popen", return_value=proc) as popen:
             res = agent.run_command("echo hi", root=self.tmp, sandbox=True)
-        self.assertEqual(res["exit"], 0)
+        self.assertEqual((res["exit"], res["stdout"].strip()), (0, "sandboxed-ok"))
         self.assertTrue(res.get("sandboxed"))
         argv = popen.call_args[0][0]
         self.assertEqual(argv[0], "bwrap")

@@ -9,7 +9,7 @@ import sys
 import tempfile
 from typing import Any
 
-from agx_env.platforms.process import kill_tree, popen_kwargs, shell_argv
+from agx_env.platforms.process import collect, plain, popen_kwargs, shell_argv
 from agx_env.platforms.session import SESSION_VARS, session_env
 
 
@@ -246,36 +246,13 @@ def run_sandboxed_command(
             stdin=subprocess.PIPE if stdin_data else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            errors="replace",             # commands print binary too
             env=minimal_sandbox_env(cwd),
             **popen_kwargs(hide_window=True, new_group=True),
         )
-        try:
-            out, err = proc.communicate(input=stdin_data or None, timeout=max(1, int(timeout)))
-            return {
-                "ok": proc.returncode == 0,
-                "returncode": proc.returncode,
-                "stdout": (out or "")[:20000],
-                "stderr": (err or "")[:8000],
-                "sandboxed": sandboxed,
-                "backend": backend,
-            }
-        except subprocess.TimeoutExpired:
-            kill_tree(proc)
-            try:                          # keep what it printed before the limit
-                out, err = proc.communicate(timeout=3)
-            except Exception:
-                out, err = "", ""
-            return {
-                "ok": False,
-                "returncode": -1,
-                "stdout": (out or "")[:20000],
-                "stderr": (err or "")[:7900] + f"timed out after {timeout}s",
-                "sandboxed": sandboxed,
-                "backend": backend,
-                "timed_out": True,
-            }
+        out, err, why = collect(proc, max(1, int(timeout)), (stdin_data or "").encode("utf-8", "replace"))
+        res = {"ok": not why and proc.returncode == 0, "returncode": -1 if why else proc.returncode,
+               "stdout": plain(out)[:20000], "stderr": plain(err)[:7700] + why, "sandboxed": sandboxed, "backend": backend}
+        return dict(res, timed_out=True) if why else res
     finally:
         if created_tmp is not None:
             created_tmp.cleanup()
