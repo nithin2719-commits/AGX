@@ -20,7 +20,9 @@ CODE = "def greet(name):\n    # say hi <b>\n    return \"hi \" + name + str(3)\n
 
 
 def non_system(req):
-    return [m for m in req["messages"] if m["role"] != "system"]
+    """What was typed and answered: no instructions, and not the note (the clock and such) in front of the newest message."""
+    return [dict(m, content=m["content"].split("</context>\n\n", 1)[-1]) if isinstance(m.get("content"), str) else m
+            for m in req["messages"] if m["role"] != "system"]
 
 
 @unittest.skipIf(NO_BROWSER, "needs Playwright and Chromium")

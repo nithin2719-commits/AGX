@@ -65,13 +65,41 @@ class RecentChats(DashboardCase):
         pg = self.page(still=True)
         self.opened(pg)
         pg.wait_for_selector("#gauges:not([hidden]) .st[data-k='cpu'] b")
-        self.assertEqual(pg.locator("#greet .dcard, #greet .qacts, #greet .gauge, #greet button").count(), 0,
+        self.assertEqual(pg.locator("#greet .dcard, #greet .qacts, #greet .gauge, #greet button:not([data-do=openKeys])").count(), 0,
                          "the home grew cards, dials or buttons again")
         self.assertGreaterEqual(pg.locator("#gauges .st").count(), 5)
         self.assertEqual(pg.locator("#chatperm").count(), 0)             # the mode is said once, in the chat box
         self.assertTrue(pg.locator("#view-chat .vb-new").is_hidden())    # a new chat is already open
         pg.click("#gauges")
         pg.wait_for_function("location.hash === '#/computer'")
+
+    def test_the_time_the_picture_and_the_chat_box_share_one_middle_line(self):
+        """At every size, with the bar open, folded or away: the middle of the time, of the box and of the wallpaper is the
+        middle of the page, the time stands a little over half way up, and nothing overlaps or runs out."""
+        at = """() => { const r = s => document.querySelector(s).getBoundingClientRect(), mid = b => b.x + b.width / 2, v = r('#view-chat'), c = r('#hclock'), box = r('.composer'), wall = document.querySelector('#wall');
+            const words = [...document.querySelectorAll('.deck-top > *, #gauges, #deckrecent')].filter(e => e.offsetParent && e.getBoundingClientRect().height).map(e => e.getBoundingClientRect());
+            const cs = getComputedStyle(wall);
+            return {time: mid(c) - mid(v), box: mid(box) - mid(v), picture: (parseFloat(cs.left) + parseFloat(cs.width) / 2) - mid(v), up: (c.y + c.height / 2 - v.y) / v.height, top: words[0].top - v.top,
+                    apart: Math.min(...words.slice(1).map((b, i) => b.top - words[i].bottom)), clear: box.top - Math.max(...words.map(b => b.bottom)), below: v.bottom - box.bottom}; }"""
+        for width, height, folded, up in ((1516, 794, False, .42), (1516, 794, True, .42), (1920, 1080, True, .42), (2560, 1440, False, .42), (1100, 700, False, .42), (759, 396, False, .42), (753, 391, True, .42),
+                                          (372, 391, False, None), (1000, 460, False, None), (390, 844, False, None)):
+            pg = self.page(width, height, still=True)
+            self.opened(pg)
+            pg.wait_for_selector("#gauges .st", state="attached")
+            if folded:
+                pg.evaluate("document.body.classList.add('side-closed')")
+                pg.wait_for_timeout(500)
+            got = pg.evaluate(at)
+            where = f"{width}x{height}{' folded' if folded else ''}: {got}"
+            for what in ("time", "box") + (("picture",) if width >= 700 else ()):
+                self.assertLess(abs(got[what]), 4.1 if what == "picture" else 1.1, f"{what} is off the middle, {where}")
+            if up:
+                self.assertLess(abs(got["up"] - up), .035, where)
+            self.assertGreaterEqual(got["top"], 0, where)              # nothing runs out at the top, into the next line or into the chat box
+            self.assertGreaterEqual(got["apart"], 0, where)
+            self.assertGreaterEqual(got["clear"], 0, where)
+            self.assertGreaterEqual(got["below"], 10, where)
+            pg.context.close()
 
     def test_a_run_of_chats_with_one_name_is_one_row_and_search_lists_each(self):
         pg = self.page(still=True)

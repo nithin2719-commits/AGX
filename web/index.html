@@ -224,13 +224,11 @@ try {
       <div class="chat-scroll" id="chatscroll">
         <div class="greet deck" id="greet">
           <div class="deck-top">
-            <p class="deck-clock" aria-label="Time"><b id="hclock">--:--</b><span id="hsec"></span></p>
-            <div class="deck-hi">
-              <p class="deck-date" id="hdate"></p>
-              <h1 id="greeth">Good evening</h1>
-              <p id="greetp"></p>
-              <p class="deck-wx" id="hwx" hidden></p>
-            </div>
+            <p class="deck-date" id="hdate"></p>
+            <p class="deck-clock" aria-label="Time"><b id="hclock">--:--</b><span id="hsec"></span><i class="deck-ruler" aria-hidden="true"></i></p>
+            <h1 id="greeth">Good evening</h1>
+            <p class="deck-sub" id="greetp"></p>
+            <p class="deck-wx" id="hwx"></p>
           </div>
           <a class="deck-stats" id="gauges" href="#/computer" title="Open Computer" hidden></a>
           <nav class="deck-recent" id="deckrecent" aria-label="Recent chats" hidden></nav>
@@ -343,7 +341,6 @@ try {
         <div class="crew-actions" role="group" aria-label="Whole team">
           <button class="btn primary" data-act="cycle"><svg class="i"><use href="#i-cycle"/></svg>Auto cycle</button>
           <button class="btn" data-act="team"><svg class="i"><use href="#i-play"/></svg>Run team</button>
-          <a class="btn" href="/office" target="_blank" rel="noopener"><svg class="i"><use href="#i-grid"/></svg>Pixel office</a>
           <button class="btn" data-do="openAdd"><svg class="i"><use href="#i-plus"/></svg>Add repo</button>
           <button class="btn" data-do="openModels"><svg class="i"><use href="#i-sliders"/></svg>Agent models</button>
           <span class="grow"></span>

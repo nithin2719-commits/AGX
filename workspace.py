@@ -15,6 +15,7 @@ import base64, binascii, json, os, queue, re, secrets, sys, threading, time
 
 import images
 import providers
+from agx_env.platforms.session import POWER, call_off, later, lock_screen, power_question, session_env
 from providers import PROVIDERS, RECOMMEND, TIERS, ProviderError
 
 CONFIG = providers.CONFIG
@@ -216,7 +217,7 @@ def _resolve(body):
 # code need the user in the loop (agx asks; the web runs code only on a click);
 # a project's own folder, under state/projects, is the one place it may read.
 WEB_TOOLS = ("web_search", "read_url", "browser", "run_code", "run_command", "remember", "use_skill",
-             "search_chats", "delegate", "make_skill", "todo", "mcp", "computer", "trend_watch", "crew_run")
+             "search_chats", "delegate", "make_skill", "todo", "mcp", "computer", "trend_watch", "crew_run", "remind", "draw")
 ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing waiting for the page's answer
 ASK_SECONDS = 600
 WEB_STEPS = 36               # tool steps per message: complex coding/browser tasks need headroom
@@ -269,9 +270,8 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
             act = str(args.get("action") or "")
             base_act = act.split()[0].lower() if act else ""
             q.put({"ask": {"aid": aid, "site": "this computer", "label": act,
-                           "question": {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
-                                        "poweroff": "Shut the computer down?", "launch": "Launch this application?",
-                                        "type_text": "Type text into the active window?", "press_key": "Press a key on the desktop?",
+                           "question": power_question(args) if base_act in POWER else
+                                       {"launch": "Launch this application?", "type_text": "Type text into the active window?", "press_key": "Press a key on the desktop?",
                                         "clipboard_set": "Set clipboard contents?"}.get(base_act, f"Allow desktop action {base_act or 'operation'}?"),
                            "said": security.redact_secrets(act)[:400] if base_act in ("launch", "type_text", "clipboard_set") else "", "submit": False}})
         elif kind == "mcp":
@@ -329,7 +329,7 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
 
     def work():
         try:
-            kw = {"mode": "plan"} if mode == "plan" else {}
+            kw = {"plain": True, **({"mode": "plan"} if mode == "plan" else {})}
             if voice_mode:
                 kw["quick"] = True                # spoken: the models that begin answering soonest
             if system:
@@ -370,8 +370,8 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
                                      **({"media": res["media"]} if isinstance(res, dict) and res.get("media") else {})}}
             elif kind == "done":
                 yield {"done": True}
-            elif kind == "error":
-                yield {"error": val}
+            elif kind in ("status", "note", "error"):
+                yield {kind: val}
     finally:                                     # the page went away or the reply ended: nobody is asked any more
         stop.set()
         for box in mine:
@@ -520,7 +520,7 @@ def chat_stream(body):
         msgs.insert(1, {"role": "system", "content": f"Follow the '{skill}' skill for this request:\n{sk['body']}"})
     proj = agent.get_project(str(body.get("project") or "")) if body.get("project") else None
     if body.get("tools", True) and not body.get("image") and not body.get("model") and not body.get("task") \
-            and agent.tool_models():
+            and agent.has_tools():
         convo = [m for m in msgs if not (m["role"] == "system" and m["content"] == SYSTEM)]
         # In a project the assistant also reads its folder (only that folder)
         # and keeps its notes; agent.run adds the project's brief.
@@ -540,28 +540,12 @@ def chat_stream(body):
             yield {"delta": val}
         elif kind == "done":
             yield {"done": True}
-        elif kind == "error":
-            yield {"error": val}
+        elif kind in ("note", "error"):
+            yield {kind: val}
 
 
 # ------------------------------------------------------------------ compare
 COMPARE_MAX = 4
-
-
-def _short_err(e):
-    """A provider error in a few plain words, for a compare column."""
-    s = str(e).lower()
-    if "402" in s or "credit" in s:
-        return "out of free credits on this tier"
-    if "429" in s or "rate" in s:
-        return "rate limited right now"
-    if "404" in s or "410" in s:
-        return "model not available"
-    if "timed out" in s or "timeout" in s:
-        return "took too long to start"
-    if "403" in s:
-        return "the key was refused"
-    return str(e)[:90]
 
 
 def _compare_models(body):
@@ -632,7 +616,7 @@ def compare_stream(body):
             except Exception as e:
                 if text:                             # failed mid-answer: stop, keep what came
                     break
-                q.put({"col": i, "note": _short_err(e)})
+                q.put({"col": i, "note": providers.short_error(e)})
                 continue
             if text.strip():
                 break
@@ -1019,6 +1003,8 @@ def _routines():
 def _routine_card(R, rec):
     return {"slug": rec["slug"], "name": rec["name"], "schedule": R.describe(rec["schedule"]),
             "manual": rec["schedule"].get("kind") == "manual", "prompt": rec.get("prompt", ""),
+            "reminder": bool(rec.get("say")), "passed": rec["schedule"].get("kind") == "once" and not rec.get("enabled", True)
+            and rec["schedule"]["at"] <= time.time(),
             "project": rec.get("project"), "enabled": rec.get("enabled", True), "next_run": rec.get("next_run"),
             "last_run": rec.get("last_run"), "last_status": rec.get("last_status"), "runs": rec.get("runs", 0),
             "running": R.running(rec["slug"])}
@@ -1032,20 +1018,24 @@ def routines_list(body):
 
 
 def routine_parse(body):
-    """What a schedule means, as the user types it."""
+    """What a schedule means, as the user types it (slug: of the routine being edited)."""
     R = _routines()
+    text, rec = str(body.get("schedule") or ""), R.get(str(body.get("slug") or ""))
     try:
-        s = R.parse_schedule(str(body.get("schedule") or ""))
+        same = rec and text.strip() == R.describe(rec["schedule"])
+        say = bool(rec and rec.get("say"))
+        s = rec["schedule"] if same else R.parse_schedule(text, once=say, least=R.REMIND_MINUTES if say else R.MIN_MINUTES)
     except ValueError as e:
         return {"ok": False, "msg": str(e)}
-    return {"ok": True, "schedule": R.describe(s), "next_run": R.next_run(s)}
+    nxt = R.next_run(s)
+    return {"ok": True, "schedule": R.describe(s), "next_run": nxt, "passed": s["kind"] == "once" and not nxt}
 
 
 def routine_save(body):
     R = _routines()
     try:
         rec = R.add(str(body.get("name") or ""), str(body.get("schedule") or ""), str(body.get("prompt") or ""),
-                    str(body.get("project") or "") or None)
+                    str(body.get("project") or "") or None, key=str(body.get("slug") or "") or None)
     except ValueError as e:
         return {"ok": False, "msg": str(e)}
     if body.get("enabled") is False:
@@ -1054,7 +1044,10 @@ def routine_save(body):
 
 
 def routine_toggle(body):
-    ok = _routines().set_enabled(str(body.get("slug") or ""), bool(body.get("on")))
+    try:
+        ok = _routines().set_enabled(str(body.get("slug") or ""), bool(body.get("on")))
+    except ValueError as e:
+        return {"ok": False, "msg": str(e)}
     return {"ok": ok, "msg": "" if ok else "no such routine"}
 
 
@@ -1125,6 +1118,16 @@ def _read(path, default=""):
             return f.read().strip()
     except OSError:
         return default
+
+
+def memory_hogs(n=6):
+    """The programs that hold the most memory, all processes of one counted together: ["firefox 3.1 GB", …]."""
+    use = {}
+    for line in _run(["ps", "-eo", "rss=,comm="]).splitlines():
+        kb, _, name = line.strip().partition(" ")
+        if kb.isdigit():
+            use[name.strip()] = use.get(name.strip(), 0) + int(kb)
+    return [f"{name} {kb / 1e6:.1f} GB" for name, kb in sorted(use.items(), key=lambda r: -r[1])[:n] if kb > 5e4]
 
 
 def _cpu_pct():
@@ -1238,7 +1241,7 @@ def computer_state(body=None):
     up = float((_read("/proc/uptime", "0").split() or ["0"])[0])
     name = re.search(r'^PRETTY_NAME="?([^"\n]+)', _read("/etc/os-release"), re.M)
     return {"ok": True, "host": os.uname().nodename, "os": name.group(1) if name else "Linux",
-            "desktop": os.environ.get("XDG_CURRENT_DESKTOP") or ("Hyprland" if sh.which("hyprctl") else ""),
+            "desktop": session_env().get("XDG_CURRENT_DESKTOP") or ("Hyprland" if sh.which("hyprctl") else ""),
             "uptime": int(up), "load": _read("/proc/loadavg").split()[:3], "cpu": _cpu_pct(), "cores": os.cpu_count(),
             "mem": {"used": mem.get("MemTotal", 0) - mem.get("MemAvailable", 0), "total": mem.get("MemTotal", 0)},
             "disk": {"used": du.used, "total": du.total, "free": du.free}, "battery": _battery(), "temp": temp,
@@ -1250,12 +1253,13 @@ def computer_state(body=None):
 
 
 COMPUTER_OPS = {
-    "lock": ["loginctl", "lock-session"],
     "sleep": ["systemctl", "suspend"],
     "reboot": ["systemctl", "reboot"],
     "poweroff": ["systemctl", "poweroff"],
     "mute": ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
     "play": ["playerctl", "play-pause"],
+    "pause": ["playerctl", "pause"],
+    "resume": ["playerctl", "play"],
     "next": ["playerctl", "next"],
     "prev": ["playerctl", "previous"],
 }
@@ -1272,7 +1276,8 @@ def computer_do(body):
     body = dict(body or {})
     actor = str(body.pop("_actor", "") or "user")[:40]
     op = str(body.get("op") or "")[:40]
-    detail = {"op": op, "value": body.get("value"), "step": body.get("step")}
+    detail = {k: body.get(k) for k in ("value", "step", "after") if k != "after" or body.get(k)}
+    detail["op"] = op
     risk = "high" if op in _POWER_OPS else "low"
     try:
         import security
@@ -1296,6 +1301,9 @@ def _computer_do(body):
     are fixed, so nothing the page sends becomes shell text."""
     import subprocess
     op = str(body.get("op") or "")
+    if body.get("after") and op in _POWER_OPS:
+        ok, said = later(op, int(body["after"]))
+        return {"ok": ok, "msg": said}
     if op == "shot":
         import wabot
         path, err = wabot.desktop_screenshot()
@@ -1326,14 +1334,22 @@ def _computer_do(body):
         except (OSError, subprocess.TimeoutExpired) as e:
             return {"ok": False, "msg": str(e)[:200]}
 
-    if op == "volume" and body.get("step"):        # the home screen's - / + buttons
-        step = max(-25, min(25, int(body.get("step") or 0)))
+    if op == "lock":
+        ok, said = lock_screen()
+        return {"ok": ok, "msg": said}
+    if op == "cancel":
+        ok, said = call_off()
+        return {"ok": ok, "msg": said}
+    if op == "mute" and body.get("value") is not None:       # said in words: on or off, not "the other way round"
+        args = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if body["value"] else "0"]
+    elif op == "volume" and body.get("step"):      # the home screen's - / + buttons
+        step = max(-100, min(100, int(body.get("step") or 0)))
         args = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{abs(step)}%{'+' if step > 0 else '-'}"]
     elif op == "volume":
         pct = max(0, min(100, int(body.get("value") or 0)))
         args = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{pct}%"]
     elif op == "brightness" and body.get("step"):
-        step = max(-25, min(25, int(body.get("step") or 0)))
+        step = max(-100, min(100, int(body.get("step") or 0)))
         args = ["brightnessctl", "-q", "-n1", "set", f"{abs(step)}%{'+' if step > 0 else '-'}"]
     elif op == "brightness":
         pct = max(1, min(100, int(body.get("value") or 1)))
@@ -1343,13 +1359,12 @@ def _computer_do(body):
     else:
         return {"ok": False, "msg": f"unknown control {op!r}"}
     try:
-        r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, env=session_env())
     except (OSError, subprocess.TimeoutExpired) as e:
         return {"ok": False, "msg": str(e)[:200]}
     if r.returncode:
         return {"ok": False, "msg": (r.stderr or r.stdout or f"exit {r.returncode}").strip()[:200]}
-    return {"ok": True, "msg": {"lock": "Locked", "sleep": "Going to sleep", "reboot": "Restarting",
-                                "poweroff": "Shutting down"}.get(op, "")}
+    return {"ok": True, "msg": {"sleep": "Going to sleep", "reboot": "Restarting", "poweroff": "Shutting down"}.get(op, "")}
 
 
 # ------------------------------------------------------------------ the desktop's wallpaper (the glass look)
@@ -2201,6 +2216,7 @@ VOICE_TOOLS_FOR = (                              # and these when the words call
     (r"\brun\b|command|terminal|\bgit\b|commit|\btests?\b|\bbuild\b|install|update|script|files?\b|folder|process|service|download",
      ("run_command", "run_code")),
     (r"\bcode\b|program|python|calculat|comput|plot|convert", ("run_code",)),
+    (r"remind|don'?t let me forget|\balarm|\btimer|wake me", ("remind",)),
     (r"project|\brepo|\bbug|\bfix|implement|refactor|review|research|compare|\bplan\b|report|skill|crew|agents?\b|trend|news",
      ("use_skill", "delegate", "todo", "trend_watch", "crew_run")),
 )
@@ -2256,7 +2272,8 @@ def _voice_control(args, perm_mode):
         if now is None:
             return None
         a["value"] = max(0 if a["action"] == "volume" else 5, min(100, int(now) + step))
-    r = agent.computer(a, approve=lambda kind, x: voice._voice_approve(kind, x, perm_mode=perm_mode))
+    r = agent.computer(a, approve=lambda kind, x: x.get("action") == "lock" and perm_mode == "auto"      # your own words, and harmless
+                       or voice._voice_approve(kind, x, perm_mode=perm_mode))
     if not isinstance(r, dict) or r.get("error") or r.get("ok") is False:
         return None
     _FACTS["at"] = 0.0

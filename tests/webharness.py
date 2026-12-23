@@ -91,6 +91,9 @@ class DashboardCase(unittest.TestCase):
                                        reduced_motion="reduce" if still else "no-preference", **context)
         self.addCleanup(ctx.close)
         pg = ctx.new_page()
+        if still:            # a message is not laid out until it is first painted, and reads as empty until then: a busy computer is late
+            pg.add_init_script("""addEventListener('DOMContentLoaded', () => { const s = new CSSStyleSheet();
+                s.replaceSync('#wslog > * { content-visibility: visible !important }'); document.adoptedStyleSheets.push(s); })""")
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         self.addCleanup(lambda: self.assertEqual(errors, [], "errors on the page"))

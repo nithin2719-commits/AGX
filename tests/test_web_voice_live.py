@@ -76,7 +76,7 @@ class LiveCall(DashboardCase):
         self.assertEqual(turns[0]["text"], "What is the weather like today?")
         self.assertNotIn("audio_b64", turns[0], "written out during the pause, so not sent and recognised again")
         self.assertIn("What is the weather", pg.text_content("#lv-user"))
-        self.assertRegex(pg.inner_text("#lv-meta"), r"answered in \d+\.\d s")
+        pg.wait_for_function("/answered in \\d+\\.\\d s/.test($('#lv-meta').textContent)", timeout=4000)    # when the sound starts
         lit = "document.querySelectorAll('#lv-caption .on').length"
         pg.wait_for_function(f"{lit} >= 2", timeout=4000)
         self.assertLess(pg.evaluate(lit), len(answer.split()), "the words light up one after another")

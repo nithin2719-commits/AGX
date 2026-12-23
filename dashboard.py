@@ -621,7 +621,8 @@ def _probe_providers():
         return {"status": cached["status"], "detail": cached["detail"], "ready": len(cached["ready_providers"])}
     import providers as _prov
 
-    st_prov = _prov.status() if hasattr(_prov, "status") else {}
+    with _prov.dont_wait():
+        st_prov = _prov.status()
     summary = _summarize_provider_health(st_prov)
     return {"status": summary["status"], "detail": summary["detail"], "ready": len(summary["ready_providers"])}
 
@@ -642,7 +643,8 @@ def _dashboard_health():
     from agx_env.core.lifecycle import LIFECYCLE
 
     _ensure_health_probes()
-    st_prov = _prov.status() if hasattr(_prov, "status") else {}
+    with _prov.dont_wait():
+        st_prov = _prov.status()
     summary = _summarize_provider_health(st_prov)
     _LAST_PROV_SNAPSHOT.summary = summary
     try:
@@ -1523,16 +1525,6 @@ class H(http.server.BaseHTTPRequestHandler):
             self._send((read(f) if f and os.path.exists(f)
                         else "No graph report yet - press GRAPH first.").encode(),
                        "text/plain; charset=utf-8")
-        elif u.path == "/office":
-            # pixel-agents mints a new token each start; pull it from its log.
-            url = "http://127.0.0.1:8790/"
-            m = re.findall(r"http://127\.0\.0\.1:\d+/\?token=[0-9a-f-]+",
-                           read(os.path.join(LOGDIR, "pixel-agents.log"), 60000))
-            if m:
-                url = m[-1]
-            self.send_response(302)
-            self.send_header("Location", url)
-            self.end_headers()
         elif u.path in STATIC:
             body, ok = web_asset(u.path[1:])
             self._send(body.encode(), STATIC[u.path] if ok else "text/html; charset=utf-8", 200 if ok else 503)

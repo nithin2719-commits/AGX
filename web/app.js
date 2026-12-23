@@ -1288,11 +1288,11 @@ function genHTML(m, i) {
 // The line a reply shows before its first word: a morphing X, a verb with a
 // light running through it, the model once known, and the seconds so far.
 function thinkHTML(m) {
-  return `<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim" data-verb>${esc(VERB[0])}…</span>
+  return `<div class="think"><span class="xspin" aria-hidden="true"></span><span class="shim"${m.status ? '' : ' data-verb'}>${esc(m.status || VERB[0])}…</span>
     <small>${m.model ? esc(viaRef(m.model)) + ' · ' : ''}<span data-t0="${m.t0 || Date.now()}">0</span>s · Esc to stop</small></div>`;
 }
 const TOOL_ICON = {web_search: 'search', read_url: 'ext', browser: 'globe', remember: 'ai', use_skill: 'file', run_code: 'play',
-  computer: 'monitor'};
+  computer: 'monitor', draw: 'image'};
 function toolLabel(t) {
   const a = t.args || {};
   if (t.name === 'browser') {
@@ -1306,9 +1306,12 @@ function toolLabel(t) {
   if (t.name === 'read_url') { try { return `Reading ${new URL(a.url).hostname}…`; } catch (e) { return 'Reading a page…'; } }
   if (t.name === 'computer') return ({status: 'Checking the computer', screenshot: 'Taking a screenshot', lock: 'Locking the screen',
     volume: `Setting the volume to ${a.value}%`, brightness: `Setting the brightness to ${a.value}%`, mute: 'Muting',
-    play_pause: 'Play / pause', next: 'Next track', previous: 'Previous track', sleep: 'Putting it to sleep',
-    reboot: 'Restarting', poweroff: 'Shutting down'}[a.action] || 'Using the computer') + '…';
+    unmute: 'Turning the sound on', play: 'Playing', pause: 'Pausing',
+    play_pause: 'Play / pause', next: 'Next track', previous: 'Previous track', cancel: 'Calling it off',
+    sleep: 'Putting it to sleep', reboot: 'Restarting', poweroff: 'Shutting down'}[a.after ? '' : a.action]
+    || (a.after ? 'Setting that for later' : 'Using the computer')) + '…';
   if (t.name === 'remember') return 'Remembering…';
+  if (t.name === 'draw') return 'Drawing…';
   if (t.name === 'use_skill') return `Loading the ${a.name || ''} skill…`;
   return t.name + '…';
 }
@@ -1319,7 +1322,7 @@ function toolsHTML(m) {
   const shots = tools.filter(t => t.media);
   return `<div class="tools">${tools.map(t => `<span class="tchip${t.running ? ' run' : ''}${t.err ? ' bad' : ''}">
       ${ic(TOOL_ICON[t.name] || 'ai')}<span>${esc(t.label)}</span></span>`).join('')}</div>`
-    + (shots.length ? `<div class="tshots">${shots.slice(-4).map(t => `<a href="${esc(t.media)}" target="_blank" rel="noopener"
+    + (shots.length ? `<div class="tshots">${shots.slice(-4).map(t => `<a${t.name === 'draw' ? ' class="drawn"' : ''} href="${esc(t.media)}" target="_blank" rel="noopener"
       title="${esc(t.label)}"><img src="${esc(t.media)}" alt="${esc(t.label)}" loading="lazy"></a>`).join('')}</div>` : '')
     + (srcs.length && !m.streaming ? `<div class="srcs"><span>Sources</span>${srcs.slice(0, 6).map(x =>
       `<a href="${esc(x.url)}" target="_blank" rel="noopener" title="${esc(x.title)}">${esc(host(x.url))}</a>`).join('')}</div>` : '');
@@ -1357,7 +1360,7 @@ function msgHTML(m, i) {
     <div class="by">${m.err ? 'Error' : 'AGX'}${meta && !(m.streaming && !m.content) ? `<small>${meta}</small>` : ''}</div>
     ${m.tools && m.tools.length ? toolsHTML(m) : ''}${m.asks && m.asks.length ? asksHTML(m) : ''}
     ${body ? `<div class="body${m.streaming && !m.content ? ' thinking' : ''}">${body}</div>` : ''}
-    ${m.stopped ? '<p class="note">Stopped.</p>' : ''}
+    ${m.stopped ? '<p class="note">Stopped.</p>' : m.note && m.content ? `<p class="note">${esc(m.note)}</p>` : ''}
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
     ${!m.streaming && !m.pending ? `<div class="wacts">
       ${m.content && !m.err ? `<button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button>` : ''}
@@ -1383,7 +1386,7 @@ function renderWsLog() {
   $('#chatmore').hidden = home;
   if ($('#view-chat').classList.contains('home') !== home) {
     $('#view-chat').classList.toggle('home', home);
-    if (home && typeof hudFetch === 'function') { deckClock(); hudFetch(); }
+    if (home && typeof hudFetch === 'function') { deckClock(); hudFetch(); deckOpen(); }
     if (typeof wallPlay === 'function') { wallPlay(); homeShade(); }
   }
   el.innerHTML = WS.log.map(msgHTML).join('');
@@ -1465,7 +1468,7 @@ async function loadChats() {
 function saveChat(keepAt) {
   const kept = u => typeof u === 'string' && u.startsWith('/media/');
   const log = WS.log.filter(m => !m.streaming && !m.pending).map(m => ({role: m.role, content: m.content, model: m.model,
-    tier: m.tier, kind: m.kind, err: m.err, stopped: m.stopped || undefined, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill, files: m.files,
+    tier: m.tier, kind: m.kind, err: m.err, stopped: m.stopped || undefined, note: m.note, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill, files: m.files,
     tools: m.tools && m.tools.map(t => ({name: t.name, label: t.label, err: t.err, sources: t.sources})),
     image: kept(m.image) ? m.image : undefined, imgGone: !!((m.image && !kept(m.image)) || m.imgGone)}));
   if (!log.length) return;
@@ -1706,7 +1709,7 @@ async function wsSend() {
   // Stream one attempt; return true if any text arrived. A model that answers
   // nothing or a dropped connection is not a dead end — we fall back to Auto.
   const once = async body => {
-    pending.content = ''; pending.model = null; pending.err = false; once.err = null;
+    pending.content = ''; pending.model = null; pending.err = false; pending.status = pending.note = undefined; once.err = null;
     let got = false;
     try {
       const r = await fetch('/stream', {method: 'POST', headers: HDR, body: JSON.stringify(body), signal: WS.ctrl.signal});
@@ -1722,8 +1725,10 @@ async function wsSend() {
           const line = buf.slice(0, nl).trim(); buf = buf.slice(nl + 1);
           if (!line) continue;
           let j; try { j = JSON.parse(line); } catch (e) { continue; }
-          if (j.model) { pending.model = j.model; renderWsMsg(at); }
+          if (j.model) { pending.model = j.model; pending.status = undefined; renderWsMsg(at); }
           else if (j.delta) { pending.content += j.delta; got = true; _voiceFeedDelta(j.delta); paint(at); }
+          else if (j.status) { pending.status = j.status; renderWsMsg(at); }       // what is being waited for
+          else if (j.note) pending.note = j.note;                                  // said under the finished reply
           else if (j.tool) {
             (pending.tools = pending.tools || []).push({name: j.tool.name, label: toolLabel(j.tool), running: true});
             renderWsMsg(at);
@@ -2192,6 +2197,7 @@ function renderChatProject() {
   const info = p && (PJ.list || []).find(x => x.slug === p), h = new Date().getHours();
   const hi = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   setText($('#greeth'), p ? projName(p) : WHO ? `${hi}, ${WHO}` : hi);
+  wxRender();                                 // it steps aside for a project's goal and for the image mode's line
   if (WS.mode === 'image') {
     $('#wsq').placeholder = WS.image ? 'What should change in this picture?' : 'Describe an image…';
     setText($('#greetp'), 'Describe a picture and AGX draws it with the best free engine. Attach one to remix it.');
@@ -2245,18 +2251,19 @@ function renderRoutines() {
         <div class="rc-top"><h3>${esc(r.name)}</h3>
           <span class="rc-when">${ic('clock')}${esc(r.schedule)}</span>
           ${r.project ? `<a class="projtag" href="#/project/${encodeURIComponent(r.project)}">${ic('folder')}${esc(projName(r.project))}</a>` : ''}</div>
-        <p class="rc-prompt">${esc(r.prompt)}</p>
+        ${r.reminder && r.prompt === r.name ? '' : `<p class="rc-prompt">${esc(r.prompt)}</p>`}
         <p class="rc-meta">
           ${r.running ? '<span class="pill ok">Running now</span>'
             : due(r) ? '<span title="It starts within a minute while the dashboard service runs">Due now</span>'
             : r.enabled && r.next_run ? `<span>Next <b>${esc(stamp(r.next_run))}</b> · ${esc(rel(r.next_run))}</span>`
-            : r.manual ? '<span>Runs when you press Run now</span>' : '<span>Paused</span>'}
-          ${r.last_run ? `<span class="sep">Last ${rtPill(r.last_status)} ${esc(rel(r.last_run))}</span>` : '<span class="sep">Not run yet</span>'}
-          ${r.runs ? `<span class="sep">${plural(r.runs, 'run')}</span>` : ''}</p>
+            : r.manual ? '<span>Runs when you press Run now</span>' : `<span>${r.passed ? 'Done' : 'Paused'}</span>`}
+          ${r.reminder ? '<span class="sep">Reminder</span>'
+            : r.last_run ? `<span class="sep">Last ${rtPill(r.last_status)} ${esc(rel(r.last_run))}</span>` : '<span class="sep">Not run yet</span>'}
+          ${r.runs && !r.reminder ? `<span class="sep">${plural(r.runs, 'run')}</span>` : ''}</p>
       </div>
       <div class="rc-acts">
-        <button class="btn sm" data-do="rtRun" ${r.running ? 'disabled' : ''}>${r.running ? '<span class="xspin"></span>Running' : ic('play') + 'Run now'}</button>
-        <button class="btn sm" data-do="rtReports" ${r.runs ? '' : 'disabled'}>${ic('doc')}Reports</button>
+        ${r.reminder ? '' : `<button class="btn sm" data-do="rtRun" ${r.running ? 'disabled' : ''}>${r.running ? '<span class="xspin"></span>Running' : ic('play') + 'Run now'}</button>
+        <button class="btn sm" data-do="rtReports" ${r.runs ? '' : 'disabled'}>${ic('doc')}Reports</button>`}
         <button class="ibtn" data-do="rtEdit" aria-label="Edit ${esc(r.name)}" data-tip="Edit">${ic('pen')}</button>
         <button class="ibtn" data-do="rtDelete" aria-label="Delete ${esc(r.name)}" data-tip="Delete">${ic('trash')}</button>
       </div></article>`).join(''));
@@ -2269,7 +2276,7 @@ const RT_IDEAS = [
 function rtIdeas() {
   return RT_IDEAS.concat((RT.templates || []).map(t => ({name: t.name, when: t.schedule, prompt: t.prompt, about: t.about})));
 }
-const RT_EG = ['every day at 8am', 'weekdays at 9:30', 'every monday at 18:00', 'every 2 hours', 'manual'];
+const RT_EG = ['every day at 8am', 'weekdays at 9:30', 'every 2 hours', 'on the 1st at 10am', 'tomorrow at 7pm', 'manual'];
 function rtOpen(r, preset) {
   RT.edit = r ? r.slug : null;
   setText($('#m-rt-t'), r ? `Edit ${r.name}` : 'New routine');
@@ -2290,10 +2297,10 @@ async function rtParse() {
   clearTimeout(rtParse.t);
   if (!v) { out.className = 'rt-when'; setHTML(out, 'Say it in plain words. The shortest gap is 15 minutes.'); return; }
   rtParse.t = setTimeout(async () => {
-    const j = await post({action: 'ws_routine_parse', schedule: v}).catch(() => null);
+    const j = await post({action: 'ws_routine_parse', schedule: v, slug: RT.edit || ''}).catch(() => null);
     if (!j || $('#rtwhen').value.trim() !== v) return;
     out.className = 'rt-when ' + (j.ok ? 'ok' : 'bad');
-    setHTML(out, j.ok ? `${ic('check')}<span><b>${esc(j.schedule)}</b>${j.next_run ? ` · first run ${esc(stamp(j.next_run))}` : ' · only when you press Run now'}</span>`
+    setHTML(out, j.ok ? `${ic('check')}<span><b>${esc(j.schedule)}</b>${j.next_run ? ` · ${j.schedule.startsWith('once') ? rel(j.next_run) : 'first run ' + esc(stamp(j.next_run))}` : j.passed ? ' · this has passed' : ' · only when you press Run now'}</span>`
       : `${ic('x')}<span>${esc(j.msg)}</span>`);
   }, 220);
 }
@@ -3612,7 +3619,7 @@ const DO = {
   async rtSave() {
     const btn = $('#rtsave');
     const body = {action: 'ws_routine_save', name: $('#rtname').value.trim(), schedule: $('#rtwhen').value.trim(),
-      prompt: $('#rtprompt').value.trim(), project: $('#rtproj').value};
+      prompt: $('#rtprompt').value.trim(), project: $('#rtproj').value, slug: RT.edit || ''};
     for (const [k, id] of [['name', '#rtname'], ['schedule', '#rtwhen'], ['prompt', '#rtprompt']]) {
       if (!body[k]) { $(id).focus(); toast(k === 'prompt' ? 'Say what it should do.' : `Give it a ${k === 'name' ? 'name' : 'schedule'}.`, true); return; }
     }
@@ -3822,30 +3829,48 @@ async function tick() {
 // the CSS variables it resolved to, so index.html paints them before app.js.
 const LOOK = Object.assign({bg: 'glass', accent: 'wall', hex: '#4f8cff'}, STORE.get('agx.look', {}));
 if (LOOK.v !== 3) Object.assign(LOOK, {accent: 'wall', v: 3});      // once: back to the wallpaper's own colour
-const TERMV = {'--acc': '#4f8cff', '--acc-2': '#3d74e6', '--acc-3': '#8ab6ff', '--acc-ink': '#000'};   // agxui's BLUE, BLUE_LO, BLUE_HI
+const TERMV = {'--acc': '#4f8cff', '--acc-2': '#3d74e6', '--acc-3': '#8ab6ff', '--acc-ink': '#000', '--tint': '#0a1430'};   // agxui's BLUE, BLUE_LO, BLUE_HI
 const WALL = {d: null};
 const ACCENTS = {'#ff8fa3': 'Rose', '#ffb86c': 'Amber', '#f6e27f': 'Lemon', '#7ee0b8': 'Mint', '#7cc4ff': 'Sky', '#b4a2ff': 'Lilac'};
-const MONO = {'--acc': '#f2f2f3', '--acc-2': '#6a6a74', '--acc-3': '#c4c4cc', '--acc-ink': '#000'};
-function inkFor(hex) {
+const MONO = {'--acc': '#f2f2f3', '--acc-2': '#6a6a74', '--acc-3': '#c4c4cc', '--acc-ink': '#000', '--tint': '#101014'};
+function lumOf(hex) {
   const n = parseInt(hex.slice(1), 16), [r, g, b] = [n >> 16, n >> 8 & 255, n & 255].map(c => {
     c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.22 ? '#000' : '#fff';
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
+const inkFor = hex => (lumOf(hex) > 0.179 ? '#000' : '#fff');          // whichever of the two stands out more on it
 const toneVars = hex => ({'--acc': hex, '--acc-2': `color-mix(in oklab,${hex} 42%,#000)`,
-  '--acc-3': `color-mix(in oklab,${hex} 55%,#fff)`, '--acc-ink': inkFor(hex)});
+  '--acc-3': `color-mix(in oklab,${hex} 55%,#fff)`, '--acc-ink': inkFor(hex), '--tint': `color-mix(in oklab,${hex} 34%,#05060a)`});
+function hsl(hex) {
+  const n = parseInt(hex.slice(1), 16), [r, g, b] = [n >> 16, n >> 8 & 255, n & 255].map(c => c / 255), M = Math.max(r, g, b), m = Math.min(r, g, b), l = (M + m) / 2, d = M - m;
+  return [d ? (M === r ? (g - b) / d + 6 : M === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 % 360 : 0, d ? d / (1 - Math.abs(2 * l - 1)) : 0, l];
+}
+function unhsl(h, s, l) {
+  const f = n => { const k = (n + h / 30) % 12; return Math.round(255 * (l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, '0'); };
+  return '#' + f(0) + f(8) + f(4);
+}
+// The colour as the page can use it: small text is written in it, so a dark one is lifted until it reads on the glass (4.5:1).
+function lit(hex) {
+  const [h, s, l] = hsl(hex);
+  let up = l, out = hex;
+  while (lumOf(out) < 0.2 && up < 0.95) out = unhsl(h, s, up += 0.02);
+  return out;
+}
+// HyDE's own accent is a pastel. Here it keeps the hue and gets the picture's strength back; a grey picture stays grey.
+function vivid(hex) { const [h, s, l] = hsl(hex); return s < 0.12 ? hex : lit(unhsl(h, Math.max(s, 0.92), Math.min(0.72, Math.max(0.64, l)))); }
 function applyLook() {
   const d = document.documentElement, w = WALL.d;
   if (w) Object.assign(LOOK, {wallV: w.has ? w.v : null, wallAcc: w.palette && w.palette.accent, wallTint: w.palette && w.palette.tint, wallGlow: w.glow || null});
   const hasWall = LOOK.wallV != null;
   const bg = LOOK.bg === 'glass' && (hasWall || !w) ? 'glass' : 'black';
   const accent = LOOK.accent === 'wall' && !LOOK.wallAcc ? 'mono' : LOOK.accent;
-  const vars = Object.assign({}, accent === 'mono' ? MONO : accent === 'term' ? TERMV : toneVars(accent === 'wall' ? '#' + LOOK.wallAcc : LOOK.hex));
+  const vars = Object.assign({}, accent === 'mono' ? MONO : accent === 'term' ? TERMV : toneVars(accent === 'wall' ? vivid('#' + LOOK.wallAcc) : lit(LOOK.hex)));
   const glow = accent === 'wall' && LOOK.wallGlow;          // the light on the edges: the wallpaper's own two colours, left and right
   Object.assign(vars, glow ? {'--hot': '#' + glow[0], '--cool': '#' + glow[1]} : {'--hot': vars['--acc'], '--cool': vars['--acc-3']});
   if (hasWall) vars['--wallimg'] = `url("/wall.jpg?v=${LOOK.wallV}")`;
   if (hasWall) wallTone(`/wall.jpg?v=${LOOK.wallV}`); else delete d.dataset.wall;
-  if (LOOK.wallTint) vars['--tint'] = '#' + LOOK.wallTint;
-  ['--wallimg', '--tint', ...Object.keys(MONO)].forEach(k => { if (!(k in vars)) d.style.removeProperty(k); });
+  if (accent === 'wall' && LOOK.wallTint) vars['--tint'] = '#' + LOOK.wallTint;      // the glass takes the colour too: the picture's own shade, or the accent's
+  ['--wallimg', ...Object.keys(MONO)].forEach(k => { if (!(k in vars)) d.style.removeProperty(k); });
   Object.entries(vars).forEach(([k, v]) => d.style.setProperty(k, v));
   d.dataset.look = bg;
   d.dataset.accent = accent;
@@ -3897,15 +3922,15 @@ function renderLook() {
   };
   const custom = LOOK.accent === 'hex' && !(LOOK.hex.toLowerCase() in ACCENTS);
   setHTML($('#swatches'), sw('term', '#4f8cff', 'Terminal blue, as agx draws it') + sw('mono', '#f2f2f3', 'Mono, like the desktop bar')
-    + (LOOK.wallAcc ? sw('wall', '#' + LOOK.wallAcc, 'From the wallpaper') : '')
+    + (LOOK.wallAcc ? sw('wall', vivid('#' + LOOK.wallAcc), 'From the wallpaper') : '')
     + Object.entries(ACCENTS).map(([c, name]) => sw('hex', c, name)).join('')
     + `<label class="sw pick${custom ? ' on' : ''}" style="--c:${esc(LOOK.hex)}" data-tip="Your own colour">
         <input type="color" id="acccustom" value="${esc(LOOK.hex)}" aria-label="Your own accent colour"><i>${ic('plus')}</i></label>`);
 }
 // A bright wallpaper shows through the glass enough to make grey text unreadable, so the panels get a
 // darker scrim for it (and only for it). Judged on a tiny copy: the 80th percentile of the pixels' brightness.
-// What the picture asks of the glass. --veil: the frost is as thin as keeps the dimmest grey at 4.5:1 over the picture's
-// brightest parts. --shade: the same for the words that stand on the bare picture at home, measured where they stand.
+// What the picture asks of the glass. --veil: how much the frost covers; more where the picture's brightest parts would take
+// the dimmest grey under 4.5:1. --shade: the same for the words that stand on the bare picture at home, measured where they stand.
 const TONE = {px: null, iw: 0, ih: 0, W: 96, H: 54};
 const LIN = Float32Array.from({length: 256}, (_, i) => { const v = i / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
 function toneAt(cells, a, ink) {                        // the luminance of the brightest 2% of these cells under a cover of ink
@@ -3919,8 +3944,8 @@ function wallTone(src) {
     const g = c.getContext('2d'); g.drawImage(img, 0, 0, TONE.W, TONE.H);
     Object.assign(TONE, {px: g.getImageData(0, 0, TONE.W, TONE.H).data, iw: img.naturalWidth, ih: img.naturalHeight});
     const all = Array.from({length: TONE.W * TONE.H}, (_, i) => i * 4);
-    let veil = 0.56;
-    while (veil < 0.84 && toneAt(all, veil, 10) > 0.035) veil += 0.02;
+    let veil = 0.81;                                       // never thinner than this: a panel is a panel, not a window
+    while (veil < 0.9 && toneAt(all, veil, 10) > 0.035) veil += 0.01;
     d.style.setProperty('--veil', Math.round(veil * 100) + '%');
     const lum = all.map(i => 0.2126 * LIN[TONE.px[i]] + 0.7152 * LIN[TONE.px[i + 1]] + 0.0722 * LIN[TONE.px[i + 2]]).sort((x, y) => x - y);
     if (lum[Math.floor(lum.length * 0.8)] > 0.35) d.dataset.wall = 'bright';
@@ -3932,16 +3957,18 @@ function wallTone(src) {
 function homeShade() {
   const view = $('#view-chat'), deck = $('.greet.deck');
   if (!TONE.px || !deck || !view.classList.contains('home') || !deck.offsetParent) return;
-  const r = deck.getBoundingClientRect(), v = view.getBoundingClientRect(), k = Math.max(innerWidth / TONE.iw, innerHeight / TONE.ih);
-  const gx = x => Math.min(TONE.W - 1, Math.max(0, Math.floor(((x - innerWidth / 2) / k / TONE.iw + 0.5) * TONE.W)));
-  const gy = y => Math.min(TONE.H - 1, Math.max(0, Math.floor(((y - innerHeight / 2) / k / TONE.ih + 0.5) * TONE.H)));
-  const cells = [];
-  for (let y = gy(r.top - 6); y <= gy(r.bottom + 6); y++) for (let x = gx(r.left - 6); x <= gx(r.right + 6); x++) cells.push((y * TONE.W + x) * 4);
-  let shade = 0.4;
-  while (shade < 0.92 && toneAt(cells, shade, 6) > 0.075) shade += 0.02;
+  const v = view.getBoundingClientRect(), w = $('#wall').getBoundingClientRect(), k = Math.max(w.width / TONE.iw, w.height / TONE.ih) || 1;
+  const gx = x => Math.min(TONE.W - 1, Math.max(0, Math.floor(((x - w.left - w.width / 2) / k / TONE.iw + 0.5) * TONE.W)));
+  const gy = y => Math.min(TONE.H - 1, Math.max(0, Math.floor(((y - w.top - w.height / 2) / k / TONE.ih + 0.5) * TONE.H)));
+  let shade = 0.72;                                                     // and never lighter than this behind the words
+  for (const b of [...$$('.deck-top > *'), ...$$('#gauges .st')].filter(e => e.offsetParent).map(e => e.getBoundingClientRect())) {      // each line on its own: one white spot under the date is enough
+    const cells = [];
+    for (let y = gy(b.top); y <= gy(b.bottom); y++) for (let x = gx(b.left); x <= gx(b.right); x++) cells.push((y * TONE.W + x) * 4);
+    while (shade < 0.95 && toneAt(cells, 1 - 0.5 * (1 - shade * 0.7), 6) > 0.07) shade += 0.02;
+  }
+  const top = $('.deck-top').getBoundingClientRect();
   view.style.setProperty('--shade', shade.toFixed(2));
-  view.style.setProperty('--wide', shade > 0.55 ? '1500px' : '640px');       // a light shade keeps to the words; a dark one runs across, or it would read as a smudge
-  view.style.setProperty('--words', Math.round(r.top - v.top) + 'px');
+  view.style.setProperty('--mid', Math.round(top.top + top.height / 2 - v.top) + 'px');
 }
 if (window.ResizeObserver) { const o = new ResizeObserver(homeShade); o.observe($('.greet.deck')); o.observe($('#view-chat')); }
 async function loadWall() {
@@ -4064,7 +4091,7 @@ async function wxFetch() {
 function wxRender() {
   const el = $('#hwx'), d = WX.d;
   if (!el) return;
-  el.hidden = !d || !!WS.project || WS.mode === 'image';
+  el.hidden = !!WS.project || WS.mode === 'image';
   if (!d) return;
   setHTML(el, `${ic(wxIcon(d.code, wxNight(d)))}<b>${d.temp}°</b><span>${esc((d.desc || '').toLowerCase())}</span><span>${esc(d.place)}</span>`);
   el.title = `${d.low}° to ${d.high}° today · feels ${d.feels}° · humidity ${d.humidity}% · wind ${d.wind} km/h${d.stale ? ' · last known' : ''}`;
@@ -4083,14 +4110,18 @@ fixScrollers.later = () => { clearTimeout(fixScrollers.t); fixScrollers.t = setT
 new MutationObserver(fixScrollers.later).observe(document.body, {childList: true, subtree: true});
 addEventListener('resize', fixScrollers.later);
 addEventListener('hashchange', fixScrollers.later);
+function replay(el, cls) { if (el) { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); } }       // a one-off animation, from its start
 // 24-hour time that reads 00:05 just after midnight in every locale (hour12:false can give 24:05).
 const HM = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
 function deckClock() {
   const now = new Date();
   const hm = now.toLocaleTimeString([], HM), clock = $('#hclock');
-  if (clock.dataset.t && clock.dataset.t !== hm && !STILL) { clock.classList.remove('slip'); void clock.offsetWidth; clock.classList.add('slip'); }
+  if (clock.dataset.t && clock.dataset.t !== hm && !STILL) {
+    replay(clock, 'slip'); replay(clock.parentNode, 'dk-lock'); replay($('#view-chat'), 'dk-scan');
+  }
   rollText(clock, hm);
   rollText($('#hsec'), String(now.getSeconds()).padStart(2, '0'));
+  clock.parentNode.style.setProperty('--s', now.getSeconds());
   setText($('#hdate'), now.toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}));
 }
 // Tick on the second, not every 1000 ms from whenever the page loaded: an interval runs up to
@@ -5460,6 +5491,31 @@ function bootGo(b, seen) {
   setTimeout(bootLeave, 4800);               // never hold the page hostage (counted from the first frame)
 }
 const GLYPHS = '▚▞▘▝▖▗▙▟01';
+// Words that come out of the noise: every letter stands as another one of its kind and falls into place from the left, so the
+// line keeps its length. What it says to a screen reader is right from the start.
+function decipher(el, ms = 520) {
+  const text = el && el.textContent;
+  if (!text || STILL || document.hidden) return;
+  const any = set => set[Math.random() * set.length | 0], swap = c => (/[a-z]/.test(c) ? any('acemnorsuvxz') : /[A-Z]/.test(c) ? any('ACDEHKNRSTVXZ') : /\d/.test(c) ? any('0123456789') : c);
+  const t0 = performance.now(), label = el.getAttribute('aria-label');
+  clearInterval(el._t);
+  if (label === null) el.setAttribute('aria-label', text);
+  const said = () => { clearInterval(el._t); if (label === null) el.removeAttribute('aria-label'); };
+  let last = null;
+  (el._t = setInterval(() => {
+    if (last !== null && el.textContent !== last) return said();                  // someone else has written here: theirs stands
+    const k = Math.floor(text.length * Math.min(1, (performance.now() - t0) / ms));
+    el.textContent = last = text.slice(0, k) + [...text.slice(k)].map(swap).join('');
+    if (k >= text.length) said();
+  }, 34));
+}
+// The home opens: the brackets lock on (CSS), a line of light passes, and the day, the greeting and the weather come up.
+function deckOpen() {
+  if (STILL || !deckOn() || !BOOT.done) return;
+  replay($('.deck-clock'), 'dk-lock'); replay($('#view-chat'), 'dk-scan'); replay($('#greeth'), 'dk-found');
+  decipher($('#hdate'), 620);
+}
+$('#view-chat').addEventListener('animationend', e => { if (e.animationName === 'scandown') $('#view-chat').classList.remove('dk-scan'); if (e.animationName === 'deckscan') e.target.classList.remove('dk-found'); });
 function decode(el, text) {
   clearInterval(el._t);
   let step = 0;
@@ -5517,6 +5573,7 @@ function bootLeave() {
       fxRegroup(digits, (land - 140) / 1000);
       setTimeout(() => document.body.classList.replace('regroup', 'regrouped'), land - 120);
       setTimeout(() => { document.body.classList.remove('regrouped'); wallPlay(); }, land + 700);
+      setTimeout(deckOpen, land + 60);
     } else fxShatter();
     b.classList.add('leave');
     setTimeout(() => { document.body.classList.add('arrive'); }, 60);
@@ -5966,7 +6023,9 @@ function viewIn() {
     v.classList.remove('vin');
     void v.offsetWidth;
     v.classList.add('vin');
-    const m = $('.main'); m.classList.remove('sheen'); void m.offsetWidth; m.classList.add('sheen');       // and a light passes over the glass
+    replay($('.main'), 'sheen');                 // and a light passes over the glass
+    decipher($('.vtitle b', v), 380);
+    deckOpen();
   }
   VIEW_WAS = VIEW;
   wallPlay();
