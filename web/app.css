@@ -2399,7 +2399,8 @@ body.lv-staged{overflow:hidden}
 .ctf-file:focus-within{outline:2px solid var(--fg);outline-offset:2px}
 .ctf-check{display:flex;align-items:center;gap:7px;color:var(--mute);font-size:var(--fs-sm)}
 .ctf-gobtn{padding:11px 20px}
-#ctfsetup{margin-top:var(--sp-3)}
+.ctf-solve>.hint{margin:var(--sp-3) 0 0}
+.ctf-solve>.hint+.hint{margin-top:4px}
 .ctf-h{display:flex;align-items:center;gap:9px;padding:0 0 10px;flex-wrap:wrap}
 .ctf-dot{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:none}
 .ctf-dot.on{background:var(--info);animation:ctfpulse 1.4s ease-in-out infinite}

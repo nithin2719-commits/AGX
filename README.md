@@ -91,6 +91,7 @@ Paste a challenge as it is written on the platform, add its files, press one but
 agx ctf setup                                          # once: its tools and notes
 agx ctf "Baby RSA, 100 points. n, e and c are in the file" chal.txt
 agx ctf "Can you become admin?" http://chall.example.org:1337
+agx ctf auto https://ctf.example.org --until 07:00     # a whole event on CTFd, overnight; hands in flags only if you say so
 ```
 
 - Well-known weaknesses (repeating XOR, classic ciphers, weak RSA, layered encodings, data hidden in files) are tried by an ordinary program first, often solving within a second and without any model.
