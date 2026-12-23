@@ -50,9 +50,10 @@ agx ctf report <name>              # everything it did
    shift and Vigenère ciphers, letter substitution, layered encodings, weak RSA (small or shared primes, small exponents,
    close primes, short private keys), data appended to pictures, hidden text and more. When one of them gives a flag, you
    have it within a second or a minute, and no model was needed.
-3. **Two models at the same time**, each on its own copy of the files in its own sandbox. They read, write scripts, run
+3. **Up to three models at the same time**, each on its own copy of the files in its own sandbox. They read, write scripts, run
    them, look techniques up in the notes, talk to the target, and tell each other what they found and what is ruled out.
-   A model that stalls or runs into a limit is replaced by the next one.
+   When a model is slow to answer, others get the same question and the first answer is used.
+   A model that is asleep or has used up its limit is left out.
 4. **The flag check.** A flag counts only if it appeared in the output of something that ran, or came from the target.
    Flags from the description, placeholders and guesses are refused. If you say a flag is wrong, it is never offered again.
 

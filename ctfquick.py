@@ -19,6 +19,7 @@ import sys
 import time
 
 T0, LIMIT = time.time(), 70
+getattr(sys, "set_int_max_str_digits", int)(0)             # RSA numbers may have more than Python's 4300 digits
 PREFIX = r"(?:flag|ctf|[a-z0-9_]{2,20}ctf|htb|thm|pico[a-z]*|key|secret)"
 SEEN = set()
 
@@ -43,15 +44,18 @@ def readable(data):
 SURE = []
 
 
-def found(how, text, sure=False):
+def found(how, text, sure=False, plain=False):
+    """plain=True: the flag was just lying in scanned data (a stream, metadata), so it may be a planted
+    decoy -- report it but never as sure. A flag a transform recovered (decrypt, decode, carve) is trusted."""
     if isinstance(text, (bytes, bytearray)):
         text = bytes(text).decode("utf-8", "replace")
     key = (how.split(",")[0], text[:200])
+    conf = (sure or flag_in(text)) and not plain
     if key not in SEEN and text.strip():
         SEEN.add(key)
-        if sure or flag_in(text):
+        if conf:
             SURE.append(how)
-        print(json.dumps({"how": how, "text": text[:4000], "sure": bool(sure or flag_in(text))}), flush=True)
+        print(json.dumps({"how": how, "text": text[:4000], "sure": bool(conf)}), flush=True)
     return bool(flag_in(text))
 
 
@@ -445,12 +449,13 @@ def rsa_show(how, m):
 def numbers(text):
     """name = number pairs, and lists of numbers, from a script or its output."""
     out = {}
+    num = lambda x: int(x, 16) if x[:2].lower() == "0x" else int(x)     # not int(x, 0): that refuses "06"
     for m in re.finditer(r"(?im)\b([a-z][a-z_0-9]{0,15})\s*(?:=|:|is)\s*(\[[^\]]{8,}\]|0x[0-9a-f]+|\d+)", text):
         name, v = m.group(1).lower(), m.group(2)
         if v[0] == "[":
-            v = [int(x, 0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", v)]
+            v = [num(x) for x in re.findall(r"0x[0-9a-fA-F]+|\d+", v)]
         else:
-            v = int(v, 0)
+            v = num(v)
         out.setdefault(name, [])
         if v not in out[name]:
             out[name].append(v)
@@ -632,12 +637,14 @@ def run(cmd, secs=20):
         return b""
 
 
-def look(how, data):
-    """Text that came out of a tool: a flag in it, as it is or under a layer of encoding."""
+def look(how, data, trust=True):
+    """Text that came out of a tool: a flag in it, as it is or under a layer of encoding.
+    trust=False marks a flag sitting in the cleartext as a candidate, not a sure thing: scanned data
+    (a captured stream, file metadata) is where decoys are usually planted."""
     t = data.decode("latin-1")
     if flag_in(t):
         line = next((ln for ln in t.splitlines() if flag_in(ln)), t)
-        return found(how, line[:600])
+        return found(how, line[:600], plain=not trust)
     for h, b in blobs(data[:200_000])[1:]:
         if flag_in(b.decode("latin-1")):
             return found(f"{how} + {h}", b)
@@ -657,21 +664,21 @@ def media(path, data):
             with open(out, "rb") as fh:
                 got = fh.read(200_000)
             look("hidden with steghide", got) or found("hidden with steghide", got if readable(got) > .9 else f"a file: saved as {out}", True)
-    look("picture information", run(["exiftool", path], 10))
+    look("picture information", run(["exiftool", path], 10), trust=False)
 
 
 def capture(path):
     raw = run(["tshark", "-r", path, "-T", "fields", "-e", "tcp.payload", "-e", "udp.payload", "-e", "data.data"], 40)
     joined = b"".join(bytes.fromhex(re.sub(r"[^0-9a-f]", "", ln)) + b"\n" for ln in raw.decode("latin-1").splitlines()
                       if len(re.sub(r"[^0-9a-f]", "", ln)) % 2 == 0)
-    look("in the captured traffic", joined)
+    look("in the captured traffic", joined, trust=False)
     names = run(["tshark", "-r", path, "-Y", "dns.flags.response == 0", "-T", "fields", "-e", "dns.qry.name"], 20).decode("latin-1").split()
     first = [n.split(".")[0] for n in names]
     for how, parts in (("in DNS names", first), ("in DNS names, without repeats", list(dict.fromkeys(first)))):
         if len(parts) > 2:
             look(how, "".join(parts).encode()) or look(how, "".join(parts).upper().encode())
     for ids in (["-e", "icmp.seq", "-e", "data.data"], ["-e", "usb.capdata"]):
-        look("in the captured traffic", run(["tshark", "-r", path, "-T", "fields", *ids], 20).replace(b"\t", b""))
+        look("in the captured traffic", run(["tshark", "-r", path, "-T", "fields", *ids], 20).replace(b"\t", b""), trust=False)
 
 
 def main(argv):

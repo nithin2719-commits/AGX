@@ -187,6 +187,119 @@ class Runs(unittest.TestCase):
         self.assertEqual(res["flag"], "flag{quick_answer}")
         self.assertLess(time.time() - t0, 6)
 
+    def test_a_third_model_is_asked_when_two_are_silent_and_a_prompt_one_goes_first(self):
+        pool = [("fake", n) for n in ("one", "two", "three", "four")]
+
+        def script(p, m, msgs, tools):
+            if m != "three":
+                time.sleep(8)
+                return "too late", "", []
+            return call("shell", command="rev data.txt") if len(msgs) < 3 else call("submit_flag", flag="flag{third_answer}", how="rev")
+        t0 = time.time()
+        with mock.patch.object(ctfagent, "HEDGE", 0.4), mock.patch.object(ctfagent, "lineup", lambda local=False: list(pool)):
+            res = self.solve(self.chal(files=[self.file("}rewsna_driht{galf")]), script)
+        self.assertEqual(res["flag"], "flag{third_answer}")
+        self.assertLess(time.time() - t0, 6)
+        solve = ctfagent.Solve(self.chal(), lanes=1)
+        solve.pool = list(pool)
+        lane = ctfagent.Lane(solve, 0, 0)
+        solve.took(pool[3], 2)
+        solve.took(pool[1], 40)
+        self.assertEqual(lane.other([pool[0]]), pool[3])
+        solve.speed[pool[2]] = [5]
+        self.assertEqual(lane.other([pool[0]]), pool[2])               # both are prompt: the stronger one
+        self.assertEqual((solve.patience(pool[3]), solve.patience(pool[1]), solve.patience(pool[0])), (6, 12, 12))
+
+    def test_a_solve_starts_with_what_agx_knows_about_its_models(self):
+        pool = [("openrouter", "a:free"), ("nvidia", "b"), ("nvidia", "c")]
+        with mock.patch.object(ctfagent, "lineup", return_value=pool), \
+                mock.patch.object(providers, "cooling", side_effect=lambda p: 3600 if p == "openrouter" else 0), \
+                mock.patch.object(providers, "resting", side_effect=lambda p, m: 600 if m == "c" else 0):
+            solve = ctfagent.Solve(self.chal(), lanes=1)
+        self.assertEqual(set(solve.rest), {pool[0], pool[2]})
+        self.assertEqual(ctfagent.Lane(solve, 0, 0).pick(), pool[1])
+
+    def test_a_used_up_day_rests_all_free_models_of_that_provider(self):
+        solve = ctfagent.Solve(self.chal(), lanes=1)
+        a, b, c = solve.pool = [("openrouter", "a:free"), ("openrouter", "b:free"), ("nvidia", "c")]
+        lane = ctfagent.Lane(solve, 0, 0)
+        with mock.patch.object(providers, "cool") as cool:
+            lane.rested(a, providers.RateLimited("rate limited: free-models-per-day", 7200, daily=True))
+        cool.assert_called_once_with("openrouter", 7200)                          # chats leave it alone as well
+        self.assertAlmostEqual(solve.rest[a], solve.rest[b], delta=1)
+        self.assertGreater(solve.rest[a], time.time() + 7000)
+        self.assertNotIn(c, solve.rest)
+        lane.rested(c, providers.RateLimited("rate limited: too many", 20))
+        self.assertLess(solve.rest[c], time.time() + 60)
+
+    def test_a_sleeping_model_is_found_out_at_the_start_but_a_dead_network_is_not_blamed_on_it(self):
+        solve = ctfagent.Solve(self.chal(), lanes=1)
+        solve.pool = [("nvidia", "good"), ("nvidia", "asleep"), ("openrouter", "counted")]
+        asked, up = [], True
+
+        def ask(p, m, msgs, tools=None, timeout=0):
+            asked.append(m)
+            if m == "asleep" or not up:
+                time.sleep(0.2)
+                raise providers.ProviderError("timed out")
+            return "ready", "", []
+        with mock.patch.object(ctfagent, "ask", ask):
+            for t in solve.wake():
+                t.join(5)
+            self.assertEqual(sorted(asked), ["asleep", "good"])
+            self.assertEqual(list(solve.rest), [("nvidia", "asleep")])
+            solve.rest, up = {}, False
+            for t in solve.wake():
+                t.join(5)
+        self.assertEqual(solve.rest, {})
+
+    def test_nc_does_not_sit_on_a_silent_service(self):
+        import socket
+        srv = socket.socket()
+        self.addCleanup(srv.close)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(5)
+        port = srv.getsockname()[1]
+        box = ctfagent.Box(os.path.join(self.tmp.name, "n"), network=True)
+        self.addCleanup(box.close)
+        with open(os.path.join(ctfagent.HERE, "ctfkit", "nc.py"), encoding="utf-8") as fh:
+            quick = fh.read().replace("AFTER, NEVER = 2.5, 10.0", "AFTER, NEVER = 0.3, 1.0")
+        with open(os.path.join(box.ws, "nc.py"), "w", encoding="utf-8") as fh:
+            fh.write(quick)
+        with mock.patch.object(ctfagent, "PRELUDE", ctfagent.PRELUDE.replace("/agx/ctfkit/nc.py", "/work/nc.py")):
+            rc, out, _ = box.run(f"nc 127.0.0.1 {port} <<< hi", timeout=8)
+            self.assertEqual(rc, 0)
+            self.assertIn("went quiet", out)
+            self.assertIsNone(box.run(f"nc -w 9 127.0.0.1 {port} <<< hi", timeout=2)[0])      # its own limit is kept
+            self.assertIsNone(box.run("nc -lvn 127.0.0.1 0", timeout=2)[0])                    # and so is a listener
+
+    def test_what_one_command_starts_is_there_for_the_next(self):
+        box = ctfagent.Box(os.path.join(self.tmp.name, "k"), network=False)
+        self.addCleanup(box.close)
+        box.run("echo sid=1 > /tmp/cookies")
+        self.assertEqual(box.run("cat /tmp/cookies")[1], "sid=1\n")
+        box.run("cd /tmp; python3 -m http.server 8123 >/dev/null 2>&1 &\nsleep 1")
+        self.assertIn("http.server 8123", " ".join(box.left))
+        self.assertIn("sid=1", box.run("curl -s http://127.0.0.1:8123/cookies || python3 -c \"import urllib.request as u;"
+                                       "print(u.urlopen('http://127.0.0.1:8123/cookies').read())\"")[1])
+        self.assertEqual(box.run("pkill -f 'http.server 8123'; echo still here")[1], "still here\n")      # not its own shell
+        self.assertEqual(box.left, [])
+
+    def test_a_session_stays_open_between_calls(self):
+        run = self.chal()
+        solve = ctfagent.Solve(run, lanes=1)
+        solve.task = "t"
+        lane = ctfagent.Lane(solve, 0, 0)
+        self.addCleanup(lane.box.close)
+        use = lambda **a: lane.tool("session", json.dumps(a))
+        self.assertIn(">>>", use(action="open", command="python3 -i -q", wait=15))
+        use(action="send", text="x = 6")
+        self.assertIn("42", use(action="send", text="x * 7"))
+        self.assertIn("'fl@g'", use(action="send", raw=True, text=r"'fl\x40g'\n"))
+        self.assertIn("closed", use(action="close"))
+        self.assertIn("no open session", use(action="send", text="1"))
+        self.assertIn("error: say what to open", use(action="open"))
+
     def test_a_wrong_flag_is_never_accepted_again_and_notes_carry_over(self):
         path = self.file("aa flag{first_layer} bb")
         one = self.solve(self.chal(files=[path]), lambda *a: call("submit_flag", flag="flag{first_layer}", how="strings"))

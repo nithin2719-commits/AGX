@@ -9,6 +9,7 @@ exercise actual command execution with the network unshared.
 """
 import base64
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -177,7 +178,8 @@ class TestSyntheticEndToEnd(unittest.TestCase):
             res = run.solve(lambda r, o: {"stop": True})
             self.assertTrue(res["solved"], "forensics challenge not solved by triage")
             self.assertEqual(res["flag"], flag)
-            self.assertTrue(any("tshark -r capture.pcap" in t for t in run.bb.triage))
+            if shutil.which("tshark"):                       # without it, strings alone still finds the flag
+                self.assertTrue(any("tshark -r capture.pcap" in t for t in run.bb.triage))
 
 
 class TestDeadEndTracking(unittest.TestCase):

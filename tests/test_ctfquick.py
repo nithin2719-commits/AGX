@@ -53,6 +53,12 @@ class Quick(unittest.TestCase):
                 with self.subTest(n=n, kind=type(data)):
                     self.solved({"note.enc": data}, "XOR")
 
+    def test_numbers_are_read_however_they_are_written(self):
+        import ctfquick
+        got = ctfquick.numbers("n = 06\ne: 0x10001\nct = [007, 0x1F, 12345]\nc = " + "9" * 5000)
+        self.assertEqual((got["n"], got["e"], got["ct"]), ([6], [65537], [[7, 31, 12345]]))
+        self.assertEqual(got["c"], [10 ** 5000 - 1])
+
     def test_a_short_flag_with_a_short_key(self):
         key = bytes(secrets.randbelow(255) + 1 for _ in range(3))
         self.solved({"c.txt": bytes(b ^ key[i % 3] for i, b in enumerate(self.flag.encode())).hex()}, "XOR")

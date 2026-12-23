@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import queue
 import random
 import re
 import shlex
@@ -32,22 +33,26 @@ import providers
 
 # Strongest first. Each lane starts on its own entry and moves down the list when
 # a model is busy, broken, or has worked a long stretch without a flag.
-CLOUD = [("ovh", r"^Qwen3\.5-397B"), ("ovh", r"^DeepSeek-V4"),
+CLOUD = [("nvidia", r"^nvidia/nemotron-3-ultra"), ("ovh", r"^Qwen3\.5-397B"), ("ovh", r"^DeepSeek-V4"),
          ("nvidia", r"^nvidia/nemotron-3\.5-super"), ("nvidia", r"^qwen/qwen4"),
          ("openrouter", r"^z-ai/glm-5\.\d+:free"), ("openrouter", r"^prime-intellect/intellect-\d"),
-         ("openrouter", r"^nvidia/nemotron-3\.5-super"), ("openrouter", r"^recursive/flint"),
+         ("openrouter", r"^nvidia/nemotron-3-ultra.*:free"), ("openrouter", r"^recursive/flint"),
          ("nvidia", r"^thinkingmachines/inkling-\d+-mini"), ("nvidia", r"^z-ai/glm-5"),
          ("nvidia", r"^moonshotai/kimi-k3")]
 NEEDS_KEY = {"ovh"}         # answers without a key too, but only about one call a year
-LANES = 2
-HEDGE = 28                  # seconds a model may stay silent before a second one gets the same question
+LANES = 3
+HEDGE = 12                  # seconds a model may stay silent, at most, before another one gets the same question
+ASKED = 3                   # models that may work on one question at the same time
+PING = {"nvidia"}           # asked for a word at the start, to know which models are awake; the others count every request
 EPOCH = 40                  # turns on one model before a summary and a fresh pair of eyes
 OUT_CHARS = 9000            # of one tool result shown to the model; all of it is in .logs
 BUDGET = {"cloud": 150_000, "local": 30_000}      # conversation characters kept
 MEM_MAX = "8G"
 
 DECOY = re.compile(r"fake|decoy|placeholder|redact|example|dummy|not_?(the_?)?(real|flag)|try_?harder|test_?flag"
-                   r"|your_?flag|flag_?here|local_?test|\.\.\.|x{4,}|\*{3,}", re.I)
+                   r"|your_?flag|flag_?here|local_?test|wrong|nope|almost|keep_?(looking|trying|going)|not_?here"
+                   r"|bait|honey_?pot|sike|gotcha|nice_?try|too_?easy|haha|trick(ed)?|no_?flag|notflag|sample"
+                   r"|\.\.\.|x{4,}|\*{3,}", re.I)
 # Deliberately loose: it only finds text worth asking the model about.
 SHAPED = re.compile(r"[A-Za-z][A-Za-z0-9_]{1,24}\{[^{}\s\x00-\x1f\x7f-\uffff]{3,200}\}")
 
@@ -79,24 +84,33 @@ def search_path(extra=None):
                     + ["/usr/local/bin", "/usr/bin", "/bin", "/usr/bin/vendor_perl"])
 
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+# `nc host port <<< x` never ends when the service keeps the line open, which cost a minute each time: ctfkit/nc.py does
+PRELUDE = 'ulimit -f 4194304\nnc() { /usr/bin/python3 /agx/ctfkit/nc.py "$@"; }; export -f nc\n'
+
+
 class Box:
-    """One lane's sandbox: its own folder at /work, nothing else of the home folder."""
+    """One lane's sandbox: its own folder at /work, nothing else of the home folder. It is started once and stays, so
+    servers, tunnels, open connections and /tmp are still there for the next command (ctfkit/box.py runs inside)."""
 
     def __init__(self, workspace, network):
         self.ws = os.path.abspath(workspace)
         self.logs = os.path.join(self.ws, ".logs")
         os.makedirs(self.logs, exist_ok=True)
         self.network = network
-        self.n = 0
-        self.procs = []
+        self.n = self.asked = 0
+        self.left = []                                   # what the last command started that goes on running
+        self.p, self.closed = None, False
+        self.waiting = {}                                # request number -> the queue its answer goes to
         self.lock = threading.Lock()
 
-    def _argv(self, cmd):
+    def _argv(self):
         from agx_env.platforms import sandbox
         ro, path = _tool_mounts()
+        python = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else ctfengine.ctf_python()
         argv = sandbox.build_bwrap_argv(
-            self.ws, "ulimit -f 4194304; " + cmd, allow_network=self.network, extra_ro=ro,
-            extra_env={"CTF_PY": ctfengine.ctf_python(),
+            self.ws, [python, "-u", "/agx/ctfkit/box.py"], allow_network=self.network, extra_ro=ro,
+            extra_env={"CTF_PY": ctfengine.ctf_python(), "PYTHONPATH": "/agx",
                        "PWNLIB_NOTERM": "1", "PYTHONUNBUFFERED": "1",
                        "PATH": search_path(path)})
         passwd = os.path.join(self.logs, "passwd")       # ssh and others need a name for the user id
@@ -104,47 +118,102 @@ class Box:
             with open(passwd, "w") as fh:
                 fh.write(f"root:x:0:0::/root:/bin/bash\nctf:x:{os.getuid()}:{os.getgid()}::/work:/bin/bash\n")
         at = argv.index("--")
-        argv[at:at] = ["--ro-bind", passwd, "/etc/passwd"]
+        argv[at:at] = ["--ro-bind", passwd, "/etc/passwd", "--ro-bind", os.path.join(HERE, "ctfkit"), "/agx/ctfkit",
+                       "--ro-bind", os.path.join(HERE, "ctfquick.py"), "/agx/ctfquick.py"]
         if shutil.which("systemd-run"):                  # a runaway solver script must not take the machine down
-            argv = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={MEM_MAX}",
-                    "-p", "MemorySwapMax=0", *argv]
+            argv = ["systemd-run", "--user", "--scope", "-q", "-p", f"MemoryMax={MEM_MAX}", "-p", "MemorySwapMax=0",
+                    "-p", "OOMPolicy=continue", *argv]
         return argv
 
-    def _start(self, cmd, stdin=None):
+    def _hear(self, p):
+        for line in p.stdout:
+            try:
+                got = json.loads(line)
+                self.waiting.pop(got["id"]).put(got)
+            except (ValueError, KeyError):
+                pass
+        for n in list(self.waiting):                     # the sandbox itself ended
+            q = self.waiting.pop(n, None)
+            if q:
+                q.put({"gone": True})
+
+    def ask(self, limit, stopped=lambda: False, **request):
+        """One request to the program inside; {"gone": True} when the sandbox ended or was stopped meanwhile."""
+        q = queue.Queue()
+        with self.lock:
+            if self.closed:
+                return {"gone": True}
+            if self.p is None or self.p.poll() is not None:
+                with open(os.path.join(self.logs, "box.err"), "wb") as err:
+                    self.p = subprocess.Popen(self._argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                              start_new_session=True, text=True, bufsize=1)
+                threading.Thread(target=self._hear, args=(self.p,), daemon=True).start()
+            p = self.p
+            self.asked += 1
+            self.waiting[self.asked] = q
+            try:
+                p.stdin.write(json.dumps(dict(request, id=self.asked)) + "\n")
+                p.stdin.flush()
+            except OSError:
+                self.waiting.pop(self.asked, None)
+                return {"gone": True}
+        end = time.time() + limit
+        while True:
+            try:
+                return q.get(timeout=0.05)
+            except queue.Empty:
+                if stopped() or time.time() > end or (p.poll() is not None and q.empty()):
+                    self._kill(p)
+                    try:
+                        return q.get(timeout=0.5)
+                    except queue.Empty:
+                        return {"gone": True}
+
+    def _log(self):
         with self.lock:
             self.n += 1
-            n = self.n
-        log = os.path.join(self.logs, f"{n:03d}.log")
-        fh = open(log, "wb")
-        try:
-            p = subprocess.Popen(self._argv(cmd), stdin=subprocess.DEVNULL, stdout=fh,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-        finally:
-            fh.close()
-        self.procs.append(p)
-        return n, log, p
+            return self.n, os.path.join(self.logs, f"{self.n:03d}.log")
+
+    def _run(self, cmd, timeout, stopped, detach):
+        n, log = self._log()
+        open(log, "wb").close()
+        with open(log[:-4] + ".sh", "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write(PRELUDE + cmd + "\n")
+        got = self.ask(timeout + 20, stopped, op="run", script=f"/work/.logs/{n:03d}.sh", log=f"/work/.logs/{n:03d}.log",
+                       timeout=timeout, detach=detach)
+        self.left = got.get("left") or []
+        out = self.read(log)
+        if got.get("gone") and not stopped() and not self.closed:
+            err = self.read(os.path.join(self.logs, "box.err"), 2000).strip()
+            out += f"\n[the sandbox ended{': ' + err if err else ', perhaps out of memory'}; files are kept, processes are gone]"
+        elif got.get("error"):
+            out += f"\n[{got['error']}]"
+        return 137 if got.get("gone") and not stopped() else got.get("rc"), out, f".logs/{n:03d}.log"
 
     def run(self, cmd, timeout=60, stopped=lambda: False):
         """(exit code or None on timeout, output, log name). What was printed before a timeout is kept."""
-        n, log, p = self._start(cmd)
-        end = time.time() + timeout
-        while p.poll() is None and time.time() < end and not stopped():
-            time.sleep(0.05)
-        rc = p.poll()
-        if rc is None:
-            self._kill(p)
-        self.procs.remove(p)
-        return rc, self.read(log), f".logs/{n:03d}.log"
+        return self._run(cmd, timeout, stopped, False)
 
     def background(self, cmd):
-        n, log, p = self._start(cmd)
-        time.sleep(2)
-        return p.poll(), self.read(log), f".logs/{n:03d}.log"
+        return self._run(cmd, 2, lambda: False, True)
+
+    def session(self, action, name="1", target="", command="", data=b"", wait=5.0, stopped=lambda: False):
+        """An open connection or program: {"text", "alive"} or {"error"}, and the name of the log that keeps all of it."""
+        log = ""
+        if action == "open":
+            n, path = self._log()
+            log = f".logs/{n:03d}.log"
+        got = self.ask(max(wait, 20) + 20, stopped, op="open" if action == "open" else "close" if action == "close" else "send",
+                       name=name, target=target, command=command and PRELUDE + command, log="/work/" + log, hex=data.hex(), wait=wait)
+        return ({"error": "the sandbox ended; open the session again"} if got.get("gone") else got), log
 
     @staticmethod
     def read(log, cap=4_000_000):
-        with open(log, "rb") as fh:
-            data = fh.read(cap)
+        try:
+            with open(log, "rb") as fh:
+                data = fh.read(cap)
+        except OSError:
+            return ""
         return data.decode("utf-8", "replace").replace("\x00", "")
 
     @staticmethod
@@ -159,9 +228,9 @@ class Box:
             pass
 
     def close(self):
-        for p in list(self.procs):
-            if p.poll() is None:
-                self._kill(p)
+        self.closed = True
+        if self.p is not None and self.p.poll() is None:
+            self._kill(self.p)
 
 
 # ----------------------------------------------------------------- the flag
@@ -249,8 +318,19 @@ TOOLS = [
           "its output goes to the log file named in the reply.",
           {"command": S, "timeout": dict(I, description="seconds, default 60, at most 900"), "background": B}, ["command"]),
     _tool("python", "Run a Python script with pwntools, z3, pycryptodome, sympy, gmpy2, scapy, angr, requests, "
-          "flask, PIL, numpy and playwright available. Print what you need to see.",
+          "flask, PIL, numpy and playwright available. Print what you need to see. `import ctfkit` first for tested "
+          "attacks instead of hand-writing them: ctfkit.Conn (a line service that never hangs; .ask, .ask_all, .find), "
+          "ctfkit.pyjail(run) (escapes a Python jail and reads the flag), ctfkit.ssti(send) (template injection through a "
+          "filter), ctfkit.crypto (padding_oracle, crack_token, ecb_suffix, extend_hash, mt_clone, lcg, jwt, ...).",
           {"code": S, "timeout": dict(I, description="seconds, default 60, at most 900")}, ["code"]),
+    _tool("session", "A live conversation with a service or an interactive program; it stays open between calls. action=open with "
+          "target 'host:port' or with command (gdb, a shell on the target, python3 -i) shows what it says first; action=send "
+          "types text plus Enter and returns the answer; action=read waits for more; action=close ends it. Use it to learn how a "
+          "service behaves; for many requests write a script with ctfkit.Conn.",
+          {"action": {"type": "string", "enum": ["open", "send", "read", "close"]}, "target": S, "command": S, "text": S,
+           "raw": dict(B, description="text holds \\xNN escapes and no Enter is added"),
+           "name": dict(S, description="only needed for more than one at a time"),
+           "wait": dict(I, description="seconds to wait for the first answer, default 5")}, ["action"]),
     _tool("write_file", "Write a text file in /work.", {"path": S, "content": S}, ["path", "content"]),
     _tool("catcher", "A public URL that records every request made to it, for admin bots, XSS, SSRF and blind "
           "callbacks. action=new makes one (optionally serving `content` as `content_type`); action=set changes what it "
@@ -300,8 +380,11 @@ spectrograms, alternate streams, deleted data, protocol exfiltration.
 - misc: jails, encodings, esoteric languages, QR codes, git history, unusual file formats.
 
 Environment
-- Every command starts in /work, where the challenge files are. Files stay between commands, processes and variables do \
-not. Long output is cut in the middle; the whole of it is in the .logs file named in the reply.
+- Every command starts in /work, where the challenge files are. Files, background processes, listeners, tunnels and \
+/tmp stay between commands (the sandbox is long-lived); only shell variables, which live in one command, do not. Long \
+output is cut in the middle; the whole of it is in the .logs file named in the reply.
+- ctfkit holds tested attacks; reach for it from the `python` tool before writing a socket loop or a crypto/jail/template \
+attack by hand (padding oracles, jail escapes and template injection are where hand-written code usually fails).
 - Tools include r2, gdb, objdump, ltrace, gcc, sage, john, hashcat, sqlmap, ffuf, nmap, tshark, binwalk, zsteg, \
 stegseek, jadx, java, node, php, ruby, nc, socat. Wordlists: /usr/share/wordlists/rockyou.txt, /usr/share/seclists.
 - Chromium for playwright: executable_path='/usr/bin/chromium', args=['--no-sandbox'].
@@ -508,18 +591,30 @@ class Lane(threading.Thread):
                 self.log(f"model {pm[1]} ({pm[0]})")
                 self.s.show_model(self)
             self.trim("local" if pm[0] == "ollama" else "cloud")
-            box, t0, second = {}, time.time(), None           # model -> its answer or its error
-            asked, msgs = [pm], list(self.msgs)
+            box, asked, msgs = {}, [pm], list(self.msgs)       # model -> its answer or its error
+            since, lock, over = time.time(), threading.Lock(), threading.Event()
 
-            def go(m):
+            def go(m, over=over, lock=lock, box=box, msgs=msgs):
+                t0 = time.time()
                 try:
-                    box[m] = ask(m[0], m[1], msgs, tools)
+                    got = ask(m[0], m[1], msgs, tools)
+                    self.s.took(m, time.time() - t0)
                 except Exception as e:
-                    box[m] = e
+                    got = e
+                with lock:
+                    box[m] = got
+                    late = over.is_set()
+                if late and isinstance(got, Exception) and not self.s.stopped():
+                    self.rested(m, got)                       # nobody waits for it any more, but it is good to know
             threading.Thread(target=go, args=(pm,), daemon=True).start()
             while not self.s.stopped():
                 good = next((m for m in asked if isinstance(box.get(m), tuple)), None)
                 if good:
+                    with lock:
+                        over.set()
+                        failed = [(m, e) for m, e in box.items() if isinstance(e, Exception)]
+                    for m, e in failed:
+                        self.rested(m, e)
                     self.s.fails[good] = 0
                     if good != pm:                            # the quicker one keeps the lane
                         self.model, self.at = good, self.s.pool.index(good)
@@ -528,29 +623,34 @@ class Lane(threading.Thread):
                     return box[good]
                 if len(box) == len(asked):
                     break
-                if second is None and time.time() - t0 > HEDGE and pm[0] != "ollama":
-                    second = self.other(pm) or False
-                    if second:
-                        asked.append(second)
-                        threading.Thread(target=go, args=(second,), daemon=True).start()
+                if pm[0] != "ollama" and len(asked) < ASKED and time.time() - since > self.s.patience(asked[-1]):
+                    since, more = time.time(), self.other(asked)
+                    if more:
+                        asked.append(more)
+                        threading.Thread(target=go, args=(more,), daemon=True).start()
                 time.sleep(0.1)
             if self.s.stopped():
                 return None
-            for m in asked[1:]:
+            for m in asked:
                 self.rested(m, box[m])
-            self.rested(pm, box[pm])
         return None
 
-    def other(self, pm):
-        """A second cloud model that is free now, for when the first is silent."""
+    def other(self, asked):
+        """One more cloud model that is free now, for when those asked are silent: one no other solver is on, the
+        strongest of those that have been answering promptly if there is one."""
         now, taken = time.time(), {l.model for l in self.s.lanes}
-        free = [p for p in self.s.pool if p != pm and p[0] != "ollama" and self.s.rest.get(p, 0) <= now]
-        return next((p for p in free if p not in taken), free[0] if free else None)
+        free = [p for p in self.s.pool if p not in asked and p[0] != "ollama" and self.s.rest.get(p, 0) <= now]
+        return min(free, key=lambda p: (p in taken, (self.s.usual(p) or 60) > HEDGE), default=None)
 
     def rested(self, pm, e):
         """A model failed: leave it alone for a while, longer each time."""
         n = self.s.fails[pm] = self.s.fails.get(pm, 0) + 1
-        if isinstance(e, providers.RateLimited):
+        if isinstance(e, providers.RateLimited) and e.daily:
+            wait = providers.cool_after(pm[0], e)        # the day's requests are used up: the rest of AGX leaves it alone too
+            for p in self.s.pool:
+                if p[0] == pm[0]:
+                    self.s.rest[p] = time.time() + wait
+        elif isinstance(e, providers.RateLimited):
             wait = min(max(getattr(e, "retry_after", 30) or 30, 8 * 2 ** min(n, 7)), 6 * 3600)
         elif re.search(r"HTTP 40[1234]", str(e)):
             wait = 3600                              # no access, no credit or gone: not worth asking again soon
@@ -666,6 +766,8 @@ class Lane(threading.Thread):
             self.s.judge.wrote("\n".join(str(v) for v in a.values()))
             if name in ("shell", "python"):
                 return self.execute(name, a)
+            if name == "session":
+                return self.converse(a)
             if name == "write_file":
                 p = os.path.normpath(os.path.join(self.dir, re.sub(r"^/work/?", "", str(a["path"]))))
                 if not (os.path.realpath(p) + os.sep).startswith(os.path.realpath(self.dir) + os.sep):
@@ -722,6 +824,10 @@ class Lane(threading.Thread):
         self.s.judge.output(out)
         self.s.record(self, shown, rc, out, log)
         self.log(f"{first}  [{state}]")
+        if rc is None and not a.get("background"):
+            state += "; it hung or was too slow: give network reads a timeout, reuse one connection, and print progress"
+        if self.box.left:
+            state += "; still running: " + ", ".join(self.box.left)
         res = f"[{state}; log {log}]\n" + (ctfengine._smart_slice(out, OUT_CHARS) or "(no output)")
         key = hashlib.sha256((shown + "\0" + out).encode("utf-8", "replace")).hexdigest()
         self.ran[key] = self.ran.get(key, 0) + 1
@@ -731,6 +837,40 @@ class Lane(threading.Thread):
         if hint:
             res += "\n[looks like a flag: " + " ".join(hint[:3]) + " - if it is the real one, call submit_flag]"
         return res
+
+    def converse(self, a):
+        act, name = str(a.get("action") or "send"), str(a.get("name") or "1")
+        text, target, command = str(a.get("text") or ""), str(a.get("target") or ""), str(a.get("command") or "")
+        if act == "open" and not (target or command):
+            target = self.s.run.target if ":" in self.s.run.target and "//" not in self.s.run.target else ""
+            if not target:
+                return "error: say what to open: target 'host:port' or a command"
+        if act == "open" and target and command:
+            target = ""
+        if a.get("raw"):
+            data = re.sub(rb"\\x([0-9a-fA-F]{2})|\\([nrt0\\])", lambda m: bytes.fromhex(m.group(1).decode()) if m.group(1) else
+                          {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"0": b"\0", b"\\": b"\\"}[m.group(2)], text.encode("utf-8", "surrogateescape"))
+        else:
+            data = text.encode("utf-8", "surrogateescape") + b"\n"
+        try:
+            wait = max(0.2, min(float(a.get("wait") or 5), 120))
+        except (TypeError, ValueError):
+            wait = 5.0
+        got, log = self.box.session(act, name, target, command, data if act == "send" else b"", wait, self.s.stopped)
+        said = got.get("text") or ""
+        self.s.judge.output(said)
+        shown = {"open": f"session: open {target or command}", "send": f"session: send {text}"}.get(act, f"session: {act}")
+        self.s.record(self, shown, 0 if not got.get("error") else 1, said or got.get("error") or "", log)
+        self.log(" ".join(shown.split())[:160])
+        out = ctfengine._smart_slice(said, OUT_CHARS) or ("(it said nothing)" if act != "close" else "closed")
+        if got.get("error"):
+            out = f"error: {got['error']}\n" + said
+        elif act != "close" and not got.get("alive"):
+            out += "\n[the other side closed it]"
+        hint = self.s.judge.shaped(said)
+        if hint:
+            out += "\n[looks like a flag: " + " ".join(hint[:3]) + " - if it is the real one, call submit_flag]"
+        return out
 
     def catcher(self, a):
         """webhook.site: a public address that serves one page and records requests."""
@@ -770,6 +910,7 @@ class Solve:
         self.lanes = []
         self.notes, self.rest, self.fails = [(None, t) for t in getattr(run, "earlier", [])], {}, {}
         run.bb.notes = [t for _, t in self.notes]
+        self.speed = {}                                  # model -> how long its last answers took
         self.local_user = None
         self.over = threading.Event()
         self.flag, self.how = "", ""
@@ -784,8 +925,45 @@ class Solve:
             prov, _, name = model.partition("/")
             pm = (prov, name) if prov in providers.PROVIDERS and name else ("ollama", model)
             self.pool = [pm] + [p for p in self.pool if p != pm]
+        for pm in self.pool:                             # what the rest of AGX already found out: used up for today, or not answering
+            left = max(providers.cooling(pm[0]), providers.resting(*pm))
+            if left > 0:
+                self.rest[pm] = time.time() + left
         cloud = sum(p[0] != "ollama" for p in self.pool)
         self.n = max(1, min(int(lanes), cloud or 1, 4))
+
+    # -- how quick the models are
+    def took(self, pm, secs):
+        with self.lock:
+            self.speed[pm] = (self.speed.get(pm, []) + [secs])[-7:]
+
+    def usual(self, pm):
+        """Seconds this model normally takes, None when it has not answered yet."""
+        got = sorted(self.speed.get(pm, []))
+        return got[len(got) // 2] if got else None
+
+    def patience(self, pm):
+        """How long to wait for this model before asking another one as well."""
+        usual = self.usual(pm)
+        return HEDGE if usual is None else min(HEDGE, max(6, 2.5 * usual))
+
+    def wake(self):
+        """Ask the models for one word while the files are looked at, so that no solver starts on one that is asleep."""
+        awake = []
+
+        def one(pm):
+            try:
+                ask(pm[0], pm[1], [{"role": "user", "content": "Reply with the word ready."}], tools=None, timeout=20)
+                awake.append(pm)
+            except providers.RateLimited as e:
+                self.rest[pm] = time.time() + (providers.cool_after(pm[0], e) if e.daily else 30)
+            except Exception:
+                if awake:                                # the others answer, so it is this model and not the network
+                    self.rest[pm] = time.time() + 600
+        ts = [threading.Thread(target=one, args=(pm,), daemon=True) for pm in self.pool if pm[0] in PING]
+        for t in ts:
+            t.start()
+        return ts
 
     def stopped(self):
         return self.over.is_set() or self.run._stop_ev.is_set()
@@ -901,12 +1079,50 @@ class Solve:
             else:
                 self.note(me, f"A standard attack gave something ({how}): {text[:600]}")
 
+    def auto(self):
+        """Known attacks run straight against the live service, beside the models and without using any model
+        quota: ctfkit/auto.py (padding oracle, Python jail, SQL login bypass, template injection) in its own sandbox."""
+        target = (self.run.target or "").strip()
+        if not self.network or not re.search(r"https?://|\bnc\s+\S+\s+\d+|^[\w.-]+:\d{2,5}$|^(ssl|tls|tcp)://|s_client", target):
+            return
+        me = SimpleNamespace(name_="auto", idx=-2)
+        d = os.path.join(self.run.dir, "auto")
+        try:
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, ".desc.txt"), "w", encoding="utf-8") as fh:
+                fh.write(self.run.description)
+            cmd = f"$CTF_PY -m ctfkit.auto --target {shlex.quote(target)} --desc .desc.txt"
+            box = Box(d, True)
+            rc, out, _ = box.run(cmd, 300, self.stopped)
+            box.close()
+            if rc and not self.stopped():
+                self.log(f"auto · did not finish (exit {rc})")
+        except Exception as e:
+            self.log(f"auto · {type(e).__name__}: {e}")
+            return
+        for line in out.splitlines():
+            if self.stopped():
+                return
+            try:
+                hit = json.loads(line)
+                how, text = str(hit["how"]), str(hit["text"])
+            except (ValueError, KeyError, TypeError):
+                continue
+            self.judge.output(text)
+            self.log(f"auto · {how}")
+            flags = [f for f in self.judge.shaped(text) if self.judge.check(f)[0] == "yes"]
+            if len(flags) == 1 and hit.get("sure"):
+                self.submit(me, flags[0], f"Recovered by a standard attack on the live service: {how}.")
+            elif flags or text.strip():
+                self.note(me, f"A standard attack on the target gave something ({how}): {text[:600]}")
+
     def solve(self):
         run = self.run
         if not self.pool:
             self.log("no model can drive the solve: add a free key with `agx key`, or pull a local model that can use tools")
             return run.finish(None)
         self.bb.mode, self.bb.phase = "auto", "TRIAGE"
+        self.wake()
         old = list(self.bb.wrong)                          # "wrong flag, keep going" starts here again
         self.judge.wrong.update(old)
         if not run._ingested:
@@ -933,6 +1149,7 @@ class Solve:
         for l in self.lanes:
             l.start()
         threading.Thread(target=self.quick, daemon=True).start()
+        threading.Thread(target=self.auto, daemon=True).start()
         while any(l.is_alive() for l in self.lanes):
             if self.stopped():
                 break
