@@ -100,4 +100,6 @@ else
 fi
 
 AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/agx.py" diagnose >/dev/null
+WHY=$(cd "$ROOT" && "$VENV/bin/python" -c 'from agx_env.platforms import sandbox; print(sandbox.problem())' 2>/dev/null || true)
+[ -z "$WHY" ] || echo "[agx-ubuntu] No sandbox yet for code and CTF challenges. $WHY"
 echo "[agx-ubuntu] AGX Ubuntu LTS setup verified. Launch with: $ROOT/agx up"
