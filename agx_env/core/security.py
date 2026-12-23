@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from agx_env.core.config import restrict_private_permissions
 from agx_env.core.paths import safe_path, state_dir
+from agx_env.platforms.session import LOCKERS
 
 
 AUDIT_MAX_BYTES = 5 * 1024 * 1024
@@ -229,10 +230,12 @@ READ_ONLY_TOOLS = frozenset({
 
 _LOW_RISK_STATE_TOOLS = frozenset({
     "remember",
+    "remind",
     "make_skill",
     "project_note",
     "crew_run",
     "browser",
+    "draw",
 })
 
 KNOWN_TOOLS = SENSITIVE_TOOLS | READ_ONLY_TOOLS | _LOW_RISK_STATE_TOOLS
@@ -291,12 +294,15 @@ _COMPUTER_SAFE_CONTROLS = frozenset({
     "volume",
     "brightness",
     "mute",
+    "unmute",
     "play_pause",
     "play",
+    "pause",
     "next",
     "prev",
     "previous",
     "shot",
+    "cancel",                # what was set for later: a shutdown, a restart, sleep, a lock
 })
 
 _BROWSER_MUTATE_ACTIONS = frozenset({
@@ -375,9 +381,9 @@ _WRAPPERS = frozenset({"env", "nice", "nohup", "timeout", "setsid", "sudo", "doa
                        "stdbuf", "time"})
 
 
-def desktop_input_command(command: str, _depth: int = 0) -> str:
-    """The desktop-input program a shell command would run, or ''. A guard against the plain ways
-    round the computer tool, not a sandbox: a script the command starts is not looked into."""
+def _programs(command: str, _depth: int = 0):
+    """Each program a shell command would start, as (name, its words). Not a sandbox: a script the command starts is not
+    looked into."""
     for segment in _split_shell_segments(str(command or "").replace("\n", " ; ")):
         words = segment.split()
         while words:
@@ -392,17 +398,31 @@ def desktop_input_command(command: str, _depth: int = 0) -> str:
                 break
         if not words:
             continue
-        program = _strip_shell_obfuscation(words[0].lstrip("({`$"))
+        program = _strip_shell_obfuscation(words[0].lstrip("({`$").rstrip(")}`"))
+        yield program, [_strip_shell_obfuscation(w.rstrip(")}`")) for w in words[1:]]
+        if program in ("sh", "bash", "zsh", "dash") and "-c" in words and _depth < 3:
+            yield from _programs(segment.split("-c", 1)[1].strip().strip("\"'"), _depth + 1)
+
+
+def desktop_input_command(command: str) -> str:
+    """The desktop-input program a shell command would run, or ''. A guard against the plain ways
+    round the computer tool."""
+    for program, rest in _programs(command):
         if program in _DESKTOP_INJECTORS:
             return program
-        rest = [_strip_shell_obfuscation(w) for w in words[1:]]
         if program == "hyprctl" and {"sendshortcut", "sendkeystate", "movecursor", "exec"} & set(rest):
             return "hyprctl dispatch"
-        if program in ("sh", "bash", "zsh", "dash") and "-c" in words and _depth < 3:
-            inner = segment.split("-c", 1)[1].strip().strip("\"'")
-            found = desktop_input_command(inner, _depth + 1)
-            if found:
-                return found
+    return ""
+
+
+def lock_command(command: str) -> str:
+    """The program by which a shell command would start or end a lock screen, or ''. A locker has to outlive whatever starts
+    it: run as a command of ours it is killed when the command's time is up, and a lock screen that dies leaves the session
+    stuck behind it. Ending one is for the password at the computer (hyprlock opens on a plain signal)."""
+    for program, rest in _programs(command):
+        if program in LOCKERS or (program in ("pkill", "killall") and LOCKERS & set(rest)) or (
+                program == "loginctl" and any(w.startswith(("lock-session", "unlock-session")) for w in rest)):
+            return program
     return ""
 
 
@@ -447,7 +467,8 @@ def _split_shell_segments(raw: str) -> list[str]:
             cur = []
             i += 2
             continue
-        if ch in (";", "|", "\n"):
+        behind = ch == "&" and raw[i + 1:i + 2] != ">" and raw[i - 1:i] not in (">", "<")      # "a & b", not 2>&1 or &>
+        if behind or ch in (";", "|", "\n"):
             seg = "".join(cur).strip()
             if seg:
                 segs.append(seg)
@@ -471,6 +492,11 @@ def inspect_command_execution(cmd: str, root: str | None = None) -> tuple[bool, 
     for pat in _DANGEROUS_CMD_RES:
         if pat.search(raw):
             return True, f"matched block rule: {pat.pattern}"
+
+    locker = lock_command(raw)
+    if locker:
+        return True, (f"the lock screen is not started or stopped by a command: '{locker}' would leave the screen stuck; "
+                      "lock with the computer tool's lock action, or /pc lock")
 
     # Inspect individual pipeline/compound segments cleanly using unquoted split + shlex + normalized basename
     segments = _split_shell_segments(raw)
@@ -586,7 +612,7 @@ class ToolInspectorPipeline:
             return ToolInspectResult(PolicyDecision.DENY, f"unknown tool '{name}' denied by default")
 
         if mode in ("read_only", "plan"):
-            if name in _WRITE_TOOLS or name in _EXEC_TOOLS or name in ("remember", "make_skill", "project_note", "browser_submit"):
+            if name in _WRITE_TOOLS or name in _EXEC_TOOLS or name in ("remember", "remind", "draw", "make_skill", "project_note", "browser_submit"):
                 return ToolInspectResult(PolicyDecision.DENY, f"mode={mode} blocks mutating/exec tools")
             if name == "computer":         # as in 4.0: no computer access at all (screenshots and file search included)
                 return ToolInspectResult(PolicyDecision.DENY, f"mode={mode} blocks the computer tool")
@@ -799,6 +825,7 @@ __all__ = [
     "SENSITIVE_COMPUTER_ACTIONS",
     "is_sensitive_computer_action",
     "inspect_command_execution",
+    "lock_command",
     "PolicyDecision",
     "ToolInspectResult",
     "ToolInspectorPipeline",

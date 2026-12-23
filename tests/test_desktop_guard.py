@@ -471,6 +471,7 @@ class OtherWaysToType(GuardCase):
             for ans, want in (("a", False), ("n", False), ("", False), ("y", True)):
                 bot.ask = lambda q, minutes=0, a=ans: a
                 self.assertEqual(bot._allow("computer", {"action": "type_text", "shown": "s"})[0], want, ans)
+                self.assertEqual(bot._allow("computer", {"action": "poweroff"})[0], want, ans)
 
 
 class WebCard(GuardCase):

@@ -18,6 +18,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from agx_env.platforms.session import locker_running as _locker_running, session_env
+
 UNLOCKED, LOCKED, UNAVAILABLE, UNKNOWN = "unlocked", "locked", "unavailable", "unknown"
 
 INPUT_ACTIONS = frozenset({
@@ -31,7 +33,6 @@ APPROVAL_SECONDS = 600          # an older yes is not used
 MAX_SHOWN = 2400                # every surface can show this much whole (the phone trims at 2500)
 MAX_ASKS = 3                    # how often a changing target is asked about before giving up
 KEY_RE = re.compile(r"[A-Za-z0-9_]{1,40}")
-_LOCKERS = frozenset({"hyprlock", "swaylock", "gtklock", "waylock", "swaylock-effec"})   # /proc comm is cut at 15
 _TERMINALS = ("kitty", "alacritty", "foot", "wezterm", "ghostty", "konsole", "gnome-terminal", "xterm",
               "windowsterminal", "cmd.exe", "powershell", "conhost")
 _AGX_TITLE = re.compile(r"^AGX($|\s*[-—–·|:])")
@@ -50,31 +51,6 @@ class Window:
 
 
 # ------------------------------------------------------------------ the session
-def session_env() -> dict[str, str]:
-    """Point hyprctl and wtype at the user's session, also from the background service."""
-    env = dict(os.environ)
-    if not sys.platform.startswith("linux"):
-        return env
-    runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{getattr(os, 'getuid', lambda: 0)()}"
-    env["XDG_RUNTIME_DIR"] = runtime
-    if not env.get("WAYLAND_DISPLAY"):
-        try:
-            socks = sorted(n for n in os.listdir(runtime) if n.startswith("wayland-") and not n.endswith(".lock"))
-            if socks:
-                env["WAYLAND_DISPLAY"] = socks[0]
-        except OSError:
-            pass
-    if not env.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        try:
-            base = os.path.join(runtime, "hypr")
-            live = [d for d in os.listdir(base) if os.path.exists(os.path.join(base, d, ".socket.sock"))]
-            if live:
-                env["HYPRLAND_INSTANCE_SIGNATURE"] = max(live, key=lambda d: os.path.getmtime(os.path.join(base, d)))
-        except OSError:
-            pass
-    return env
-
-
 def _run(cmd: list[str]) -> str:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=4, env=session_env())
@@ -93,23 +69,6 @@ def _hypr_json(what: str) -> Any:
 
 
 # ------------------------------------------------------------------ is it locked?
-def _locker_running() -> str:
-    me = os.getuid()
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        try:
-            if os.stat(f"/proc/{name}").st_uid != me:
-                continue
-            with open(f"/proc/{name}/comm", encoding="utf-8", errors="replace") as fh:
-                comm = fh.read().strip()
-        except OSError:
-            continue                        # it ended while we looked
-        if comm in _LOCKERS:
-            return comm
-    return ""
-
-
 def _logind_veto() -> str:
     """logind may know the session is locked or switched away. Silence is not a yes:
     the compositor has to have answered already."""

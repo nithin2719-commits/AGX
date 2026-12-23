@@ -77,7 +77,7 @@ def read_json(path: str, default: object = None) -> object:
 
 def read_config_env(config_path: str | None = None) -> dict[str, str]:
     """Parse `config.env` (`export KEY=VALUE` or `KEY=VALUE`) safely without executing shell."""
-    target = config_path or os.path.join(paths.repo_root(), "config.env")
+    target = config_path or os.environ.get("AGX_CONFIG_FILE") or os.path.join(paths.repo_root(), "config.env")
     out: dict[str, str] = {}
     try:
         with open(target, encoding="utf-8", errors="replace") as fh:
@@ -106,7 +106,7 @@ def set_config_env_value(key: str, value: str, config_path: str | None = None, u
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
         raise ValueError(f"invalid environment variable key: {key!r}")
     v = str(value if value is not None else "").replace("\r", "").replace("\n", "")
-    target = config_path or os.path.join(paths.repo_root(), "config.env")
+    target = config_path or os.environ.get("AGX_CONFIG_FILE") or os.path.join(paths.repo_root(), "config.env")
     with _CFG_LOCK:
         try:
             with open(target, encoding="utf-8", errors="replace") as fh:

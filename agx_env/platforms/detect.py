@@ -8,6 +8,8 @@ import shutil
 import sys
 from typing import Any
 
+from agx_env.platforms.session import session_env
+
 
 def parse_os_release(path: str = "/etc/os-release") -> dict[str, str]:
     """Parse /etc/os-release cleanly without executing shell."""
@@ -62,11 +64,12 @@ def detect_windows_version() -> dict[str, Any]:
 def detect_desktop_environment() -> str:
     if sys.platform == "win32" or os.name == "nt":
         return "win32"
-    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+    env = session_env()                     # the dashboard starts before the desktop does
+    if env.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return "hyprland"
-    if os.environ.get("WAYLAND_DISPLAY"):
+    if env.get("WAYLAND_DISPLAY"):
         return "wayland"
-    if os.environ.get("DISPLAY"):
+    if env.get("DISPLAY"):
         return "x11"
     return "headless"
 

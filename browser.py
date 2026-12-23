@@ -86,6 +86,7 @@ CGNAT = ipaddress.ip_network("100.64.0.0/10")        # Tailscale addresses
 
 
 from agx_env.core.locks import is_pid_alive as _is_pid_alive
+from agx_env.platforms.session import session_env
 from agx_env.core.net import (
     is_dangerous_scheme,
     is_loopback_host as _is_loopback,
@@ -251,26 +252,6 @@ def _run():
     return r
 
 
-def _display_env():
-    """A shown window needs the desktop session; the dashboard service may not
-    have it in its environment, so borrow it from systemd's user manager."""
-    env = dict(os.environ)
-    if env.get("WAYLAND_DISPLAY") or env.get("DISPLAY"):
-        return env
-    if not sys.platform.startswith("linux") or not shutil.which("systemctl"):
-        return env
-    try:
-        out = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True,
-                             timeout=5).stdout
-    except (OSError, subprocess.SubprocessError):
-        out = ""
-    for line in out.splitlines():
-        k, _, v = line.partition("=")
-        if k in ("WAYLAND_DISPLAY", "DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "XDG_SESSION_TYPE"):
-            env[k] = v
-    return env
-
-
 def _die_with_parent():
     """In the child, before Chromium starts: a hidden browser ends when the
     process that started it ends, however it ends (a closed terminal, a kill),
@@ -299,7 +280,7 @@ def launch(show=False):
         os.remove(port_file)
     except OSError:
         pass
-    env = _display_env() if show else dict(os.environ)
+    env = session_env() if show else dict(os.environ)      # the dashboard has no display of its own
     if show and not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
         raise BrowserError("no desktop to show the browser on (no WAYLAND_DISPLAY or DISPLAY)")
     tried = []
@@ -1229,7 +1210,7 @@ def ext_result(cid, result):
         if sx is not None and sy is not None and shutil.which("hyprctl"):
             try:
                 subprocess.run(["hyprctl", "dispatch", "movecursor", str(int(sx)), str(int(sy))],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1, env=session_env())
             except Exception:
                 pass
     with _EXT_LOCK:

@@ -161,7 +161,7 @@ class WebAsks(unittest.TestCase):
     for the page's Yes / Always / No."""
 
     def fake_run(self, answers):
-        def run(convo, tools=None, project=None, approve=None, max_steps=8):
+        def run(convo, tools=None, project=None, approve=None, max_steps=8, **kw):
             yield "model", "nvidia/x"
             for _ in range(2):
                 ok = approve("browser", {"action": "click", "site": "github.com", "element": "the button “Go”"})

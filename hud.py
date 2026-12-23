@@ -17,6 +17,7 @@ from enum import Enum
 
 from agx_env.core.paths import temp_dir
 from agx_env.core.resilience import CircuitBreaker, CircuitOpenError, CircuitState
+from agx_env.platforms.session import session_env
 
 STATE_FILE = os.environ.get("AGX_HUD_STATE_FILE") or os.path.join(temp_dir(), "agx_voice_state")
 STATE_JSON_FILE = STATE_FILE + ".json"
@@ -57,8 +58,8 @@ class HyprError(RuntimeError):
 
 
 def hypr_socket_path():
-    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    env = session_env()
+    sig, runtime = env.get("HYPRLAND_INSTANCE_SIGNATURE"), env.get("XDG_RUNTIME_DIR")
     if not sig or not runtime:
         raise HyprError("not inside a Hyprland session")
     path = os.path.join(runtime, "hypr", sig, ".socket.sock")
@@ -93,7 +94,7 @@ def hypr_query(name):
     except HyprError:
         if not shutil.which("hyprctl"):
             raise
-        r = subprocess.run(["hyprctl", name, "-j"], capture_output=True, text=True, timeout=3)
+        r = subprocess.run(["hyprctl", name, "-j"], capture_output=True, text=True, timeout=3, env=session_env())
         if r.returncode != 0:
             raise HyprError((r.stderr or r.stdout or "hyprctl failed").strip()[:160])
         return json.loads(r.stdout or "{}")
@@ -110,7 +111,8 @@ def hypr_dispatch(*args):
     except HyprError:
         if not shutil.which("hyprctl"):
             raise
-        r = subprocess.run(["hyprctl", "dispatch", *[str(a) for a in args]], capture_output=True, text=True, timeout=3)
+        r = subprocess.run(["hyprctl", "dispatch", *[str(a) for a in args]], capture_output=True, text=True, timeout=3,
+                           env=session_env())
         if r.returncode != 0:
             raise HyprError((r.stderr or r.stdout or "dispatch failed").strip()[:160])
         return True
@@ -310,7 +312,7 @@ def snapshot():
         "system": _sys_metrics(),
         "gpu": gpu,
         "hyprland": {
-            "active": bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")),
+            "active": bool(session_env().get("HYPRLAND_INSTANCE_SIGNATURE")),
             "window": win,
             "windows": win_count,
         },

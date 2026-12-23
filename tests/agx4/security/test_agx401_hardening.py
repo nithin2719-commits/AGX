@@ -358,11 +358,13 @@ class TestCentralAuthorizationCallers(unittest.TestCase):
         fake = mock.Mock(returncode=0, stdout="", stderr="")
         with mock.patch.object(workspace.sys, "platform", "linux"), \
              mock.patch("subprocess.run", return_value=fake), \
+             mock.patch.object(workspace, "lock_screen", side_effect=[(True, "Locked"), (False, "nothing here locks")]), \
              mock.patch.object(security, "audit_event") as audit:
             workspace.computer_do({"op": "mute"})                      # dashboard Computer page / CLI /pc
             workspace.computer_do({"op": "rm -rf /"})                  # refused: recorded as a failure
             agent.computer({"action": "mute"})                          # the agent's computer tool
             workspace.computer_do({"op": "lock"})                      # power action: request + outcome
+            workspace.computer_do({"op": "lock"})                      # one that did not lock is recorded as a failure
         rows = [(c.args[0], c.args[1].get("op"), c.kwargs.get("actor"), c.kwargs.get("ok"))
                 for c in audit.call_args_list if c.args and c.args[0].startswith("computer_control")]
         self.assertIn(("computer_control", "mute", "user", True), rows)
@@ -370,6 +372,7 @@ class TestCentralAuthorizationCallers(unittest.TestCase):
         self.assertIn(("computer_control", "mute", "agent", True), rows)
         self.assertIn(("computer_control_request", "lock", "user", True), rows)
         self.assertIn(("computer_control", "lock", "user", True), rows)
+        self.assertIn(("computer_control", "lock", "user", False), rows)
 
     def test_volume_and_brightness_keep_their_4_0_approval_rules(self):
         """4.0 parity on both paths, so 4.0.1 loosens neither:
@@ -417,6 +420,7 @@ class TestCentralAuthorizationCallers(unittest.TestCase):
         """Architecture guard: every direct agent.run_command/run_code call outside agent.py is a reviewed,
         gated site. A new direct call must be routed through agent.run_tool or added here with its gate."""
         reviewed = {
+            ("phone.py", 'agent.run_command("ip -brief -4 addr show up", timeout=10)'),      # fixed, and only looks
             ("wabot.py", "agent.run_code(lang, code, stdin)"),                       # bwrap-only, no host access
             ("wabot.py", "agent.run_command(STATUS_SCRIPT, os.path.expanduser(\"~\"), timeout=15)"),  # fixed script
             ("workspaces_os.py", "agent.run_command(cmd, root=root, timeout=90, sandbox=bool(sandbox))"),  # policy-checked

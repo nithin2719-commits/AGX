@@ -148,7 +148,7 @@ class TestCrossPlatformAdapters(unittest.TestCase):
 
         # Simulated Win32 platform behavior across wabot, dashboard crew actions, workspace, voice, agx CLI
         with mock.patch.object(wabot.sys, "platform", "win32"):
-            env = wabot._display_env()
+            env = wabot.session_env()
             self.assertIsInstance(env, dict)
 
         with mock.patch.object(dashboard.sys, "platform", "win32"):

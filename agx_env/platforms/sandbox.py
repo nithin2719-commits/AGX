@@ -10,6 +10,7 @@ import tempfile
 from typing import Any
 
 from agx_env.platforms.process import kill_tree, popen_kwargs, shell_argv
+from agx_env.platforms.session import SESSION_VARS, session_env
 
 
 _SECRET_ENV_SUBSTRINGS = (
@@ -67,8 +68,9 @@ def minimal_sandbox_env(work_dir: str | None = None, *, extra: dict[str, str] | 
 def scrub_command_env(work_dir: str | None = None) -> dict[str, str]:
     """Build host execution env for non-sandboxed approved commands while stripping known secret env vars."""
     out = dict(minimal_sandbox_env(work_dir))
-    for k in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY"):
-        val = os.environ.get(k)
+    env = session_env()                     # an approved command may be about the desktop: tell it where that is
+    for k in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONPATH", *SESSION_VARS):
+        val = env.get(k)
         if val:
             out[k] = val
     return out

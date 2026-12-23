@@ -10,6 +10,7 @@ import webbrowser
 from typing import Any
 
 from agx_env.platforms.process import popen_kwargs
+from agx_env.platforms.session import session_env
 
 
 def open_url(url: str) -> tuple[bool, str]:
@@ -51,7 +52,7 @@ def capture_screenshot(out_path: str) -> tuple[bool, str]:
         if not exe:
             continue
         try:
-            r = subprocess.run([exe] + args, capture_output=True, timeout=5.0)
+            r = subprocess.run([exe] + args, capture_output=True, timeout=5.0, env=session_env())
             if r.returncode == 0 and os.path.isfile(dest):
                 return True, tool
         except Exception:
@@ -80,7 +81,7 @@ def clipboard_get() -> tuple[bool, str]:
         if not path:
             continue
         try:
-            r = subprocess.run([path] + args, capture_output=True, text=True, timeout=2.0)
+            r = subprocess.run([path] + args, capture_output=True, text=True, timeout=2.0, env=session_env())
             if r.returncode == 0:
                 return True, r.stdout
         except Exception:
@@ -113,7 +114,7 @@ def clipboard_set(text: str) -> tuple[bool, str]:
         if not path:
             continue
         try:
-            r = subprocess.run([path] + args, input=val, text=True, capture_output=True, timeout=2.0)
+            r = subprocess.run([path] + args, input=val, text=True, capture_output=True, timeout=2.0, env=session_env())
             if r.returncode == 0:
                 return True, exe
         except Exception:
@@ -154,7 +155,7 @@ def send_notification(title: str, message: str) -> tuple[bool, str]:
     exe = shutil.which("notify-send")
     if exe:
         try:
-            r = subprocess.run([exe, clean_title, clean_msg], capture_output=True, timeout=3.0)
+            r = subprocess.run([exe, clean_title, clean_msg], capture_output=True, timeout=3.0, env=session_env())
             return r.returncode == 0, "notify-send"
         except Exception as exc:
             return False, str(exc)

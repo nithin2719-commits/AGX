@@ -38,6 +38,7 @@ from agx_env.core.security import (
     inspect_command_execution,
     is_dangerous_command,
     is_sensitive_computer_action,
+    lock_command,
     redact_obj,
     redact_secrets,
     run_with_timeout,
