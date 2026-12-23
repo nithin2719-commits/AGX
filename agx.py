@@ -3638,12 +3638,12 @@ def _python_dashboard_cmd(cmd):
         except OSError:
             pass
         if cmd in ("down", "stop"):
-            print("AGX 4.0 dashboard stopped.")
+            print("AGX dashboard stopped.")
             return
     if cmd in ("up", "start", "restart"):
         existing = _read_dashboard_pid()
         if existing and is_pid_alive(existing) and _dashboard_healthy():
-            print(f"AGX 4.0 dashboard already running (pid {existing}) -> {DASH}")
+            print(f"AGX dashboard already running (pid {existing}) -> {DASH}")
             return
         port_busy = _local_port_in_use()
         if port_busy:
@@ -3675,11 +3675,11 @@ def _python_dashboard_cmd(cmd):
             except OSError:
                 pass
             die(f"AGX dashboard exited immediately with code {proc.returncode}")
-        print(f"AGX 4.0 dashboard started (pid {proc.pid}) -> {DASH}")
+        print(f"AGX dashboard started (pid {proc.pid}) -> {DASH}")
         if ready and _dashboard_ui_missing():
             die("the dashboard is running (its API works), but its web UI files are missing. "
-                f"Open {DASH} to see where it looked, then reinstall AGX "
-                "(pip install --force-reinstall agx) or set AGX_WEB_DIR. `agx down` stops it.")
+                f"Open {DASH} to see where it looked, then reinstall AGX from the file you installed it from "
+                "or set AGX_WEB_DIR. `agx down` stops it.")
 
 
 def main(argv=None):

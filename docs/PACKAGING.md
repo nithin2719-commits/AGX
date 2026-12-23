@@ -27,7 +27,7 @@ Only `rich`, `prompt-toolkit` and (below Python 3.11) `tomli` are required. Ever
 | `voice` | speech to text and text to speech | voice controls say the models are missing |
 | `browser` | Playwright browser automation | the browser tool is unavailable |
 
-**Pillow is optional, not mandatory**: it is a visual nicety, a mandatory install would add about 4 MB for everyone, and the code already degrades. Install it with `pip install "agx[pictures]"`. The tests that need Pillow skip without it, and `tests/test_computer_phone.py::NoPillow` checks the without-Pillow behaviour on purpose. `verify_wheel_dashboard.py` installs into a fresh environment, so it exercises the without-Pillow case for real.
+**Pillow is optional, not mandatory**: it is a visual nicety, a mandatory install would add about 4 MB for everyone, and the code already degrades. Install it with `pip install pillow`. The tests that need Pillow skip without it, and `tests/test_computer_phone.py::NoPillow` checks the without-Pillow behaviour on purpose. `verify_wheel_dashboard.py` installs into a fresh environment, so it exercises the without-Pillow case for real.
 
 ## How the dashboard finds its UI
 

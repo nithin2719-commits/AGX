@@ -498,7 +498,8 @@ def missing_ui_message(text=False):
     """What to do when the UI files cannot be found: plain text for the log, HTML for the page."""
     looked = web_dir_candidates()
     files = ", ".join(WEB_FILES)
-    fix = ("Reinstall AGX (pip install --force-reinstall agx, or re-run installers/<your OS>/install), "
+    # the name "agx" on PyPI is another product: nobody may be told to install that
+    fix = ("Reinstall AGX from the file you installed it from (pip install --force-reinstall FILE.whl), re-run installers/YOUR-OS/install, "
            "run the dashboard from a source checkout, or set AGX_WEB_DIR to a folder holding " + files + ".")
     if text:
         return ("AGX dashboard: the web UI files were not found (" + files + "). Looked in: "

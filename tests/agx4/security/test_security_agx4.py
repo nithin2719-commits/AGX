@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -305,6 +306,25 @@ class TestSecurityAndAutomationAGX4(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class TestNoForeignPackage(unittest.TestCase):
+    def test_nobody_is_told_to_install_somebody_elses_package(self):
+        """The name "agx" on PyPI is another product. Advice to install it, in a message or a guide, would put a stranger's code
+        on the reader's computer."""
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        advice = re.compile(r"""(?:pipx?|uv)3?(?:\s+\S+)?\s+install\b[^\n|;&`)#]*[\s"'\\]agx(?=["'\s\\`),.\[]|$)""", re.M)
+        self.assertTrue(advice.search('run pip install --force-reinstall agx, or'))
+        self.assertTrue(advice.search('pip install "agx[crew]"'))
+        self.assertFalse(advice.search("pip install ./agx_ai-4.3.0-py3-none-any.whl"))
+        found = []
+        for folder, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in (".git", ".venv", "node_modules", "state", "logs", "workspace", "tests", "__pycache__")]
+            for name in files:
+                if name.endswith((".py", ".md", ".sh", ".ps1", ".cmd", ".js", ".html", ".yml")):
+                    with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+                        found += [f"{os.path.relpath(os.path.join(folder, name), root)}: {m.group(0)}" for m in advice.finditer(fh.read())]
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":

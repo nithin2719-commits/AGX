@@ -31,13 +31,13 @@ os.environ["CREWAI_TRACING_ENABLED"] = "false"
 os.environ["CREWAI_TELEMETRY_OPT_OUT"] = "true"
 os.environ["OTEL_SDK_DISABLED"] = "true"
 
-try:  # optional: planning meetings need the 'crew' extra (pip install "agx[crew]")
+try:  # optional: planning meetings need crewai (pip install crewai)
     from crewai import Agent, Task, Crew, LLM  # noqa: E402
     CREWAI_MISSING = ""
 except ImportError as _crew_err:  # importing AGX (packaging, import checks) must not need crewai
     Agent = Task = Crew = LLM = None
     CREWAI_MISSING = (f"crewai is not installed ({_crew_err}); planning meetings need it: "
-                      "pip install \"agx[crew]\" (or: pip install crewai)")
+                      "pip install crewai")
 
 
 def read(path, limit=6000):

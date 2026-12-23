@@ -60,7 +60,7 @@ The installers above set up the full environment: systemd units or the process l
 
 ```bash
 python -m venv ~/.venvs/agx && . ~/.venvs/agx/bin/activate     # Windows: ~\.venvs\agx\Scripts\Activate.ps1
-pip install agx-4.3.0-py3-none-any.whl                          # or the .tar.gz source distribution
+pip install ./agx_ai-4.3.0-py3-none-any.whl                     # the file itself: the name "agx" on PyPI is another product
 agx --version
 agx up            # starts the dashboard on http://127.0.0.1:8765 (AGX_PORT changes the port)
 agx status
@@ -75,7 +75,7 @@ What a pip install contains, and where it keeps its files:
 | Runtime state (token, PID file, databases) | `~/.local/share/agx/state` (`%LOCALAPPDATA%\AGX\state` on Windows); `AGX_STATE_DIR` overrides |
 | Settings, logs, project list | `~/.local/share/agx` (`%LOCALAPPDATA%\AGX`); `AGX_DATA_DIR` overrides |
 
-Nothing is written into `site-packages`. If the dashboard cannot find its UI files, `agx up` fails and the page answers 503, both naming the folders it searched and the fix: reinstall with `pip install --force-reinstall`, or set `AGX_WEB_DIR` to a folder holding the four files. The API keeps working in the meantime.
+Nothing is written into `site-packages`. If the dashboard cannot find its UI files, `agx up` fails and the page answers 503, both naming the folders it searched and the fix: reinstall with `pip install --force-reinstall` and the same file, or set `AGX_WEB_DIR` to a folder holding the four files. The API keeps working in the meantime.
 
 A pip install does **not** include the crew shell scripts (`stop.sh`, `add-project.sh`, ...), systemd units or the optional extras. The dashboard says so when you use those controls. Use a checkout and its installer for them.
 

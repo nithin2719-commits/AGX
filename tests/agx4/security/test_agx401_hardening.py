@@ -699,7 +699,7 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
             with mock.patch.object(dashboard, "WEB", ""):
                 text, ok = dashboard.web_asset("index.html")
                 self.assertFalse(ok)
-                for must in ("web UI files missing", "AGX_WEB_DIR", "pip install --force-reinstall agx",
+                for must in ("web UI files missing", "AGX_WEB_DIR", "pip install --force-reinstall FILE.whl",
                              html_escape(os.path.join(dashboard.BASE, "web"))):
                     self.assertIn(must, text)
                 self.assertIn("Looked in", dashboard.missing_ui_message(text=True))
