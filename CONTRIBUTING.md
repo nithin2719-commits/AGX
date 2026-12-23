@@ -46,15 +46,17 @@ The dashboard will be available at `http://localhost:8799`.
 
 ## Running tests and CI checks
 
-### Offline unit tests
+### The tests
 
-Run the local unit test suite using Python's `unittest` discovery:
+Run them the way CI does. Each test file gets a process of its own, and several run side by side:
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 scripts/run_tests.py              # everything
+python3 scripts/run_tests.py voice ctf    # the files with "voice" or "ctf" in their name
+python3 scripts/run_tests.py --no-browser # without the tests that need Chromium
 ```
 
-All test cases in `tests/test_agx.py` run offline. They do not initiate network connections, invoke external APIs, or query live models.
+The tests are offline: they talk to stand-in models, not to real ones. They keep their chats, logs and undo history in a temporary folder, never in the `state/` of the copy you run them from.
 
 ### Continuous integration
 
@@ -66,7 +68,7 @@ The workflow executes five checks:
    ```bash
    python -m py_compile *.py
    ```
-3. **Offline unit tests:** Runs `python -m unittest discover -s tests -v`.
+3. **Tests:** Runs `python scripts/run_tests.py`.
 4. **Web syntax check:** Validates JavaScript syntax in the frontend without requiring a build step:
    ```bash
    node --check web/app.js
@@ -144,7 +146,7 @@ If the provider supplies models suitable for specific workflows (`code`, `reason
 
 ### 4. Verify test suite
 
-Run `python3 -m unittest discover -s tests -v`. The test `test_every_provider_has_every_tier` enforces that every registered provider defines patterns for `big`, `small`, and `vision`.
+Run `python3 scripts/run_tests.py`. The test `test_every_provider_has_every_tier` enforces that every registered provider defines patterns for `big`, `small`, and `vision`.
 
 ## Adding an image engine
 

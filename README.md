@@ -90,7 +90,7 @@ agx ctf "Can you become admin?" http://chall.example.org:1337
 ```
 
 - Well-known weaknesses (repeating XOR, classic ciphers, weak RSA, layered encodings, data hidden in files) are tried by an ordinary program first, often solving within a second and without any model.
-- Meanwhile two models work on it separately, each in its own sandbox with the tools you have installed, and share what they find.
+- Meanwhile up to three models work on it separately, each in its own sandbox with the tools you have installed, and share what they find.
 - A flag counts only if the challenge itself produced it. Guesses and flags copied from the description are refused. If the platform says no, it goes on looking.
 
 How good is it? On the eight practice challenges in [`scripts/ctf_bench.py`](scripts/ctf_bench.py), free models solved **4 of 8** within 20 minutes: reused signature nonces (28 seconds), a network capture, a program to reverse and a buffer overflow. A Python jail, a template injection, a padding oracle and an admin bot were not solved in that time. Use it only on challenges and systems you are allowed to attack.

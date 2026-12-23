@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **The CTF solver waits less.** Three solvers instead of two; a model that is slow for its own usual pace has the same question passed to others and the first answer wins; models that are asleep are found out at the start; a provider whose free requests are used up for the day is left alone instead of being asked every two minutes; and a plain `nc` on a silent service ends after 10 seconds instead of 60.
+
 ## [4.3.0] - 2026-12-22
 
 ### Added

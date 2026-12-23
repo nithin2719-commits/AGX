@@ -76,6 +76,7 @@ py-modules = [
     "memory_os",
     "planner",
     "proactive",
+    "phone",
     "providers",
     "rc",
     "repomap",
