@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The phone assistants write like a person texting**, in a few lines, with instructions of their own instead of the ones for coding. A new chat starts after six quiet hours. *lock*, *vol 40*, *battery* or *shutdown in 10 min* are done at once, without a model.
 - **An answer that says something was done although no tool ran** is sent back to the model once; if still nothing ran, AGX tells you.
 - **The CTF solver reads answers while they are written.** The strongest model that is awake gets each turn, a long thought is no longer cut off, and a model that is full is asked again when it has room.
+- **Big challenge files cost no time and no room** on btrfs and xfs: each solver's copy of a disk image shares its data with the original.
 - **Free models are chosen by what they can do now**: catalogues are read from the providers, models that have disappeared are left out, and the limits each provider reports are respected.
 
 ### Fixed

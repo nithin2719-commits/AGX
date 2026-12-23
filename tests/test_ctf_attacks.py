@@ -75,6 +75,25 @@ class Confined(unittest.TestCase):
         self.assertTrue(os.path.islink(os.path.join(self.tmp, "copy", "a")))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "copy", "sub")))
 
+    def test_a_copy_is_a_file_of_its_own(self):
+        """Shared data or not: what happens to a copy must not reach the original."""
+        first, copy = os.path.join(self.box, "disk.img"), os.path.join(self.tmp, "copy", "disk.img")
+        with open(first, "wb") as fh:
+            fh.write(os.urandom(300_000))
+        os.chmod(first, 0o750)
+        with open(first, "rb") as fh:
+            data = fh.read()
+        for clone in (True, False):                          # with the file system's help and without
+            with mock.patch.object(confined, "fcntl", confined.fcntl if clone else None):
+                confined.copy_tree(self.box, os.path.dirname(copy))
+            with open(copy, "rb+") as fh:
+                self.assertEqual(fh.read(), data)
+                fh.seek(0)
+                fh.write(b"changed")
+            self.assertEqual(os.stat(copy).st_mode & 0o777, 0o750)
+            with open(first, "rb") as fh:
+                self.assertEqual(fh.read(), data)
+
 
 @unittest.skipUnless(shutil.which("bwrap") and subprocess.run(["bwrap", "--ro-bind", "/", "/", "--unshare-net", "true"], capture_output=True).returncode == 0,
                      "bubblewrap does not work here")

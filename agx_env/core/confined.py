@@ -11,6 +11,11 @@ import os
 import shutil
 import stat
 
+try:
+    import fcntl
+except ImportError:                      # Windows
+    fcntl = None
+
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _DIR = getattr(os, "O_DIRECTORY", 0)
 _QUICK = getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
@@ -116,6 +121,21 @@ def write_bytes(root: str, rel: str, data: bytes) -> None:
         fh.write(data)
 
 
+def _copy(src: str, dst: str) -> str:
+    """One file. Where the file system can (btrfs, xfs), the copy shares its data with the original until one of them is
+    changed: a disk image is there at once, and four copies of it take the room of one."""
+    if fcntl:
+        try:
+            fd = os.open(src, os.O_RDONLY | _NOFOLLOW | _QUICK)
+            with os.fdopen(fd, "rb") as a, open(dst, "wb") as b:
+                fcntl.ioctl(b.fileno(), 0x40049409, a.fileno())          # FICLONE
+            shutil.copystat(src, dst)
+            return dst
+        except OSError:
+            pass
+    return shutil.copy2(src, dst)
+
+
 def copy_tree(src: str, dst: str, *skip: str) -> None:
     """Copy a folder a sandbox has written to: links stay links (they mean nothing outside the sandbox they are used in)."""
     def special(folder, names):
@@ -128,4 +148,4 @@ def copy_tree(src: str, dst: str, *skip: str) -> None:
             if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
                 out.add(n)                               # a pipe would block the copy for ever
         return out
-    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True, ignore=special)
+    shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True, ignore=special, copy_function=_copy)
