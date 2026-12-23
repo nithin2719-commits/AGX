@@ -4044,14 +4044,14 @@ Object.assign(DO, {
 // the last chats, then the chat box. Everything else is one click away (the
 // rail, Ctrl+K). It polls only while you're looking at it (the light reading,
 // about 0.1 s on the server).
-const HUD = {d: null, busy: false};
+const HUD = {d: null, busy: false, cpu: []};
 const deckOn = () => VIEW === 'chat' && !WS.log.length && !document.hidden;
 async function hudFetch() {
   if (HUD.busy) return;
   HUD.busy = true;
   try {
     const j = await post({action: 'ws_computer', lite: true});
-    if (j && j.ok) { HUD.d = j; hudRender(); }
+    if (j && j.ok) { HUD.d = j; HUD.cpu = [...HUD.cpu, j.cpu || 0].slice(-7); hudRender(); }
     wxFetch();
   } catch (e) { /* the live dot says so */ } finally { HUD.busy = false; }
 }
@@ -4074,7 +4074,7 @@ function statList(d) {
   const b = d.battery, mem = d.mem || {}, disk = d.disk || {}, pct = (u, t) => t ? Math.round(100 * u / t) : 0, t = d.temp;
   const mp = pct(mem.used, mem.total), dp = pct(disk.used, disk.total);
   return [
-    b ? {k: 'bat', l: 'Battery', v: `${b.pct}%${b.status === 'Charging' ? ' charging' : ''}`, p: b.pct, st: powerLine(b)[1], tip: powerLine(b)[0]}
+    b ? {k: 'bat', l: 'Battery', v: `${b.pct}%`, p: b.pct, st: powerLine(b)[1], tip: powerLine(b)[0]}
       : {k: 'bat', l: 'Power', v: 'mains', p: 100, st: 'ok'},
     {k: 'cpu', l: 'CPU', v: d.cpu == null ? '–' : `${d.cpu}%`, p: d.cpu, st: d.cpu > 90 ? 'warn' : 'ok', tip: `load ${(d.load || [])[0] || '–'}`},
     {k: 'mem', l: 'Memory', v: `${mp}%`, p: mp, st: mp > 90 ? 'warn' : 'ok', tip: `${gb(mem.used || 0)} of ${gb(mem.total || 0)} in use`},
@@ -4083,6 +4083,25 @@ function statList(d) {
       tip: d.wifi ? d.wifi.ssid : 'not connected'},
     ...(t == null ? [] : [{k: 'temp', l: 'Heat', v: `${t}°`, p: t, st: t >= 90 ? 'bad' : t >= 80 ? 'warn' : 'ok'}]),
   ];
+}
+// Each reading has a small drawing of itself that shows the value: battery cells, the last processor loads, memory cells,
+// a disk's ring, the bars of the signal, a thermometer. All 18 px high.
+const ST_ART = {
+  bat: `<svg width="38" height="18" viewBox="0 0 38 18"><rect class="line" x="1" y="2.5" width="32" height="13" rx="3.2"/><path class="nub" d="M35.6 7v4"/>${
+    [0, 1, 2, 3, 4, 5, 6, 7].map(i => `<rect class="c" style="--i:${i}" x="${3.6 + i * 3.45}" y="5" width="2.45" height="8" rx=".7"/>`).join('')}<path class="bolt" d="M18.9 .8l-6 9.3h4.1l-1.5 7.1 6.3-9.6h-4.2z"/></svg>`,
+  cpu: `<svg width="26" height="18" viewBox="0 0 26 18">${[0, 1, 2, 3, 4, 5, 6].map(i => `<rect class="c on v" x="${1 + i * 3.6}" y="2" width="2.3" height="14" rx=".6"/>`).join('')}</svg>`,
+  mem: `<svg width="25" height="18" viewBox="0 0 25 18">${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => `<rect class="c" x="${1 + (i >> 1) * 4.8}" y="${i % 2 ? 3 : 9.8}" width="3.6" height="5.2" rx=".9"/>`).join('')}</svg>`,
+  disk: '<svg width="18" height="18" viewBox="0 0 18 18"><circle class="back" cx="9" cy="9" r="6.6"/><circle class="ring" cx="9" cy="9" r="6.6" pathLength="100" transform="rotate(-90 9 9)"/><circle class="hub" cx="9" cy="9" r="1.7"/></svg>',
+  wifi: `<svg width="21" height="18" viewBox="0 0 21 18">${[0, 1, 2, 3].map(i => `<rect class="c" x="${1 + i * 5}" y="${11.5 - i * 3.1}" width="3.4" height="${4.5 + i * 3.1}" rx=".9"/>`).join('')}</svg>`,
+  temp: '<svg width="13" height="18" viewBox="0 0 13 18"><path class="line" d="M8.7 10V3.7a2.2 2.2 0 10-4.4 0V10a4 4 0 104.4 0z"/><path class="mercury" d="M6.5 13.2V3.6" pathLength="100"/><circle class="hub" cx="6.5" cy="13.2" r="2"/></svg>',
+};
+function statArt(el, g) {
+  const p = Math.min(100, Math.max(0, g.p || 0)), cells = $$('.c:not(.v)', el), n = g.k === 'wifi' ? (p ? Math.max(1, Math.ceil(p / 25)) : 0) : Math.ceil(p / 100 * cells.length);
+  cells.forEach((c, i) => { if (c.classList.contains('on') !== i < n) c.classList.toggle('on', i < n); });
+  $$('.c.v', el).forEach((c, i, all) => {
+    const v = Math.max(15, HUD.cpu[HUD.cpu.length - all.length + i] || 0) / 100, s = `scaleY(${v.toFixed(2)})`;
+    if (c.dataset.s !== s) { c.dataset.s = s; c.style.transform = s; }
+  });
 }
 function hudRender() {
   const d = HUD.d;
@@ -4094,15 +4113,18 @@ function hudRender() {
     let el = $(`.st[data-k="${g.k}"]`, box);
     if (!el) {
       el = document.createElement('span');
-      el.className = 'st'; el.dataset.k = g.k; el.innerHTML = '<span></span> <b></b>';
+      el.className = 'st'; el.dataset.k = g.k; el.innerHTML = `<i class="art" aria-hidden="true">${ST_ART[g.k] || ''}</i><span></span> <b></b>`;
       box.appendChild(el);
     }
-    setText(el.firstChild, g.l);
+    setText($('span', el), g.l);
+    statArt(el, g);
     setText($('b', el), g.v);
     if (el.dataset.st !== g.st) el.dataset.st = g.st;
-    const p = Math.min(100, Math.max(0, Math.round(g.p || 0))) + '%';
-    if (el.dataset.p !== p) { el.dataset.p = p; el.style.setProperty('--fill', p); }
-    if (el.title !== (g.tip || '')) el.title = g.tip || '';
+    const plug = g.k === 'bat' && d.battery ? String(d.battery.status === 'Charging') : '';
+    if (plug && el.dataset.on !== plug) { if (el.dataset.on && !STILL) replay(el, 'zap'); el.dataset.on = plug; }      // plugged in or pulled out
+    const p = String(Math.min(100, Math.max(0, Math.round(g.p || 0))));
+    if (el.dataset.p !== p) { el.dataset.p = p; el.style.setProperty('--n', p); }
+    if (el.title !== (g.tip || '')) { el.title = g.tip || ''; if (g.k === 'bat') el.setAttribute('aria-label', `${g.l} ${g.tip || g.v}`); }
   });
   [...box.children].forEach(el => { if (!list.some(g => g.k === el.dataset.k)) el.remove(); });
   if (!WS.project && WS.mode !== 'image') setText($('#greetp'), '');
@@ -4159,13 +4181,32 @@ const HM = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
 function deckClock() {
   const now = new Date();
   const hm = now.toLocaleTimeString([], HM), clock = $('#hclock');
-  if (clock.dataset.t && clock.dataset.t !== hm && !STILL) {
-    replay(clock, 'turned');
-  }
-  rollText(clock, hm);
+  if (clock.dataset.t && clock.dataset.t !== hm && !STILL && !document.hidden) glitchTime(clock, hm);
+  else rollText(clock, hm);
   rollText($('#hsec'), String(now.getSeconds()).padStart(2, '0'));
   clock.parentNode.style.setProperty('--s', now.getSeconds());
   setText($('#hdate'), now.toLocaleDateString([], {weekday: 'long', day: 'numeric', month: 'long'}));
+}
+// The minute turns with a glitch: the time splits into red and blue slices while the digits that change run through
+// code, then it stands still again. A new hour takes a little longer.
+const GLITCH = '0123456789#%&$<>/=+';
+function glitchTime(el, hm) {
+  const old = el.dataset.t, p = el.parentNode, hour = hm.slice(0, 2) !== old.slice(0, 2), ms = hour ? 1500 : 950;
+  el.dataset.t = hm;
+  p.style.setProperty('--gl', ms + 'ms');
+  replay(p, 'glitch');
+  clearTimeout(el._g); el._g = setTimeout(() => p.classList.remove('glitch'), ms + 60);
+  [...hm].forEach((c, i) => {
+    const s = el.children[i];
+    if (!s || (c === old[i] && !hour) || c === ':') return;
+    s.innerHTML = `<i class="keep">${esc(c)}</i><i class="scram" aria-hidden="true"></i>`;      // the new digit keeps the place
+    const code = s.lastChild, t0 = performance.now(), stop = ms * (.42 + .09 * i);
+    clearInterval(s._g); clearTimeout(s._t);
+    s._g = setInterval(() => {
+      if (performance.now() - t0 >= stop || !code.isConnected) { clearInterval(s._g); if (code.isConnected) s.innerHTML = `<i>${esc(c)}</i>`; return; }
+      code.textContent = GLITCH[Math.floor(Math.random() * GLITCH.length)];
+    }, 48);
+  });
 }
 // Tick on the second, not every 1000 ms from whenever the page loaded: an interval runs up to
 // a second behind the system clock (the bar's clock flips first) and drifts when the page is busy.

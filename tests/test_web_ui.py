@@ -150,6 +150,32 @@ class WebApp(DashboardCase):
             pg.wait_for_selector("#boot", state="detached", timeout=5000)
             self.assertFalse(pg.evaluate("document.querySelector('.app') && getComputedStyle(document.querySelector('.app')).visibility === 'hidden'"))
 
+    def test_the_minute_turns_with_a_glitch_and_the_time_is_right_and_still_afterwards(self):
+        pg = self.page()
+        self.opened(pg)
+        pg.evaluate("window.show = t => { const c = document.querySelector('#hclock'); c.dataset.t = ''; rollText(c, t); }; window.tick0 = deckClock; deckClock = () => {}")
+        box = "(() => { const b = document.querySelector('#hclock').getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round); })()"
+        for old, new, changed in (("12:34", "12:35", 1), ("22:59", "23:00", 4)):
+            pg.evaluate("t => show(t)", new)
+            want = pg.evaluate(box)
+            pg.evaluate("([a, b]) => { show(a); glitchTime(document.querySelector('#hclock'), b); }", [old, new])
+            pg.wait_for_timeout(90)
+            self.assertEqual(pg.locator("#hclock .scram").count(), changed, new)
+            pg.wait_for_function("!document.querySelector('.glitch') && !document.querySelector('#hclock .scram')", timeout=6000)
+            self.assertEqual(pg.evaluate("document.querySelector('#hclock').textContent"), new)
+            self.assertEqual(pg.evaluate(box), want, "it stands where it stood")
+
+    def test_the_readings_draw_their_value(self):
+        pg = self.page(still=True)
+        self.opened(pg)
+        pg.wait_for_function("HUD.d && document.querySelectorAll('#gauges .st').length > 0", timeout=20000)
+        on = "k => document.querySelectorAll(`#gauges .st[data-k=\"${k}\"] .c.on`).length"
+        for pct, status, wifi, cells, bars in ((100, "Discharging", 100, 8, 4), (50, "Charging", 40, 4, 2), (3, "Discharging", 5, 1, 1)):
+            pg.evaluate("""([p, s, w]) => { hudFetch = () => {}; HUD.d.battery = {pct: p, status: s, minutes: 60}; HUD.d.wifi = {ssid: 'x', signal: w}; hudRender(); }""", [pct, status, wifi])
+            self.assertEqual((pg.evaluate(on, "bat"), pg.evaluate(on, "wifi")), (cells, bars), pct)
+            self.assertEqual(pg.locator("#gauges .bolt").is_visible(), status == "Charging")
+            self.assertIn("charging" if status == "Charging" else "left", pg.get_attribute("#gauges .st[data-k='bat']", "aria-label"))
+
     def test_a_bright_wallpaper_darkens_the_panels_and_a_dark_one_does_not(self):
         pg = self.page(still=True)
         self.opened(pg)
