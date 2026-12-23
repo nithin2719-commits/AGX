@@ -41,7 +41,8 @@ class FakeModel:
                     reply = fake.replies.pop(0) if fake.replies else None
                 if reply is None:
                     last = [m for m in req.get("messages", []) if m.get("role") == "user"][-1:]
-                    reply = "Echo: " + (last[0]["content"] if last else "")[:200]
+                    said = last[0]["content"] if last else ""         # what was typed, without the note AGX puts in front of it
+                    reply = "Echo: " + (said.split("</context>\n\n", 1)[-1] if isinstance(said, str) else "")[:200]
                 words = reply.split(" ")
                 with fake.lock:
                     fake.words_sent.append(0)

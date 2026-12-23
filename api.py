@@ -17,7 +17,7 @@ Models (GET /v1/models lists them all)
 Endpoints
   GET  /v1/models
   POST /v1/chat/completions    messages, model, stream, temperature; image_url parts work
-  POST /v1/images/generations  prompt, model (auto|flux-fast|flux-dev|pollinations|hf-flux),
+  POST /v1/images/generations  prompt, model (auto|quick|flux2-dev|z-image|pollinations|…),
                                size ("1344x768") or aspect ("16:9"), response_format, seed
   POST /v1/images/edits        JSON: image (data: URL or /media/ path), prompt - a remix
   GET  /v1/images              the gallery, newest first
@@ -299,7 +299,7 @@ def generations(body, base):
     except (TypeError, ValueError):
         n = 1
     model = str(body.get("model") or "auto")
-    engine = model if model in images.ENGINES else "auto"
+    engine = model if model == "quick" or model in images.ENGINES or model in images.RETIRED else "auto"
     out = []
     for i in range(n):
         try:

@@ -1,0 +1,411 @@
+"""Which model answers, and what happens when it does not: how long a failure keeps a model out, asking a second one when
+the first is silent, and what the assistant does when every model that can use tools is busy."""
+import http.server
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import agent
+import providers
+
+Err, Limited = providers.ProviderError, providers.RateLimited
+
+
+class Case(unittest.TestCase):
+    """Its own state folder, and nothing remembered from the test before."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for p in (mock.patch.object(providers, "STATE", tmp.name), mock.patch.dict(providers._STRIKES, clear=True),
+                  mock.patch.dict(providers._LOST, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        providers.reset_circuit_breakers()
+        self.addCleanup(providers.reset_circuit_breakers)
+
+    def rested(self, prov, model):
+        return round(providers.resting(prov, model) / 60)
+
+
+class Rests(Case):
+    def test_one_hiccup_costs_a_minute_and_only_repeated_failure_half_an_hour(self):
+        got = [providers.rest_after("nvidia", "m", Err("HTTP 503: content safety screening is temporarily unavailable"))
+               for _ in range(5)]
+        self.assertEqual(got, [60, 240, 960, 1800, 1800])
+        providers.note_latency("nvidia", "m", 1.0)                     # it answers again
+        self.assertEqual(providers.rest_after("nvidia", "m", Err("timed out")), 60)
+
+    def test_a_model_that_is_gone_rests_a_day_but_one_that_just_answered_an_hour_first(self):
+        self.assertEqual(providers.rest_after("nvidia", "never-seen", Err("HTTP 404: no such function")), providers.DEAD_REST)
+        providers.note_latency("nvidia", "good", 1.0)
+        self.assertEqual(providers.rest_after("nvidia", "good", Err("HTTP 404: no such function")), 3600)
+        self.assertEqual(providers.rest_after("nvidia", "good", Err("HTTP 404: no such function")), providers.DEAD_REST)
+
+    def test_a_model_that_has_never_answered_is_asked_once_a_day(self):
+        for _ in range(8):
+            providers.record_usage("nvidia", "dud", ok=False)
+            providers.record_usage("nvidia", "lost-races", ok=False, stopped=True)
+        self.assertEqual(providers.rest_after("nvidia", "dud", Err("timed out")), providers.DEAD_REST)
+        self.assertEqual(providers.rest_after("nvidia", "lost-races", Err("timed out")), 60)
+
+    def test_what_a_failure_says_about_the_provider_the_model_or_only_the_request(self):
+        providers.failed("groq", "m", Limited("rate limited: slow down", 5))
+        self.assertGreater(providers.cooling("groq"), 25)
+        self.assertEqual(providers.resting("groq", "m"), 0)
+        providers.failed("openrouter", "m", Err("HTTP 401: bad key"))
+        self.assertGreater(providers.cooling("openrouter"), 3500)
+        self.assertEqual(providers.failed("nvidia", "m", Err("HTTP 413: Request too large")), 0)
+        self.assertEqual((providers.cooling("nvidia"), providers.resting("nvidia", "m")), (0, 0))
+        providers.failed("nvidia", "m", Err("unreachable: connection reset"))
+        self.assertGreater(providers.resting("nvidia", "m"), 50)
+
+    def http(self, body, code=429, **headers):
+        return providers._http_error(urllib.error.HTTPError("http://x", code, "", headers, io.BytesIO(body.encode())))
+
+    def test_a_daily_limit_lasts_until_it_is_lifted_and_a_short_one_a_minute(self):
+        e = self.http("slow down")
+        self.assertEqual((e.retry_after, e.daily), (60, False))
+        self.assertEqual(self.http("slow down", **{"Retry-After": "7.5"}).retry_after, 7)
+        self.assertEqual(self.http("slow down", **{"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}).retry_after, 60)
+        reset = int((time.time() + 5 * 3600) * 1000)
+        e = self.http(json.dumps({"error": {"message": "Rate limit exceeded: free-models-per-day. " + "x" * 400, "metadata": {
+            "headers": {"X-RateLimit-Limit": "50", "X-RateLimit-Reset": str(reset)}}}}))
+        self.assertTrue(e.daily)
+        self.assertAlmostEqual(e.retry_after, 5 * 3600, delta=5)
+        providers.failed("openrouter", "m:free", e)
+        self.assertGreater(providers.cooling("openrouter"), 4 * 3600)
+        self.assertEqual(providers.short_error(e), "today's free requests are used up")
+
+    def test_a_call_agx_hung_up_on_is_not_an_error_of_the_models(self):
+        with mock.patch.object(agent, "_stream_tools_raw", lambda *a, **k: iter([("delta", "a"), ("delta", "b")])):
+            g = agent._stream_tools("nvidia", "m", [{"role": "user", "content": "hi"}], [])
+            next(g)
+            g.close()
+        rec = providers.usage_summary()["by_model"]["nvidia/m"]
+        self.assertEqual((rec["requests"], rec["errors"], rec["stopped"]), (1, 0, 1))
+
+
+class PlainChat(Case):
+    """providers.chat_stream: no tools."""
+
+    def ask(self, models, prefer=None, patience=.15):
+        """models: {provider: (seconds of silence, words or an error)}; they are picked in this order."""
+        self.asked = []
+
+        def call(prov, model, messages, temperature=.2, timeout=None):
+            self.asked.append(prov)
+            wait, what = models[prov]
+            time.sleep(wait)
+            if isinstance(what, Exception):
+                raise what
+            yield from what
+
+        def pick(tier, exclude=(), fast=False):
+            return next(((p, "m-" + p) for p in models if p not in exclude), (None, None))
+        with mock.patch.object(providers, "call_stream", call), mock.patch.object(providers, "pick", pick), \
+                mock.patch.object(providers, "patience", lambda *a: patience), mock.patch.object(providers, "ready", lambda p: True), \
+                mock.patch.object(providers, "first_steps", lambda: ""):
+            t0 = time.monotonic()
+            out = list(providers.chat_stream([{"role": "user", "content": "hi"}], prefer=prefer))
+            self.took = time.monotonic() - t0
+        return out
+
+    def text(self, out):
+        return "".join(v for k, v in out if k == "delta")
+
+    def test_a_quick_model_is_the_only_one_asked(self):
+        out = self.ask({"nvidia": (0, ["he", "llo"]), "groq": (0, ["no"])})
+        self.assertEqual(out, [("model", "nvidia/m-nvidia"), ("delta", "he"), ("delta", "llo"), ("done", "")])
+        self.assertEqual(self.asked, ["nvidia"])
+
+    def test_a_silent_model_gets_company_and_the_first_to_speak_answers_alone(self):
+        out = self.ask({"nvidia": (1.2, ["late"]), "groq": (.05, ["he", "llo"])})
+        self.assertEqual((out[0], self.text(out)), (("model", "groq/m-groq"), "hello"))
+        self.assertLess(self.took, 1)
+
+    def test_a_failure_goes_straight_to_the_next_one(self):
+        out = self.ask({"nvidia": (0, Err("HTTP 503: x")), "groq": (0, ["ok"])}, patience=30)
+        self.assertEqual(self.text(out), "ok")
+        self.assertLess(self.took, 1)
+
+    def test_nobody_answers(self):
+        out = self.ask({"nvidia": (0, Err("HTTP 503: x")), "groq": (0, Limited("rate limited", 60)), "ovh": (0, [])})
+        self.assertEqual([k for k, _ in out], ["error"])
+        self.assertIn("ovh/m-ovh: empty", out[0][1])
+        self.assertGreater(providers.cooling("groq"), 0)
+        self.assertGreater(providers.resting("ovh", "m-ovh"), 0)
+
+    def test_the_model_you_picked_is_waited_for_and_a_stand_in_says_so(self):
+        out = self.ask({"nvidia": (.5, ["mine"]), "groq": (0, ["other"])}, prefer=("nvidia", "big"))
+        self.assertEqual((self.text(out), self.asked), ("mine", ["nvidia"]))
+        out = self.ask({"nvidia": (0, Limited("rate limited", 60)), "groq": (0, ["other"])}, prefer=("nvidia", "big"))
+        self.assertEqual([k for k, _ in out], ["model", "note", "delta", "done"])
+        self.assertEqual(dict(out)["note"], "big could not answer (rate limited right now), so another model did.")
+
+    def test_a_model_that_keeps_losing_rests(self):
+        for n, rests in ((1, False), (2, True)):
+            self.ask({"nvidia": (.5, ["late"]), "groq": (0, ["ok"])})
+            self.assertEqual(bool(providers.resting("nvidia", "m-nvidia")), rests, n)
+
+
+class Assistant(Case):
+    """agent.run: with tools."""
+
+    def go(self, turns, models=(("nvidia", "a"), ("groq", "b")), text="Explain how this works", patience=.15, **kw):
+        """turns: {model: [(seconds, what), ...]}, what being words, tool calls, an error or "think" first."""
+        self.asked, left = [], {m: list(t) for m, t in turns.items()}
+
+        def stream(prov, model, messages, tools, idle=60, **k):
+            self.asked.append(model)
+            self.sent = [dict(m) for m in messages]
+            wait, what = left[model].pop(0) if left.get(model) else (0, Err("nothing more to say"))
+            if isinstance(what, tuple):
+                yield "think", ""
+                what = what[1]
+            time.sleep(wait)
+            if isinstance(what, Exception):
+                raise what
+            if isinstance(what, list):
+                yield "calls", [{"id": f"c{i}", "name": n, "arguments": json.dumps(a)} for i, (n, a) in enumerate(what)]
+            elif what:
+                yield "delta", what
+        self.free = list(models)
+        with mock.patch.object(agent, "_stream_tools", stream), mock.patch.object(agent, "mcpclient", None), \
+                mock.patch.object(agent, "tool_models", lambda quick=False: [m for m in self.free
+                                                                              if not providers.cooling(m[0]) and not providers.resting(*m)]), \
+                mock.patch.object(providers, "patience", lambda *a: patience), mock.patch.object(agent, "HEDGE_AFTER", patience):
+            return list(agent.run([{"role": "user", "content": text}], tools=("todo",), **kw))
+
+    def text(self, out):
+        return "".join(v for k, v in out if k == "delta")
+
+    def busy(self, back=None, local=(), fits=True, plain=("a plain answer",)):
+        """Every cloud model is out: next_free, the local models and the plain chat are what is left."""
+        backs = list(back) if isinstance(back, (list, tuple)) else None
+        self.slept, self.plain = [], []
+
+        def chat(msgs, tier="small", **k):
+            self.plain.append(msgs)
+            yield "model", "ovh/plain"
+            for w in plain:
+                yield "delta", w
+            yield "done", ""
+        for p in (mock.patch.object(agent, "next_free", lambda: backs.pop(0) if backs else None if backs is not None else back),
+                  mock.patch.object(agent, "local_tool_models", lambda limit_mb=None: list(local)),
+                  mock.patch.object(providers, "vram_budget_ok", lambda m, **k: fits),
+                  mock.patch.object(providers, "chat_stream", chat), mock.patch.object(providers, "first_steps", lambda: ""),
+                  mock.patch.object(agent.time, "sleep", self.nap)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    real_sleep = staticmethod(time.sleep)
+
+    def nap(self, s):
+        if s >= 1:                        # a wait for a busy model, not the pretend model's silence
+            self.slept.append(s)
+        else:
+            self.real_sleep(s)
+
+    def test_an_ordinary_question_moves_on_from_a_silent_model_and_stays_there(self):
+        t0 = time.monotonic()
+        out = self.go({"a": [(1.5, "late")], "b": [(0, [("todo", {"items": ["x"]})]), (0, "done")]})
+        self.assertEqual(self.text(out), "done")
+        self.assertEqual([v for k, v in out if k == "model"], ["groq/b"])
+        self.assertEqual(self.asked, ["a", "b", "b"], "the next step starts with the one that answered")
+        self.assertLess(time.monotonic() - t0, 1.2)
+
+    def test_a_strong_model_that_is_thinking_keeps_the_question(self):
+        out = self.go({"a": [(.6, ("think", "worth the wait"))], "b": [(0, "quick and shallow")]})
+        self.assertEqual((self.text(out), self.asked), ("worth the wait", ["a"]))
+        out = self.go({"a": [(.6, ("think", "slow"))], "b": [(0, "quick")]}, text="hi", quick=True)
+        self.assertEqual(self.text(out), "quick", "a quick question goes to the first word")
+
+    def test_a_model_that_fails_or_says_nothing_is_passed_over(self):
+        for bad in (Err("HTTP 503: x"), Limited("rate limited", 60), "", ("think", "")):
+            providers._save("model-rest.json", {}), providers._save("provider-rest.json", {})
+            out = self.go({"a": [(0, bad)], "b": [(0, "ok")]}, patience=30)
+            self.assertEqual((self.text(out), out[-1]), ("ok", ("done", "")), bad)
+
+    def test_a_reply_that_breaks_off_is_not_continued_by_another_model(self):
+        def stream(prov, model, messages, tools, **k):
+            yield "delta", "half an ans"
+            raise Limited("rate limited", 60)
+        with mock.patch.object(agent, "_stream_tools", stream), mock.patch.object(agent, "mcpclient", None), \
+                mock.patch.object(agent, "tool_models", return_value=[("nvidia", "a"), ("groq", "b")]):
+            out = list(agent.run([{"role": "user", "content": "hi"}], tools=()))
+        self.assertEqual([k for k, _ in out], ["model", "delta", "error"])
+
+    def test_a_model_that_is_back_soon_is_waited_for(self):
+        self.busy(back=[5, None])
+        real, tries = agent.time.sleep, []
+        with mock.patch.object(agent.time, "sleep", lambda s: (tries.append(s), self.free.append(("groq", "b"))) if s >= 1 else real(s)):
+            out = self.go({"b": [(0, "hello")]}, models=())
+        self.assertEqual(out[0], ("status", "Every model is busy, trying again in 5 s"))
+        self.assertEqual((self.text(out), tries), ("hello", [6]))
+
+    def test_a_long_wait_goes_to_the_model_on_this_computer(self):
+        self.busy(back=300, local=[("ollama", "coder")])
+        out = self.go({"coder": [(0, "from here")]}, models=())
+        self.assertEqual([k for k, _ in out], ["status", "note", "model", "delta", "done"])
+        self.assertIn("a model on this computer answered", dict(out)["note"])
+        self.assertEqual(self.slept, [])
+
+    def test_then_any_model_without_tools_and_it_is_told_so(self):
+        self.busy(back=300, local=[("ollama", "coder")], fits=False)
+        out = self.go({"a": [(0, [("todo", {"items": ["x"]})]), (0, Err("HTTP 503: x"))]}, models=[("nvidia", "a")], plain=True)
+        self.assertEqual(self.text(out), "a plain answer")
+        self.assertIn("Answered without tools", dict(out)["note"])
+        told = self.plain[0]
+        self.assertIn("You have no tools for this reply", told[0]["content"])
+        self.assertEqual({m["role"] for m in told}, {"system", "user", "assistant"})
+        self.assertIn("(I used todo.)", told[2]["content"])
+        self.assertIn("What the tool returned", told[3]["content"])
+
+    def test_what_runs_unattended_gets_an_error_and_not_a_guess(self):
+        self.busy(back=300)
+        out = self.go({}, models=())
+        self.assertEqual(out, [("error", "every model that can use tools is busy; the first is back in about 5 min")])
+
+    def test_a_caller_that_names_its_models_gets_no_others(self):
+        self.busy(back=5, local=[("ollama", "coder")])
+        with mock.patch.object(agent, "_stream_tools", side_effect=Err("HTTP 503: x")):
+            out = list(agent.run([{"role": "user", "content": "x"}], tools=(), models=[("nvidia", "w")], plain=True))
+        self.assertEqual([k for k, _ in out], ["error"])
+        self.assertEqual(self.plain, [])
+
+
+class Lists(Case):
+    """The lists of models are fetched now and then, and nobody waits for that while an older one is there."""
+
+    def setUp(self):
+        super().setUp()
+        for p in (mock.patch.dict(providers._LISTS, clear=True), mock.patch.object(providers, "_fetch_models", self.fetch)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.fetches, self.answer, self.go_on = 0, ["new"], threading.Event()
+        self.go_on.set()
+        self.addCleanup(self.go_on.set)
+
+    def fetch(self, prov, cfg):
+        self.fetches += 1
+        self.go_on.wait(5)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+    def old_list(self, hours):
+        providers._save("models-ovh.json", {"t": time.time() - hours * 3600, "ids": ["old"]})
+
+    def settle(self, want):
+        for _ in range(100):
+            if providers.models("ovh") == want:
+                return True
+            time.sleep(.02)
+
+    def test_an_old_list_serves_while_the_new_one_is_fetched_once(self):
+        self.old_list(1)
+        self.assertEqual((providers.models("ovh"), self.fetches), (["old"], 0))
+        self.old_list(7)
+        self.go_on.clear()
+        t0 = time.monotonic()
+        self.assertEqual([providers.models("ovh") for _ in range(5)], [["old"]] * 5)
+        self.assertLess(time.monotonic() - t0, .5)
+        self.go_on.set()
+        self.assertTrue(self.settle(["new"]))
+        self.assertEqual(self.fetches, 1)
+
+    def test_a_provider_that_is_down_is_not_asked_on_every_call(self):
+        self.old_list(7)
+        self.answer = Err("unreachable")
+        for _ in range(5):
+            self.assertEqual(providers.models("ovh"), ["old"])
+            time.sleep(.02)
+        self.assertEqual(self.fetches, 1)
+
+    def test_without_a_list_everyone_waits_for_the_same_fetch_and_a_status_check_for_none(self):
+        self.go_on.clear()
+        with providers.dont_wait():
+            self.assertEqual(providers.models("ovh"), [])
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(providers.models("ovh"))) for _ in range(4)]
+        for t in ts:
+            t.start()
+        time.sleep(.1)
+        self.go_on.set()
+        for t in ts:
+            t.join(5)
+        self.assertEqual(got, [["new"]] * 4)
+        self.assertLessEqual(self.fetches, 2)
+
+    def test_a_list_from_last_month_is_not_used(self):
+        self.old_list(24 * 30)
+        self.assertEqual(providers.models("ovh"), ["new"])
+
+    def test_the_health_check_does_not_wait_for_any_list(self):
+        import dashboard
+        self.go_on.clear()
+        with mock.patch.object(providers, "opencode_bin", lambda: "/bin/false"), \
+                mock.patch.object(providers, "opencode_config", lambda: __file__):
+            t0 = time.monotonic()
+            self.assertCountEqual(dashboard._dashboard_health()["ready_providers"], ["opencode", "ovh"])
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+
+class Queue(Case):
+    """The real HTTP reading, against a server that behaves like a busy provider."""
+
+    def serve(self, lines):
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for wait, line in lines:
+                        time.sleep(wait)
+                        self.wfile.write((line + "\n\n").encode())
+                        self.wfile.flush()
+                except OSError:
+                    pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        p = mock.patch.dict(providers.PROVIDERS, {"nvidia": dict(providers.PROVIDERS["nvidia"], url=f"http://127.0.0.1:{srv.server_port}")})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def data(self, **delta):
+        return "data: " + json.dumps({"choices": [{"delta": delta}]})
+
+    def test_keep_alives_do_not_hold_a_place_in_the_queue_for_ever(self):
+        self.serve([(.1, ": PROCESSING")] * 30)
+        t0 = time.monotonic()
+        with mock.patch.object(providers, "FIRST_WORD", .5), self.assertRaisesRegex(Err, "timed out"):
+            list(agent._stream_tools_raw("nvidia", "m", [], [], first_token_timeout=.5))
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+    def test_thinking_is_told_once_and_counts_as_a_sign_of_life(self):
+        self.serve([(0, self.data(role="assistant")), (0, self.data(reasoning_content="hm")), (.6, self.data(reasoning_content="ah")),
+                    (0, self.data(content="42")), (0, "data: [DONE]")])
+        with mock.patch.object(providers, "FIRST_WORD", .3):
+            got = list(agent._stream_tools_raw("nvidia", "m", [], [], first_token_timeout=.3))
+        self.assertEqual(got, [("think", ""), ("delta", "42")])
+
+
+if __name__ == "__main__":
+    unittest.main()

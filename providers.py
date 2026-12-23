@@ -21,7 +21,7 @@ Commands
   providers.py opencode-config   write state/opencode.json, print its path
   providers.py ollama-setup      create AGX model aliases with a usable context
 """
-import base64, json, os, re, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, json, os, queue, re, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 from agx_env.core.config import atomic_write_json, set_config_env_value
 from agx_env.core.paths import state_dir as _resolve_state_dir
@@ -34,7 +34,7 @@ STATE = os.environ.get("AGX_STATE_DIR") or (
     if ("site-packages" in BASE or "dist-packages" in BASE or not os.access(BASE, os.W_OK))
     else os.path.join(BASE, "state")
 )
-CONFIG = os.path.join(BASE, "config.env")
+CONFIG = os.environ.get("AGX_CONFIG_FILE") or os.path.join(BASE, "config.env")
 SETTINGS = os.path.join(BASE, "settings.json")
 TIERS = ("small", "big", "vision")
 LIMIT_LEARNER = LimitLearner()
@@ -331,8 +331,8 @@ PROVIDERS = {
 # (about 2 s, against ~30 s for the local vision model); cyber work still keeps
 # to this machine first (RECOMMEND["cyber"]["order"]).
 ORDER = {
-    "big": ["nvidia", "opencode", "openrouter", "github", "gemini", "huggingface", "zai",
-            "mistral", "chatanywhere", "groq", "cerebras", "ovh", "ollama", "localai"],
+    "big": ["nvidia", "groq", "cerebras", "opencode", "openrouter", "github", "gemini", "huggingface", "zai",
+            "mistral", "chatanywhere", "ovh", "ollama", "localai"],
     "small": ["groq", "cerebras", "nvidia", "gemini", "github", "opencode", "openrouter",
               "huggingface", "mistral", "zai", "chatanywhere", "ovh", "ollama", "localai"],
     "vision": ["nvidia", "ollama", "localai", "gemini", "opencode", "github", "huggingface", "ovh", "zai",
@@ -416,9 +416,12 @@ class ProviderError(Exception):
 
 
 class RateLimited(ProviderError):
-    def __init__(self, msg, retry_after=120):
+    """Too many requests. daily: the day's free requests are used up, so retry_after is when they are back."""
+
+    def __init__(self, msg, retry_after=60, daily=False):
         super().__init__(msg)
         self.retry_after = retry_after
+        self.daily = daily
 
 
 _CB_LOCK = threading.Lock()
@@ -480,6 +483,14 @@ def cool(prov, seconds):
     _save("provider-rest.json", d)
 
 
+def cool_after(prov, e):
+    """Rest a provider that said "too many requests" for as long as it asked: at least half a minute, at most an hour,
+    or until tomorrow's requests when today's are used up."""
+    secs = min(max(e.retry_after, 30), 24 * 3600 if getattr(e, "daily", False) else 3600)
+    cool(prov, secs)
+    return secs
+
+
 # A provider's model list says what it offers, not what answers. A model that
 # returns 404 is listed but not served; one that sends nothing back is queued
 # out on the free tier. Either one rests so the next model is tried instead,
@@ -487,6 +498,8 @@ def cool(prov, seconds):
 DEAD_REST = 24 * 3600
 STUCK_REST = 30 * 60
 BUSY_REST = 5 * 60            # the model's own host is rate limiting
+HICCUP_REST = 60              # one failed start: four times as long for each more in a row, up to STUCK_REST
+_STRIKES = {}                 # (provider, model) -> failures in a row; a restart forgives them
 
 
 def resting(prov, model):
@@ -509,6 +522,71 @@ def rest_model(prov, model, seconds):
             pass              # another process is writing it; the next failure retries
 
 
+def never_answered(prov, model):
+    """True for a model that was asked at least eight times here and failed every time."""
+    rec = (_load("usage.json", {}).get("by_model") or {}).get(f"{prov}/{model}") or {}
+    return rec.get("requests", 0) >= 8 and rec.get("errors", 0) >= rec["requests"]
+
+
+def rest_after(prov, model, err):
+    """Rest a model that failed, for as long as what went wrong deserves, and return the seconds. One 503 or one slow
+    start is a hiccup and costs a minute; only a model that keeps failing is left alone for half an hour, and one that
+    has never answered for a day. 0: the failure says nothing about this model (a refused key, a closed connection)."""
+    s = str(err)
+    gone = re.search(r"HTTP (404|410)\b", s) or (re.search(r"HTTP 403\b", s) and model in s)
+    upstream = re.search(r"HTTP 429 in stream|Provider returned error|busy upstream", s)
+    if not (gone or upstream or re.search(r"timed out|HTTP 5\d\d\b|empty|in stream|DEGRADED", s)):
+        return 0
+    n = _STRIKES[prov, model] = _STRIKES.get((prov, model), 0) + 1
+    if gone:                                       # one that answered here in the last hours may be back soon
+        secs = 3600 if n == 1 and latency(prov, model) else DEAD_REST
+    elif never_answered(prov, model):
+        secs = DEAD_REST
+    else:
+        secs = BUSY_REST if upstream else min(STUCK_REST, HICCUP_REST * 4 ** (n - 1))
+    rest_model(prov, model, secs)
+    return secs
+
+
+def failed(prov, model, e):
+    """A call failed: leave alone what is at fault. A provider that says "too many requests" or refuses the key is
+    skipped altogether; a request this model cannot take (too long, an argument it does not know) says nothing about the
+    next one; anything else rests the model."""
+    s = str(e)
+    if isinstance(e, RateLimited):
+        return cool_after(prov, e)
+    if re.search(r"HTTP 40[12]\b", s) or (re.search(r"HTTP 403\b", s) and model not in s):
+        cool(prov, 3600)
+        return 3600
+    if re.search(r"HTTP (400|413|422)\b|^circuit '", s):
+        return 0
+    secs = rest_after(prov, model, e)
+    if not secs:
+        secs = HICCUP_REST
+        rest_model(prov, model, secs)
+    return secs
+
+
+def short_error(e):
+    """What went wrong, in a few plain words."""
+    s = str(e).lower()
+    if "402" in s or "credit" in s:
+        return "out of free credits on this tier"
+    if getattr(e, "daily", False):
+        return "today's free requests are used up"
+    if "429" in s or "rate" in s:
+        return "rate limited right now"
+    if "404" in s or "410" in s:
+        return "model not available"
+    if "timed out" in s or "timeout" in s:
+        return "took too long to start"
+    if "403" in s or "401" in s:
+        return "the key was refused"
+    if re.search(r"http 5\d\d", s):
+        return "its server has a problem"
+    return str(e)[:90]
+
+
 # How fast each model starts answering, learned from real use. A chat skips a
 # model that took longer than SLOW_TTFT to say its first word in the last few
 # hours, unless nothing quicker is free; the record fades so it is retried.
@@ -523,6 +601,9 @@ def latency(prov, model):
 
 
 def note_latency(prov, model, ttft):
+    if ttft < SLOW_TTFT:                           # it answers (again)
+        _STRIKES.pop((prov, model), None)
+        _LOST.pop((prov, model), None)
     with _LAT_LOCK:
         d = _load("latency.json", {})
         key, now = f"{prov}/{model}", time.time()
@@ -538,6 +619,11 @@ def note_latency(prov, model, ttft):
 
 def slow(prov, model):
     return latency(prov, model).get("ttft", 0) > SLOW_TTFT
+
+
+def patience(prov, model):
+    """Seconds to wait for this model's first word before another one is asked as well: longer than it usually needs."""
+    return min(8.0, max(3.0, 2 * latency(prov, model).get("ttft", 2.0)))
 
 
 def natkey(s):
@@ -575,12 +661,17 @@ def _request(url, payload=None, key="", stream=False):
 
 
 def _http_error(e):
-    body = e.read().decode(errors="replace")[:300]
+    text = e.read(20000).decode(errors="replace")
+    body = text[:300]
     if e.code == 429:
+        if re.search(r"per[- ]day|\bdaily\b|requests today", text, re.I):
+            m = re.search(r'X-RateLimit-Reset"?\s*:\s*"?(\d{13})', text)      # OpenRouter says when, in milliseconds
+            left = int(m.group(1)) / 1000 - time.time() if m else 86400 - time.time() % 86400
+            return RateLimited(f"rate limited: {body}", int(max(60, min(left, 86400))), daily=True)
         try:
-            wait = int(e.headers.get("Retry-After", "120"))
+            wait = int(float(e.headers.get("Retry-After", "60")))
         except ValueError:
-            wait = 120
+            wait = 60                                   # free limits are by the minute
         return RateLimited(f"rate limited: {body}", wait)
     return ProviderError(f"HTTP {e.code}: {body}")
 
@@ -907,8 +998,68 @@ def first_steps():
             "in a terminal or open Models & keys in the dashboard. (opencode and Ollama work without a key.)")
 
 
+LIST_KEEP = 7 * 86400          # an older list is not used while a new one is fetched
+_LISTS = {}                    # file name -> (lock of whoever fetches it, when that last began)
+_NO_WAIT = threading.local()
+
+
+class dont_wait:
+    """Inside this block a model list that is not there yet is empty, and fetched meanwhile: for status checks."""
+
+    def __enter__(self):
+        _NO_WAIT.on = True
+
+    def __exit__(self, *exc):
+        _NO_WAIT.on = False
+
+
+def _model_list(name, fresh, fetch, refresh=False, sig=""):
+    """The list of models kept in the state file `name`, fetched again every `fresh` seconds. Nobody waits for that: the
+    old list serves until the new one is there. Only without any (or with another `sig`: the keys changed) does the
+    caller wait, and callers that ask at the same time share one fetch."""
+    lock, began = _LISTS.setdefault(name, (threading.Lock(), 0.0))
+
+    def read():
+        c = _load(name, {})
+        return (c["ids"], c.get("t", 0)) if c.get("ids") and c.get("sig", "") == sig else (None, 0)
+
+    def get():
+        ids = fetch()
+        if ids:
+            _save(name, {"t": time.time(), "sig": sig, "ids": ids})
+        return ids
+
+    def later():
+        if time.time() - _LISTS[name][1] < 60 or not lock.acquire(blocking=False):
+            return                                  # it is being fetched, or that failed a moment ago
+        _LISTS[name] = (lock, time.time())
+
+        def work():
+            try:
+                get()
+            except Exception:
+                pass                                # the old list stays; the next caller after a minute tries again
+            finally:
+                lock.release()
+        threading.Thread(target=work, name=f"list {name}", daemon=True).start()
+
+    ids, at = read()
+    if not refresh:
+        if ids and time.time() - at < LIST_KEEP:
+            if time.time() - at > fresh:
+                later()
+            return ids
+        if getattr(_NO_WAIT, "on", False):
+            later()
+            return ids or []
+    asked = time.time()
+    with lock:
+        ids, at = read()
+        return ids if ids and at >= asked else get()
+
+
 def models(prov, refresh=False):
-    """Model ids a provider serves for free right now (cached for six hours)."""
+    """Model ids a provider serves for free right now (kept for six hours)."""
     cfg = PROVIDERS[prov]
     if is_offline() and not _is_local_provider(prov, cfg):
         raise ProviderError(f"offline mode active: cloud provider '{prov}' is disabled")
@@ -923,9 +1074,10 @@ def models(prov, refresh=False):
         return [m.split("/", 1)[1] for m in opencode_models(refresh) if m.startswith("opencode/")]
     elif "static" in cfg:
         return list(cfg["static"])
-    cache = _load(f"models-{prov}.json", {})
-    if not refresh and cache.get("t", 0) > time.time() - 6 * 3600 and cache.get("ids"):
-        return cache["ids"]
+    return _model_list(f"models-{prov}.json", 6 * 3600, lambda: _fetch_models(prov, cfg), refresh)
+
+
+def _fetch_models(prov, cfg):
     data = _http(cfg["url"] + "/models", key=key_for(prov), timeout=30).get("data", [])
     ids = []
     for m in data:
@@ -940,7 +1092,6 @@ def models(prov, refresh=False):
             except (TypeError, ValueError):
                 continue
         ids.append(mid)
-    _save(f"models-{prov}.json", {"t": time.time(), "ids": ids})
     return ids
 
 
@@ -1241,15 +1392,9 @@ def call(prov, model, messages, temperature=0.2, timeout=None):
         raise
     except ProviderError as e:
         record_usage(prov, model, p_toks, 0, latency_s=time.time() - t0, ok=False)
-        s = str(e)
-        if re.search(r"HTTP (404|410)\b", s) or (re.search(r"HTTP 403\b", s) and model in s):
-            rest_model(prov, model, DEAD_REST)
-        elif re.search(r"timed out|HTTP 5\d\d\b", s):
-            rest_model(prov, model, STUCK_REST)
-            cb.record_failure()
-        elif re.search(r"HTTP 429 in stream", s):
-            rest_model(prov, model, BUSY_REST)
-        elif re.search(r"unreachable|HTTP 40[123]\b|connection|refused", s, re.I):
+        rest_after(prov, model, e)
+        if re.search(r"timed out|HTTP 5\d\d\b|unreachable|HTTP 40[12]\b|connection|refused", str(e), re.I) \
+                or (re.search(r"HTTP 403\b", str(e)) and model not in str(e)):
             cb.record_failure()
         raise
 
@@ -1336,16 +1481,10 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
     except ProviderError as e:
         completed = True
         record_usage(prov, model, p_toks, max(0, out_chars // 4), latency_s=time.time() - t0, ok=False)
-        s = str(e)
-        LIMIT_LEARNER.record_error(f"{prov}/{model}", s)
-        if re.search(r"HTTP (404|410)\b", s) or (re.search(r"HTTP 403\b", s) and model in s):
-            rest_model(prov, model, DEAD_REST)
-        elif re.search(r"timed out|HTTP 5\d\d\b", s):
-            rest_model(prov, model, STUCK_REST)
-            cb.record_failure()
-        elif re.search(r"HTTP 429 in stream", s):
-            rest_model(prov, model, BUSY_REST)
-        elif re.search(r"unreachable|HTTP 40[123]\b|connection|refused", s, re.I):
+        LIMIT_LEARNER.record_error(f"{prov}/{model}", str(e))
+        rest_after(prov, model, e)
+        if re.search(r"timed out|HTTP 5\d\d\b|unreachable|HTTP 40[12]\b|connection|refused", str(e), re.I) \
+                or (re.search(r"HTTP 403\b", str(e)) and model not in str(e)):
             cb.record_failure()
         raise
     finally:
@@ -1354,56 +1493,114 @@ def call_stream(prov, model, messages, temperature=0.2, timeout=None):
 
 
 FIRST_WORD = 45        # seconds an interactive chat waits for a model to start
+RACE = 3               # models asked at the same time for one answer, at most
+_LOST = {}             # (provider, model) -> answers in a row that another model gave first
+
+
+def lost_race(prov, model):
+    """Another model answered before this one said a word. Once is bad luck; from the second time in a row it rests like
+    a model that failed, or every message would begin with a wait for it."""
+    n = _LOST[prov, model] = _LOST.get((prov, model), 0) + 1
+    if n > 1:
+        rest_model(prov, model, min(STUCK_REST, HICCUP_REST * 4 ** (n - 2)))
 
 
 def chat_stream(messages, tier="small", prefer=None, temperature=0.2):
     """Stream a reply from the best free model. Yields ('model', 'prov/model')
     once the answer starts, then ('delta', text) pieces, then ('done', '') or
-    ('error', message). A model that fails before its first token falls through
-    to the next; once text has started, an error ends the stream."""
-    seq, tried, errors = [], [], []
+    ('error', message).
+
+    A model that is silent for longer than it usually needs gets company: the
+    next one is asked as well, and whoever speaks first gives the answer. One
+    that fails falls through to the next; once text has started, an error ends
+    the stream. A model the user named (prefer) is waited for alone, and
+    ('note', text) says so when another one had to answer for it."""
+    seq, tried, errors, asked = [], [], [], []            # asked: (provider, model, when)
+    note = ""
     if prefer and prefer[0] in PROVIDERS and ready(prefer[0]):
         seq.append(tuple(prefer))
-    for _ in range(8):
+    q, won, running = queue.Queue(), {"i": None}, set()
+
+    def pump(i, prov, model):
+        limit = None if _is_local_provider(prov, PROVIDERS.get(prov)) else FIRST_WORD
+        try:
+            for piece in call_stream(prov, model, messages, temperature, limit):
+                if won["i"] not in (None, i):
+                    return                                 # too late: leaving the loop hangs up
+                q.put((i, "piece", piece))
+            q.put((i, "end", None))
+        except Exception as e:
+            q.put((i, "raise", e))
+
+    def ask():
+        if len(asked) >= 8:
+            return False
         if seq:
             prov, model = seq.pop(0)
         else:
             prov, model = pick(tier, exclude=tried, fast=True)
             if not prov:
-                break
+                return False
             tried.append(prov)
-        started, t0 = False, time.time()
-        local_prov = _is_local_provider(prov, PROVIDERS.get(prov))
-        req_timeout = None if local_prov else FIRST_WORD
-        try:
-            for piece in call_stream(prov, model, messages, temperature, req_timeout):
-                if not started:
-                    started = True
+        asked.append((prov, model, time.time()))
+        running.add(len(asked) - 1)
+        threading.Thread(target=pump, args=(len(asked) - 1, prov, model), name="chat-model", daemon=True).start()
+        return True
+
+    more = ask()
+    try:
+        while running:
+            prov, model, t0 = asked[-1]
+            company = won["i"] is None and more and len(running) < RACE and (prov, model) != tuple(prefer or ())
+            try:
+                i, kind, val = q.get(timeout=max(0.05, t0 + patience(prov, model) - time.time()) if company else None)
+            except queue.Empty:
+                more = ask()
+                continue
+            prov, model, t0 = asked[i]
+            if won["i"] is None:
+                if kind == "piece":
+                    won["i"] = i
                     note_latency(prov, model, time.time() - t0)
+                    for j in running - {i}:
+                        if asked[j][2] < t0:                # it was asked earlier and still has nothing to say
+                            lost_race(*asked[j][:2])
                     yield "model", f"{prov}/{model}"
-                yield "delta", piece
-            if started:
+                    if note:
+                        yield "note", note
+                    yield "delta", val
+                    continue
+                running.discard(i)
+                if (prov, model) == tuple(prefer or ()):
+                    note = f"{model} could not answer ({short_error(val or 'it sent nothing')}), so another model did."
+                if kind == "end":
+                    # Streamed nothing (a model that hung or sent only reasoning): rest
+                    # it so the next pick lands on a different model, not this one again.
+                    rest_after(prov, model, "empty")
+                    errors.append(f"{prov}/{model}: empty")
+                elif isinstance(val, RateLimited):
+                    cool_after(prov, val)
+                    errors.append(f"{prov}: rate limited")
+                else:
+                    if "timed out" in str(val):
+                        note_latency(prov, model, max(FIRST_WORD, time.time() - t0))
+                    errors.append(f"{prov}/{model}: {str(val)[:100]}")
+                    if re.search(r"HTTP 40[123]\b", str(val)):
+                        cool(prov, 3600)
+                if not running:
+                    more = ask()
+            elif i != won["i"]:
+                continue
+            elif kind == "piece":
+                yield "delta", val
+            elif kind == "end":
                 yield "done", ""
                 return
-            # Streamed nothing (a model that hung or sent only reasoning): rest
-            # it so the next pick lands on a different model, not this one again.
-            rest_model(prov, model, STUCK_REST)
-            errors.append(f"{prov}/{model}: empty")
-        except RateLimited as e:
-            if started:
-                yield "error", f"the reply was cut off: {str(e)[:120]}"
+            else:                                          # already streaming: stop here
+                yield "error", f"the reply was cut off: {str(val)[:120]}"
                 return
-            cool(prov, min(max(e.retry_after, 30), 3600))
-            errors.append(f"{prov}: rate limited")
-        except ProviderError as e:
-            if started:                       # already streaming: stop here
-                yield "error", f"the reply was cut off: {str(e)[:120]}"
-                return
-            if "timed out" in str(e):
-                note_latency(prov, model, max(FIRST_WORD, time.time() - t0))
-            errors.append(f"{prov}/{model}: {str(e)[:100]}")
-            if re.search(r"HTTP 40[123]\b", str(e)):
-                cool(prov, 3600)
+    finally:
+        won["i"] = -1                                      # whoever still talks stops at its next word
     yield "error", first_steps() or "no model could answer (" + ("; ".join(errors[-3:]) or "none free") + ")"
 
 
@@ -1420,7 +1617,7 @@ def chat(messages, tier="small", temperature=0.2):
         try:
             return call(prov, model, messages, temperature), f"{prov}/{model}"
         except RateLimited as e:
-            cool(prov, min(max(e.retry_after, 30), 3600))
+            cool_after(prov, e)
             errors.append(f"{prov}: rate limited")
             tried.append(prov)
         except ProviderError as e:
@@ -1451,28 +1648,23 @@ def opencode_bin():
 
 
 def opencode_models(refresh=False):
-    """Models the opencode CLI can use with the keys present (cached 10 min,
-    and refreshed whenever the keys or the generated config change)."""
+    """Models the opencode CLI can use with the keys present (kept for 10 minutes,
+    and fetched anew whenever the keys or the generated config change)."""
     exe = opencode_bin()
     if not exe:
         return []
     cfg = opencode_config()
     sig = (",".join(sorted(p for p in PROVIDERS if key_for(p)))
            + f":{int(os.path.getmtime(cfg))}")
-    cache = _load("opencode-models.json", {})
-    if (not refresh and cache.get("sig") == sig
-            and cache.get("t", 0) > time.time() - 600 and cache.get("ids")):
-        return cache["ids"]
-    env = dict(os.environ, OPENCODE_CONFIG=cfg)
-    try:
-        out = subprocess.run([exe, "models"], capture_output=True, text=True,
-                             timeout=90, stdin=subprocess.DEVNULL, env=env).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return cache.get("ids", [])
-    ids = [l.strip() for l in out.splitlines() if re.match(r"^[\w.-]+/\S+$", l.strip())]
-    if ids:
-        _save("opencode-models.json", {"t": time.time(), "sig": sig, "ids": ids})
-    return ids
+
+    def fetch():
+        try:
+            out = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+                                 env=dict(os.environ, OPENCODE_CONFIG=cfg)).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return _load("opencode-models.json", {}).get("ids", [])
+        return [l.strip() for l in out.splitlines() if re.match(r"^[\w.-]+/\S+$", l.strip())]
+    return _model_list("opencode-models.json", 600, fetch, refresh, sig)
 
 
 OC_BOX = os.path.join(STATE, "opencode-chat")   # the empty folder chat replies run in
@@ -2086,8 +2278,10 @@ def set_agent_model(role, prov="", model="", profile=""):
     return {"ok": True, "role": key, "config": d.get(key)}
 
 
-def record_usage(prov, model, prompt_tokens=0, completion_tokens=0, cost_usd=None, latency_s=None, ok=True, estimated=True):
-    """Record token/latency/cost stats cleanly (keeps zero cost when free/unknown)."""
+def record_usage(prov, model, prompt_tokens=0, completion_tokens=0, cost_usd=None, latency_s=None, ok=True, estimated=True,
+                 stopped=False):
+    """Record token/latency/cost stats cleanly (keeps zero cost when free/unknown). stopped: AGX hung up itself (you
+    pressed stop, or another model was quicker), which is no fault of the model's and not counted as an error."""
     key = f"{prov}/{model}" if prov and model else (prov or "unknown")
     with _USAGE_LOCK:
         d = _load("usage.json", {"totals": {"requests": 0, "errors": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}, "by_model": {}})
@@ -2096,7 +2290,9 @@ def record_usage(prov, model, prompt_tokens=0, completion_tokens=0, cost_usd=Non
         pt, ct = max(0, int(prompt_tokens or 0)), max(0, int(completion_tokens or 0))
         tot["requests"] += 1
         bm["requests"] += 1
-        if not ok:
+        if stopped:
+            bm["stopped"] = int(bm.get("stopped", 0)) + 1
+        elif not ok:
             tot["errors"] += 1
             bm["errors"] += 1
         tot["prompt_tokens"] += pt

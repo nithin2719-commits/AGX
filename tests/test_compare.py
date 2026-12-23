@@ -117,9 +117,9 @@ class Streaming(unittest.TestCase):
         self.assertFalse(done[1]["empty"])
 
     def test_friendly_error_notes(self):
-        self.assertEqual(workspace._short_err(providers.ProviderError("HTTP 402: no credits")), "out of free credits on this tier")
-        self.assertEqual(workspace._short_err(providers.ProviderError("HTTP 429 rate")), "rate limited right now")
-        self.assertEqual(workspace._short_err(providers.ProviderError("connection timed out")), "took too long to start")
+        self.assertEqual(providers.short_error(providers.ProviderError("HTTP 402: no credits")), "out of free credits on this tier")
+        self.assertEqual(providers.short_error(providers.ProviderError("HTTP 429 rate")), "rate limited right now")
+        self.assertEqual(providers.short_error(providers.ProviderError("connection timed out")), "took too long to start")
 
 
 if __name__ == "__main__":
