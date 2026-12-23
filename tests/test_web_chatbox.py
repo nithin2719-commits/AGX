@@ -99,6 +99,37 @@ class ChatBox(DashboardCase):
         self.assertFalse(pg.locator("#cspeak").is_visible())
         self.assertEqual(pg.get_attribute("#speaksw", "aria-checked"), "false")
 
+    def test_what_you_type_goes_into_the_page_s_box(self):
+        """After Alt+1 or a click on a button, letters went nowhere."""
+        pg = self.go()
+        for keys, box in (("Alt+4", "#cmpq"), ("Alt+1", "#wsq")):
+            pg.keyboard.press(keys)
+            pg.wait_for_function("b => document.activeElement === document.querySelector(b)", arg=box)
+            pg.keyboard.type("hello")
+            self.assertEqual(pg.input_value(box), "hello")
+        pg.focus("#composer .cperm, #cmode")
+        pg.keyboard.type(" you")                      # a space presses the button that has the focus, the letters are for the box
+        self.assertTrue(pg.input_value("#wsq").endswith("you"), pg.input_value("#wsq"))
+        pg.keyboard.press("Alt+2")                    # a page without a box
+        pg.wait_for_selector("#view-projects:not([hidden])")
+        pg.keyboard.type("xyz")
+        self.assertNotIn("xyz", pg.input_value("#wsq"))
+        pg.keyboard.press("Control+k")
+        pg.keyboard.type("im")
+        self.assertEqual(pg.input_value("#kq"), "im", "a dialog keeps its own keys")
+
+    def test_a_message_never_covers_the_box_and_no_light_crosses_the_page(self):
+        pg = self.go()
+        for width, height in ((1100, 700), (390, 780)):
+            pg.set_viewport_size({"width": width, "height": height})
+            pg.evaluate("toast('Plan mode · read-only exploration and planning · Shift+Tab')")
+            pg.wait_for_timeout(300)
+            r = pg.evaluate("[document.querySelector('#toast'), document.querySelector('#composer')].map(e => { const b = e.getBoundingClientRect(); return [b.top, b.bottom, b.width]; })")
+            self.assertLess(r[0][1], r[1][0], (width, r))
+            self.assertGreater(r[0][2], 250, "as wide as its words need")
+        pg.evaluate("go('#/projects')")
+        self.assertFalse(pg.evaluate("document.querySelector('.main').classList.contains('sheen')"))
+
     def test_a_long_chat_opens_at_its_end_and_follows_it(self):
         """Off-screen messages have a guessed height, so the end was thousands of pixels further down than it seemed."""
         pg = self.go()

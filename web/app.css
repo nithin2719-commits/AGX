@@ -541,10 +541,13 @@ html[data-busy] #composer::before{animation-duration:1.8s}       /* and faster w
 .found button{grid-column:2;grid-row:1/span 3}
 .found.theirs b{color:var(--fg-2)}
 .mrow{display:grid;grid-template-columns:70px minmax(0,1fr);gap:12px;align-items:center;margin-top:12px}
-#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:80;max-width:min(560px,calc(100vw - 32px));
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:80;width:max-content;max-width:min(560px,calc(100vw - 32px));
   background:var(--s3);border:1px solid var(--line-2);border-radius:var(--r-lg);padding:11px 16px;display:none;overflow-wrap:anywhere;
   font-size:var(--fs-md);box-shadow:0 20px 50px -20px #000}
 #toast.err{border-color:rgba(248,113,113,.5);color:#fca5a5}
+/* where the page's box is at the bottom, messages come at the top: they never cover what you type or press */
+body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22px;bottom:auto}
+@media (max-width:960px){body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:64px}}
 
 /* ---------- sign in ---------- */
 .signin{max-width:440px;margin:14vh auto 0;padding:0 20px}
@@ -1951,11 +1954,6 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 .view.vin{animation:viewin .5s var(--ease-out) both}
 @keyframes viewin{from{opacity:0;transform:translateY(10px) scale(.996);filter:blur(5px)}}
 
-.main.sheen::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:inherit;
-  background:linear-gradient(104deg,transparent 42%,color-mix(in srgb,var(--acc-3) 13%,transparent) 50%,transparent 58%) 130% 0/260% 100% no-repeat;
-  animation:sheen .85s var(--ease-in-out) both}
-@keyframes sheen{to{background-position:-60% 0}}
-
 /* the minute turns: the new digits come up and the time glows for a moment */
 .deck-clock .turned{animation:turned 1.4s var(--ease-out)}
 @keyframes turned{0%{text-shadow:0 0 42px color-mix(in srgb,var(--acc) 30%,transparent)}18%{text-shadow:0 0 30px color-mix(in srgb,var(--acc) 85%,transparent)}}
@@ -1971,8 +1969,7 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 @keyframes rollin{from{opacity:0;transform:translateY(.45em);filter:blur(4px)}}
 @keyframes rollout{to{opacity:0;transform:translateY(-.45em);filter:blur(4px)}}
 @media (prefers-reduced-motion:reduce){
-  .view.vin,.roll>i,.main.sheen::after,.deck-clock .turned{animation:none}
-  .main.sheen::after{display:none}
+  .view.vin,.roll>i,.deck-clock .turned{animation:none}
   .deck-line::before,.wall,.composer{transition:none}
   .rail-ind{transition:none}
 }

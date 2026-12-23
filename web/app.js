@@ -139,7 +139,7 @@ function route() {
   $$('.nav').forEach(a => a.classList.toggle('on', a.dataset.nav === nav));
   closeMenu(); closeModal();
   if (!WIDE.matches) setSide(false);
-  if (VIEW === 'chat') { wsRefresh(); if (deckOn()) { deckClock(); hudFetch(); } if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
+  if (VIEW === 'chat') { wsRefresh(); if (deckOn()) { deckClock(); hudFetch(); } }
   if (VIEW === 'images') loadGallery(true);
   if (VIEW === 'api') { renderApi(); wsRefresh(); }
   if (VIEW === 'os') { osLoad(); osConnectStream(); } else osCloseStream();
@@ -150,11 +150,18 @@ function route() {
   if (VIEW === 'computer') pcLoad();
   if (VIEW === 'workers') wkLoad();
   if (VIEW === 'ctf') ctfLoad(); else ctfStopPoll();
-  if (VIEW === 'compare') { wsRefresh(); renderComparePicked(); if (WIDE.matches) $('#cmpq').focus({preventScroll: true}); }
+  if (VIEW === 'compare') { wsRefresh(); renderComparePicked(); }
   if (LOADED) { renderSideProjects(); if (VIEW === 'proj') renderDetail(); }
   renderSideChats();
   railInd();
   viewIn();
+  if (WIDE.matches) { const b = typeBox(); if (b) b.focus({preventScroll: true}); else if (document.activeElement) document.activeElement.blur(); }
+}
+// The box this page is for typing in, if it has one that can be seen.
+const TYPE_BOX = {chat: '#wsq', project: '#pjq', compare: '#cmpq', ctf: '#ctfnote', workers: '#wktasks', remote: '#rcq'};
+function typeBox() {
+  const b = TYPE_BOX[VIEW] && $(TYPE_BOX[VIEW]);
+  return b && !b.disabled && b.offsetParent ? b : null;
 }
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
@@ -3732,6 +3739,11 @@ document.addEventListener('keydown', e => {
     if (!$('#modemenu').hidden || !$('#imgmenu').hidden) { closeMenu(); $('#cmode').focus(); return; }
     return;
   }
+  if (!typing && e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented) {
+    const b = typeBox();                         // letters go into the page's box, wherever the focus was
+    if (b) b.focus({preventScroll: true});
+    return;
+  }
   const t = e.target, holder = t.closest && t.closest('[data-p]');
   if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && VIEW === 'chat'
       && WS.mode !== 'image') {
@@ -5988,7 +6000,6 @@ function viewIn() {
     v.classList.remove('vin');
     void v.offsetWidth;
     v.classList.add('vin');
-    replay($('.main'), 'sheen');                 // and a light passes over the glass
   }
   VIEW_WAS = VIEW;
   wallPlay();
