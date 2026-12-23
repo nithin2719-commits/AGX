@@ -256,6 +256,8 @@ def main():
                 if t - last >= 0.039:
                     keep.append((t, data))
                     last = t
+            while len(keep) > 1 and min(Image.open(io.BytesIO(keep[0][1])).convert("L").resize((8, 8)).getdata()) > 200:
+                keep.pop(0)                                              # the empty white page before AGX is loaded
             pics = [Image.open(io.BytesIO(d)).convert("RGB") for _, d in keep]
             show = [max(20, round((keep[i + 1][0] - keep[i][0]) * 1000)) for i in range(len(keep) - 1)] + [2500]
             f = os.path.join(a.out, "opening.webp")

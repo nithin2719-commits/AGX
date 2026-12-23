@@ -10,6 +10,7 @@ It solves CTF challenges, writes and runs code, talks, draws and looks after you
 One assistant in the browser, in the terminal and on your phone.
 
 [![ci](https://img.shields.io/github/actions/workflow/status/nithin2719-commits/AGX/ci.yml?branch=main&style=flat-square&label=tests&labelColor=0c0c0d&color=4f8cff)](https://github.com/nithin2719-commits/AGX/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/nithin2719-commits/AGX?style=flat-square&label=release&labelColor=0c0c0d&color=4f8cff)](https://github.com/nithin2719-commits/AGX/releases/latest)
 [![python](https://img.shields.io/badge/python-3.10%2B-4f8cff?style=flat-square&labelColor=0c0c0d)](pyproject.toml)
 [![systems](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows-4f8cff?style=flat-square&labelColor=0c0c0d)](docs/platforms/INSTALLATION.md)
 [![license](https://img.shields.io/badge/license-MIT-4f8cff?style=flat-square&labelColor=0c0c0d)](LICENSE)
@@ -105,6 +106,15 @@ It is strong on easy challenges and weak on hard ones that need a long chain of 
 <img src="docs/assets/shots/chat.webp" alt="A chat in the AGX web app: the assistant wrote moon.py, ran it, and reports its output" width="100%">
 
 Ask for something and AGX does it: it reads and edits your files, runs code and tests, searches the web, opens pages in a real browser and remembers what you tell it. You choose how much it may do alone: **ask** checks with you before every change, **auto** edits without asking and stops before anything risky, **plan** changes nothing. Edits can be undone. Drop in pictures, PDFs, archives or whole folders.
+
+**The model follows the work.** You never have to choose one, and the name of the one that answered stands under every answer:
+
+| You ask | AGX asks first |
+|---|---|
+| something short, or to explain or write | Qwen 3.8 on Groq, which answers in about a second |
+| maths or logic | gpt-oss-120b |
+| code, files, security, anything in several steps | Nemotron 3.5 Super, then Nemotron 3 Ultra |
+| about a picture | a vision model |
 
 - **Projects** keep a goal, notes, files and chats together.
 - **Routines** do work on a schedule you write in plain words: "every day at 8am, summarise my inbox folder".
@@ -215,7 +225,7 @@ AGX_PORT=8799 AGX_STATE_DIR=/tmp/agx-dev python3 dashboard.py
 python3 scripts/run_tests.py          # every test file in its own process, side by side
 ```
 
-There are over 1,100 tests, about 100 of them in a real browser. CI runs them on Python 3.10, 3.12 and 3.13, on Windows, and in clean Arch, Debian and Ubuntu containers. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to add a provider, an image engine or a skill.
+There are about 1,500 tests, over 130 of them in a real browser. CI runs them on Python 3.10, 3.12 and 3.13, on Windows, and in clean Arch, Debian and Ubuntu containers. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to add a provider, an image engine or a skill.
 
 ## Guides
 
@@ -233,6 +243,10 @@ There are over 1,100 tests, about 100 of them in a real browser. CI runs them on
 | [API](docs/API.md) · [Architecture](docs/ARCHITECTURE.md) | for programmers |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) · [Questions](docs/FAQ.md) | when something is off; start with `agx diagnose` |
 | [Changelog](CHANGELOG.md) | what changed and when |
+
+## Taking part
+
+Ideas, problems and pull requests are welcome: [open an issue](https://github.com/nithin2719-commits/AGX/issues) or read [CONTRIBUTING.md](CONTRIBUTING.md). If AGX is useful to you, a star helps other people find it.
 
 ## Licence
 
