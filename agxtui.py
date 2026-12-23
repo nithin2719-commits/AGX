@@ -93,6 +93,70 @@ class Item:
         return []
 
 
+class Desk:
+    """The time, the battery, the processor and the song, read beside the screen every few seconds. It knows when one of them has
+    just changed, which the screen shows with a glitch."""
+    EVERY = 4.0
+
+    def __init__(self):
+        self.data, self.hm, self.old, self.turned, self.sang = {}, None, None, 0.0, 0.0
+
+    def read(self):
+        import workspace
+        cpu = workspace._cpu_pct()                   # None where there is no /proc: then there is nothing to say
+        new = {"battery": workspace._battery(), "cpu": [] if cpu is None else [*self.data.get("cpu", []), cpu][-7:]}
+        if shutil.which("playerctl"):
+            m = workspace._media(workspace._run(["playerctl", "metadata", "--format", "{{status}}\t{{artist}}\t{{title}}"]))
+            if m and m.get("title") and m.get("status") != "Stopped":
+                new["song"] = m
+        was = self.data.get("song") or {}
+        if (new.get("song") or was).get("title") != was.get("title"):
+            self.sang = time.time()
+        self.data = new
+
+    def follow(self, ui):
+        while not ui.done:
+            try:
+                self.read()
+            except Exception:                        # no /proc, no sensors: the time alone is fine
+                pass
+            time.sleep(self.EVERY)
+
+    def now(self):
+        """The time as HH:MM; a new minute starts the glitch."""
+        hm = time.strftime("%H:%M")
+        if hm != self.hm:
+            self.old, self.hm = self.hm, hm
+            self.turned = time.time() if agxui.animate() else 0.0
+        return hm
+
+    def glitch(self, since):
+        g = (time.time() - since) / agxui.TURN
+        return g if 0 <= g < 1 else None
+
+    def moving(self):
+        self.now()
+        return self.glitch(self.turned) is not None or self.glitch(self.sang) is not None
+
+    def drifting(self):
+        """Something that moves slowly: a charge in the battery, the bars of a song."""
+        return agxui.animate() and ((self.data.get("battery") or {}).get("status") == "Charging" or (self.data.get("song") or {}).get("status") == "Playing")
+
+    def deck(self, room):
+        hm = self.now()
+        return agxui.deck(self.data, hm, time.time() if agxui.animate() else 0.0, self.old, self.glitch(self.turned), self.glitch(self.sang), room)
+
+    def line(self, room):
+        """All of it in one row, for the bar over a chat."""
+        hm, out = self.now(), []
+        g, m, b = self.glitch(self.turned), self.data.get("song"), self.data.get("battery")
+        if m and room >= 40:
+            out += [(f"fg:{BLUE}", agxui.bars(time.time() if agxui.animate() else 0, m.get("status") == "Playing", 3)), ("class:hint", " " + agxui.song_name(m, min(34, room - 30)) + "   ")]
+        if b and room >= 24:
+            out += [*agxui.battery(b, time.time() if agxui.animate() else 0, 5), ("class:hint", "   ")]
+        return out + [("class:label", hm if g is None else agxui._noise(hm, (1 - g) * .7))]
+
+
 class Card(Item):
     """The home screen: the logo bounces in, then hops under a passing light
     every few seconds while nothing else is on the screen."""
@@ -816,6 +880,7 @@ class TUI:
         self.busy, self.status, self.queue = False, None, []
         self.ask_state = None                    # a question waiting for y/n/a
         self.reply = None                        # the reply streaming in now
+        self.desk = Desk()
         self.home_rows, self.home_shown = 0, True    # the home card's height, and whether any of it is on screen
         self.kitty, self.images, self.width = kitty_images(), [], 100
         self.toast_msg, self.view_top = None, 0
@@ -1675,7 +1740,25 @@ class TUI:
             return out
 
         def header_right():
-            return [("class:hint", f"{s.get('model', 'auto')} · {time.strftime('%H:%M')}  ")]
+            title, model = (s.get("title") or "").strip()[:70], s.get("model", "auto")
+            room = get_app().output.get_size().columns - len(title) - len(model) - 24
+            return [("class:hint", f"{model}   "), *self.desk.line(room), ("", "  ")]
+
+        def deck_room():
+            """(columns there are for the time and the rest beside the logo, is the logo the big one); 0 while there is no place
+            or the home is opening. Beside the small logo it is all one row."""
+            card = self.items[0] if self.items else None
+            wide = get_app().output.get_size().columns - 2 * MARGIN
+            if len(self.items) != 1 or not isinstance(card, Card) or card.animating() or wide < 64:
+                return 0, False
+            big = agxui.home_fit(card.info, wide, home_rows())[0] == "big"
+            return (min(46, wide - 38) if big else min(64, wide - 42)), big
+
+        def deck():
+            room, big = deck_room()
+            if room and not big:
+                return self.desk.line(room)
+            return [f for row in (self.desk.deck(room) if room else []) for f in (*row, ("", "\n"))][:-1]
 
         KEYS = [("enter", "send · queue it while a reply is coming"), ("alt+enter", "new line"), ("esc", "stop the reply"),
                 ("esc esc", "clear the box, or edit your last message"), ("shift+tab", "ask, auto or plan mode"),
@@ -1708,7 +1791,9 @@ class TUI:
         ])
         root = FloatContainer(content=body, floats=[
             Above(left=0, right=0, height=menu_rows, content=ConditionalContainer(
-                Window(FormattedTextControl(menu), wrap_lines=False), filter=Condition(lambda: menu_state() is not None)))])
+                Window(FormattedTextControl(menu), wrap_lines=False), filter=Condition(lambda: menu_state() is not None))),
+            Float(top=1, right=MARGIN + 1, content=ConditionalContainer(Window(FormattedTextControl(deck), dont_extend_width=True, dont_extend_height=True),
+                                                                        filter=Condition(lambda: bool(deck_room()[0])) & ~voicing))])
         style = Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2, "fg": FG,
             "brand": f"bold {FG}", "brandx": f"bold {BLUE}",
@@ -1730,10 +1815,10 @@ class TUI:
         """Redraw for animation only while something moves."""
         was = True
         while not self.done:
-            moving = self.busy or self.status is not None or self.voicing() or any(
+            moving = self.busy or self.status is not None or self.voicing() or self.desk.moving() or any(
                 isinstance(it, Card) and (it.animating() or it.info.get("pending") or it.idle(self) is not None)
                 for it in self.items[:2])
-            if moving or was:                    # and once more after it stops, to draw the still frame
+            if moving or was or self.desk.drifting():      # and once more after it stops, to draw the still frame
                 self.refresh()
             was = moving
             opening = moving and any(isinstance(it, Card) and it.animating() for it in self.items[:1])
@@ -1750,6 +1835,7 @@ class TUI:
         agx.input = lambda q="": {"y": "y"}.get(self.confirm(q.strip(), keys="yn"), "n")
         self.done = False
         threading.Thread(target=self._ticker, daemon=True).start()
+        threading.Thread(target=self.desk.follow, args=(self,), daemon=True).start()
         try:
             self.app.run()
         finally:

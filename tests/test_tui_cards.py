@@ -124,6 +124,47 @@ class Cards(unittest.TestCase):
 
 
 @unittest.skipIf(agx is None, "needs rich and prompt_toolkit")
+class TheTimeAndTheSong(unittest.TestCase):
+    LIVE = {"battery": {"pct": 76, "status": "Charging"}, "cpu": [3, 50, 100], "song": {"title": "日本 " * 20, "artist": "Some\x1b[31mbody", "status": "Playing"}}
+
+    def test_every_row_is_as_wide_as_asked_also_in_the_glitch(self):
+        for g in (None, 0, .2, .5, .99):
+            for live in ({}, self.LIVE, {"battery": {"pct": 4, "status": "Discharging"}}, {"song": {"title": "x", "artist": "", "status": "Paused"}}):
+                rows = agxui.deck(live, "23:59", 1.3, "23:58", g, g, 44)
+                self.assertEqual({sum(cell_len(x) for _, x in r) for r in rows}, {44}, (g, live))
+
+    def test_the_time_is_still_when_nothing_changes_and_only_new_digits_run_through_code(self):
+        self.assertEqual(agxui.big_time("12:34"), agxui.big_time("12:34"))
+        plain = ["".join(x for _, x in r) for r in agxui.big_time("12:34")]
+        self.assertEqual(plain[0].strip(), "▄█  ▀▀█ ▄ ▀▀█ █ █")
+
+    def test_a_name_from_a_player_cannot_send_codes_to_the_terminal(self):
+        self.assertNotIn("\x1b", agxui.song_name({"title": "a\x1b]0;b\x07", "artist": "c\x1b[2J"}, 40))
+        self.assertLessEqual(cell_len(agxui.song_name(self.LIVE["song"], 20)), 20)
+
+    def test_a_new_minute_and_a_new_song_start_the_glitch(self):
+        from unittest import mock
+        import workspace
+        desk = agxtui.Desk()
+        with mock.patch.object(agxui, "animate", return_value=True), mock.patch.object(agxtui.time, "strftime", side_effect=["10:00", "10:01"]):
+            desk.now(), desk.now()
+        self.assertEqual((desk.old, desk.hm), ("10:00", "10:01"))
+        self.assertIsNotNone(desk.glitch(desk.turned))
+        said = ["Playing\tA\tOne", "Playing\tA\tOne", "Paused\tA\tTwo", ""]
+        with mock.patch.object(agxtui.shutil, "which", return_value="/usr/bin/playerctl"), mock.patch.object(workspace, "_run", side_effect=said), \
+                mock.patch.object(workspace, "_cpu_pct", return_value=None), mock.patch.object(workspace, "_battery", return_value=None):
+            desk.read()
+            desk.sang = 0
+            desk.read()
+            self.assertEqual(desk.sang, 0, "the same song is no news")
+            desk.read()
+            self.assertGreater(desk.sang, 0)
+            self.assertIn("Two", "".join(x for _, x in desk.line(60)))
+            desk.read()
+        self.assertNotIn("song", desk.data)
+        self.assertEqual("".join(x for _, x in desk.line(60)), desk.hm, "nothing to read: the time alone")
+
+
 class Light(unittest.TestCase):
     def test_the_boxes_and_the_opening_wear_the_logos_colours(self):
         """White and blue, whatever the wallpaper is: borrowed from it, they were pink beside a blue logo."""

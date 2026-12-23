@@ -729,6 +729,81 @@ def _ready_rows(info, width, lines):
     return rows + bool(info.get("projects"))
 
 
+# ------------------------------------------------------------------ the time, the battery and the song
+# Three rows of half blocks for each digit.
+DIGITS = {"0": ("█▀█", "█ █", "▀▀▀"), "1": ("▄█ ", " █ ", "▀▀▀"), "2": ("▀▀█", "█▀▀", "▀▀▀"), "3": ("▀▀█", " ▀█", "▀▀▀"), "4": ("█ █", "▀▀█", "  ▀"),
+          "5": ("█▀▀", "▀▀█", "▀▀▀"), "6": ("█▀▀", "█▀█", "▀▀▀"), "7": ("▀▀█", "  █", "  ▀"), "8": ("█▀█", "█▀█", "▀▀▀"), "9": ("█▀█", "▀▀█", "▀▀▀"),
+          ":": ("▄", "▄", " ")}
+TURN = 0.9                    # seconds the glitch takes when the minute turns
+BARS = "▁▂▃▄▅▆▇█"
+
+
+def _noise(text, left):
+    """The text with as much of it turned to code as is left of a glitch (1 to 0)."""
+    return "".join(random.choice(GLITCH) if ch != " " and random.random() < left else ch for ch in text)
+
+
+def big_time(hm, old=None, g=None):
+    """Three rows of [(style, text)] with the time. g (0 to 1) is how far the glitch is: the digits that changed since `old`
+    run through code, and the rows jump apart."""
+    left = 0 if g is None else max(0.0, 1 - g)
+    out = []
+    for r in range(3):
+        jump = random.choice((0, 0, 1, 2)) if left > 0.35 else 0
+        row = [("", " " * (2 - jump))]
+        for i, ch in enumerate(hm):
+            text, new = DIGITS[ch][r], bool(left) and (not old or old[i:i + 1] != ch)
+            row.append((f"fg:{_mix(FG, random.choice(EDGE), left if new else left * .6)}", _noise(text, left if new else left * .15)))
+            row.append(("", " "))
+        row[-1] = ("", " " * jump)
+        out.append(row)
+    return out
+
+
+def battery(b, t=0.0, cells=8):
+    """[(style, text)]: cells as full as the battery, with a light running through them while it charges."""
+    n, charging = max(1, math.ceil(b["pct"] / 100 * cells)), b.get("status") == "Charging"
+    low = b.get("status") == "Discharging" and b["pct"] <= 15
+    out = []
+    for i in range(cells):
+        lit = charging and int(t * 4) % (cells + 3) == i
+        out.append(("fg:" + (FG if lit else "#f87171" if low else edge(i, cells) if i < n else LINE), "▮" if i < n or lit else "▯"))
+    return out + [(f"fg:{'#f87171' if low else FG2}", f" {b['pct']}%")]
+
+
+def bars(t, playing, n=5):
+    """The bars beside the song: moving while it plays, flat when it is paused."""
+    return "".join(BARS[int(3.5 + 3.5 * math.sin(t * (2.3 + i * .9) + i * 1.7))] if playing else BARS[0] for i in range(n))
+
+
+def song_name(m, room):
+    text = m["title"] + (" · " + m["artist"] if m.get("artist") else "")
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
+    if cell_len(text) > room:
+        while text and cell_len(text) > room - 1:
+            text = text[:-1]
+        text = text.rstrip() + "…"
+    return text
+
+
+def deck(live, hm, t, old=None, g=None, song_g=None, room=44):
+    """What stands at the top right of the home: the time, under it the battery and the processor, then the song that is on.
+    Rows of [(style, text)], each as wide as `room`."""
+    out = big_time(hm, old, g) + [[]]
+    row, b, cpu = [], live.get("battery"), live.get("cpu") or []
+    if b:
+        row += battery(b, t)
+    if cpu:
+        row += [("", "   ")] * bool(row) + [(f"fg:{BLUE}", "".join(BARS[min(7, int(c / 100 * 8))] for c in cpu)), (f"fg:{FG2}", f" {cpu[-1]}%")]
+    m = live.get("song")
+    song = []
+    if m:
+        name, left = song_name(m, room - 7), 0 if song_g is None else max(0.0, 1 - song_g)
+        song = [(f"fg:{BLUE}", bars(t, m.get("status") == "Playing")), ("", " "), (f"fg:{FG if m.get('status') == 'Playing' else DIM}", _noise(name, left))]
+    out += [r for r in (row, song) if r]
+    return [[("", " " * max(0, room - sum(cell_len(x) for _, x in r)))] + r for r in out]
+
+
 def home_fit(info, width, height):
     """(which logo: "big", "small" or "mark", is there room only for the start and the chats, rows of the left side)
     for a home this wide that may fill `height` rows."""

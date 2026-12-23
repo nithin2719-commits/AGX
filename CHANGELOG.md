@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The minute turns with a glitch**: the time splits into red and blue slices while the digits that change run through code; a new hour takes a little longer. With reduced motion it just changes.
 - **The readings on the home page are drawn**: battery cells with a charge running through them while it is plugged in, the last processor loads, memory cells, a disk ring, signal bars and a thermometer.
 - **The song that is on** stands over them, with bars that move while it plays; a click pauses it.
+- **The terminal has them too**: the time in big digits that glitch when the minute turns, the battery, the processor and the song, beside
+  the logo and, in one row, over a chat.
 - **What you type goes into the box**: after Alt+1 to Alt+0 or a click on a button, letters go into the page's own box. No light crosses the page any more when you change it.
 - **The terminal's opening plays in every window.** Below about 37 rows there was only a still "AGX"; now a small logo stands beside the welcome, in the same number of rows. Pixels fly in from the whole screen and become the logo, and one light runs round the card.
 - **The web app's opening hands over cleanly**: the ring carries the pixels to the clock, they stay until the time is solid (it used to blink), nothing is drawn over the greeting, and the page can be used at once. The version stands under the word.
