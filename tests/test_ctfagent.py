@@ -394,6 +394,19 @@ class Runs(unittest.TestCase):
         self.assertIn("Allow it once: sudo this-and-that", code["error"])
         self.assertNotIn("stdout", code)
 
+    def test_the_command_that_allows_a_sandbox_can_be_copied(self):
+        import io
+
+        import agx
+        import agxctf
+        from agx_env.platforms import sandbox
+        from rich.console import Console
+        from rich.theme import Theme
+        out = Console(file=io.StringIO(), width=60, theme=Theme(agx.THEME))
+        with mock.patch.object(sandbox, "problem", return_value="allow it once: " + sandbox.UBUNTU_ALLOW), mock.patch.object(agx, "con", out):
+            self.assertEqual(agxctf.demo(agx), 1)
+        self.assertIn(sandbox.UBUNTU_ALLOW, out.file.getvalue())            # not broken into lines, so it works when it is pasted
+
     def test_the_box_starts_where_systemd_does_not_answer_or_is_old(self):
         bin_ = os.path.join(self.tmp.name, "bin")
         os.makedirs(bin_)

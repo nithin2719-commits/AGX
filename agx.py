@@ -3324,7 +3324,7 @@ def cmd_ctf(be, words, s=None):
         from rich.markup import escape
         from agx_env.platforms import sandbox
         why = sandbox.problem()
-        con.print(f"  [warn]·[/warn] no sandbox, so nothing can be solved yet: {escape(why)}" if why else "  [ok]✓[/ok] sandbox (bubblewrap)")
+        con.print(f"  [warn]·[/warn] no sandbox, so nothing can be solved yet: {escape(why)}" if why else "  [ok]✓[/ok] sandbox (bubblewrap)", soft_wrap=True)
         g, short = Table.grid(padding=(0, 2)), False
         for kind, have, gone in ctfagent.tools_here():
             short = short or len(have) * 2 < len(have) + len(gone)

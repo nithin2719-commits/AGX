@@ -302,7 +302,7 @@ def demo(agx):
     con, why = agx.con, sandbox.problem()
     if why:
         con.print("\n  [warn]The solver runs everything in a sandbox, and none can be started here.[/warn]")
-        con.print(f"  {_esc(why[0].upper() + why[1:])}\n", highlight=False)
+        con.print(f"  {_esc(why[0].upper() + why[1:])}\n", highlight=False, soft_wrap=True)     # one line: it holds a command to copy
         return 1
     tmp = tempfile.mkdtemp(prefix="agx-demo-")
     flag, key = f"flag{{{secrets.token_hex(2)}_no_model_needed}}", secrets.token_bytes(secrets.choice((5, 6, 7, 8, 9)))
