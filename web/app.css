@@ -1891,8 +1891,8 @@ body.regrouped #hclock .roll{animation:clockset .45s var(--ease-out) both}
 body.regroup :is(#hdate,#hsec,#greeth,#greetp,#hwx,.deck-line){opacity:0}
 body.regrouped :is(#hdate,#hsec,#greeth,#greetp,#hwx,.deck-line){transition:opacity .4s var(--ease-out)}
 @media (max-width:700px){                       /* on a phone the readings are in their way too */
-  body.regroup #gauges{opacity:0}
-  body.regrouped #gauges{transition:opacity .4s var(--ease-out)}
+  body.regroup :is(#gauges,#hsong){opacity:0}
+  body.regrouped :is(#gauges,#hsong){transition:opacity .4s var(--ease-out)}
 }
 
 /* ---------- the opening: the wallpaper comes up out of the blur as the black breaks away ---------- */
@@ -2154,9 +2154,26 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 .st[data-on="true"] .c:not(.on){--o:.16}
 .st[data-on="true"] .c.on{--o:.62}
 @keyframes lowbat{50%{opacity:.25}}
-.st.zap{animation:zap .5s steps(1)}
+/* the song that is on */
+.deck-song{display:flex;align-items:center;gap:11px;max-width:min(100%,560px);min-width:0;min-height:30px;padding:0 10px;border:0;background:none;color:var(--mute);
+  font:500 var(--fs-md)/1.4 var(--text);border-radius:var(--r-md);cursor:pointer}
+.deck-song[hidden],.chat:not(.is-empty) .deck-song{display:none}
+.deck-song>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.deck-song b{font-weight:600;color:var(--fg);margin-right:6px}
+html[data-look="glass"] .home .deck-song{color:var(--fg-2)}
+.deck-song[data-plays="false"] :is(.eq,b){opacity:.6}
+@media (hover:hover){.deck-song:hover{color:var(--fg)}}
+.eq{display:flex;align-items:flex-end;gap:2.5px;height:17px;flex:none;color:var(--acc)}
+.eq>i{width:3px;height:100%;border-radius:1px;background:currentColor;transform:scaleY(.16);transform-origin:50% 100%;transition:transform .4s var(--ease-out)}
+.deck-song[data-plays="true"] .eq>i{animation:eq 1.1s ease-in-out infinite alternate}
+.deck-song[data-plays="true"] .eq>i:nth-child(2){animation-duration:.74s;animation-delay:-.5s}
+.deck-song[data-plays="true"] .eq>i:nth-child(3){animation-duration:.92s;animation-delay:-.2s}
+.deck-song[data-plays="true"] .eq>i:nth-child(4){animation-duration:.63s;animation-delay:-.7s}
+.deck-song[data-plays="true"] .eq>i:nth-child(5){animation-duration:.85s;animation-delay:-.35s}
+@keyframes eq{0%{transform:scaleY(.18)}35%{transform:scaleY(.72)}60%{transform:scaleY(.4)}100%{transform:scaleY(1)}}
+:is(.st,.deck-song).zap{animation:zap .5s steps(1)}
 @keyframes zap{0%{transform:translateX(-4px);text-shadow:3px 0 #ff2d55,-3px 0 #2b7bff}25%{transform:translateX(5px) skewX(-10deg);text-shadow:-4px 0 #ff2d55,4px 0 #2b7bff}50%{transform:translateX(-2px);text-shadow:2px 0 #ff2d55,-2px 0 #2b7bff}75%,100%{transform:none;text-shadow:none}}
-@media (prefers-reduced-motion:reduce){.deck-stats .st,.deck-stats .c{animation:none}}
+@media (prefers-reduced-motion:reduce){.deck-stats .st,.deck-stats .c{animation:none}.deck-song[data-plays="true"] .eq>i{animation:none;transform:scaleY(.6)}}
 .deck-stats .st[data-st="warn"]{--mc:var(--warn)}
 .deck-stats .st[data-st="bad"]{--mc:var(--bad)}
 .deck-stats .st b{font-weight:600;color:var(--fg-2)}
@@ -2195,7 +2212,7 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 @media (max-height:700px){.greet.deck{--air:14px}.deck-top{gap:8px}}
 @media (max-height:620px){.dr-item:nth-child(n+3){display:none}}
 @media (max-height:540px){
-  .deck-stats,.deck-recent{display:none}
+  .deck-stats,.deck-recent,.deck-song{display:none}
   .greet.deck{--air:8px}
 }
 /* the top bar on the home: a new chat is already open, and the rail has Settings */

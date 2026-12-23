@@ -3999,7 +3999,7 @@ function homeShade() {
   const gx = x => Math.min(TONE.W - 1, Math.max(0, Math.floor(((x - w.left - w.width / 2) / k / TONE.iw + 0.5) * TONE.W)));
   const gy = y => Math.min(TONE.H - 1, Math.max(0, Math.floor(((y - w.top - w.height / 2) / k / TONE.ih + 0.5) * TONE.H)));
   let shade = 0.72;                                                     // and never lighter than this behind the words
-  for (const b of [...$$('.deck-top > *'), ...$$('#gauges .st')].filter(e => e.offsetParent).map(e => e.getBoundingClientRect())) {      // each line on its own: one white spot under the date is enough
+  for (const b of [...$$('.deck-top > *'), ...$$('#gauges .st'), $('#hsong')].filter(e => e.offsetParent).map(e => e.getBoundingClientRect())) {      // each line on its own: one white spot under the date is enough
     const cells = [];
     for (let y = gy(b.top); y <= gy(b.bottom); y++) for (let x = gx(b.left); x <= gx(b.right); x++) cells.push((y * TONE.W + x) * 4);
     while (shade < 0.95 && toneAt(cells, 1 - 0.5 * (1 - shade * 0.7), 6) > 0.07) shade += 0.02;
@@ -4103,6 +4103,23 @@ function statArt(el, g) {
     if (c.dataset.s !== s) { c.dataset.s = s; c.style.transform = s; }
   });
 }
+// The song that is on: bars that move while it plays, and its name. A click pauses it or lets it go on; a new song comes in with a glitch.
+function songRender(m) {
+  const box = $('#hsong'), on = !!(m && m.title && m.status !== 'Stopped') && !WS.project, id = on ? m.title + '|' + m.artist : '';
+  if (box.hidden === on) box.hidden = !on;
+  if (!on) { box.dataset.id = ''; return; }
+  const plays = String(m.status === 'Playing');
+  if (box.dataset.id !== id) {
+    if (box.dataset.id && !STILL) replay(box, 'zap');
+    box.dataset.id = id;
+    setHTML($('#hsongt'), `<b>${esc(m.title)}</b>${m.artist ? ` ${esc(m.artist)}` : ''}`);
+  }
+  if (box.dataset.plays !== plays) {
+    box.dataset.plays = plays;
+  }
+  const say = `${plays === 'true' ? 'Pause' : 'Play'} ${m.title}${m.artist ? ' · ' + m.artist : ''}`;
+  if (box.title !== say) { box.title = say; box.setAttribute('aria-label', say); }
+}
 function hudRender() {
   const d = HUD.d;
   if (!d) return;
@@ -4127,6 +4144,7 @@ function hudRender() {
     if (el.title !== (g.tip || '')) { el.title = g.tip || ''; if (g.k === 'bat') el.setAttribute('aria-label', `${g.l} ${g.tip || g.v}`); }
   });
   [...box.children].forEach(el => { if (!list.some(g => g.k === el.dataset.k)) el.remove(); });
+  songRender(d.media);
   if (!WS.project && WS.mode !== 'image') setText($('#greetp'), '');
 }
 // The weather under the greeting: the server asks wttr.in at most every 20
@@ -4231,6 +4249,7 @@ async function hudDo(body, done) {
 }
 Object.assign(DO, {
   hudOp(b) { hudDo({op: b.dataset.op}); },
+  async songOp() { await hudDo({op: 'play'}); setTimeout(hudFetch, 450); },          // the player needs a moment to say what it does now
   hudVol(b) { hudDo({op: b.dataset.op || 'volume', step: +b.dataset.step}); },
   qaLock() { hudDo({op: 'lock'}); },
   async qaShot(b) {               // a picture of the desktop, attached so you can ask about it

@@ -79,7 +79,7 @@ class RecentChats(DashboardCase):
         pg = self.page(still=True)
         self.opened(pg)
         pg.wait_for_selector("#gauges:not([hidden]) .st[data-k='cpu'] b")
-        self.assertEqual(pg.locator("#greet .dcard, #greet .qacts, #greet .gauge, #greet button:not([data-do=openKeys])").count(), 0,
+        self.assertEqual(pg.locator("#greet .dcard, #greet .qacts, #greet .gauge, #greet button:not([data-do=openKeys], #hsong)").count(), 0,
                          "the home grew cards, dials or buttons again")
         self.assertGreaterEqual(pg.locator("#gauges .st").count(), 5)
         self.assertEqual(pg.locator("#chatperm").count(), 0)             # the mode is said once, in the chat box

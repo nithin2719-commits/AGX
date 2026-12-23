@@ -176,6 +176,25 @@ class WebApp(DashboardCase):
             self.assertEqual(pg.locator("#gauges .bolt").is_visible(), status == "Charging")
             self.assertIn("charging" if status == "Charging" else "left", pg.get_attribute("#gauges .st[data-k='bat']", "aria-label"))
 
+    def test_the_song_that_is_on_stands_over_the_readings(self):
+        pg = self.page(still=True)
+        self.opened(pg)
+        pg.wait_for_function("HUD.d && document.querySelectorAll('#gauges .st').length > 0", timeout=20000)
+        clock = "document.querySelector('#hclock').getBoundingClientRect().y"
+        pg.evaluate("window.asked = []; hudFetch = () => {}; post = async b => { asked.push(b.op); return {ok: true}; }; songRender(null)")
+        self.assertFalse(pg.locator("#hsong").is_visible())
+        y = pg.evaluate(clock)
+        pg.evaluate("songRender({title: 'A <b>very</b> long song name that does not end soon enough for this line', artist: 'Somebody & the Others', status: 'Playing'})")
+        self.assertTrue(pg.locator("#hsong").is_visible())
+        self.assertIn("A <b>very</b> long", pg.inner_text("#hsongt"), "a name is text, not page")
+        self.assertEqual(pg.evaluate(clock), y, "the clock stays where it is")
+        self.assertLess(pg.evaluate("document.querySelector('#hsong').getBoundingClientRect().bottom - document.querySelector('#gauges').getBoundingClientRect().top"), 0)
+        self.assertTrue(pg.get_attribute("#hsong", "aria-label").startswith("Pause A <b>very"))
+        pg.click("#hsong")
+        self.assertEqual(pg.evaluate("asked"), ["play"], "a click pauses it")
+        pg.evaluate("songRender({title: 'x', artist: '', status: 'Paused'})")
+        self.assertEqual(pg.get_attribute("#hsong", "aria-label"), "Play x")
+
     def test_a_bright_wallpaper_darkens_the_panels_and_a_dark_one_does_not(self):
         pg = self.page(still=True)
         self.opened(pg)
