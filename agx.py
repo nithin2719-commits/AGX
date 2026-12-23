@@ -12,7 +12,7 @@
   agx exec "task" [--auto|--yes] [--plan] [--json]   one coding task with no
                                questions, for scripts and CI: alone it reads and
                                answers; --auto edits files; --yes also runs commands
-  agx img "prompt" [-a 16:9] [-e flux-dev] [-n 2] [--enhance] [-o out.jpg]
+  agx img "prompt" [-a 16:9] [-e z-image] [-n 2] [--enhance] [-o out.jpg]
   agx remix pic.jpg "make it night"     redraw a picture with a change
   agx see pic.png ["question"]          ask about a picture
   agx models [filter]          every model you can pick
@@ -24,7 +24,7 @@
   agx code [dir]               the opencode coding agent, on AGX's config
   agx api [--show-token]       the API address, token and examples
   agx up | down | restart      start or stop all of AGX: the dashboard (with Telegram,
-                               WhatsApp, routines), Pixel Agents and the agent timers
+                               WhatsApp, routines) and the agent timers
   agx web                      open the dashboard
   agx upgrade [--check]        update AGX to the latest and restart (--check only looks)
 
@@ -57,6 +57,7 @@ Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
   agx key [nvidia|groq|…]      your model keys: which are set, and pasting a new one
   agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
   agx memory · agx skills      what AGX remembers, and the skills it has
+  agx pc [lock | vol 40 | shutdown 30m | cancel | …]   this computer: how it is doing, and its controls
 
 Projects keep a goal, notes, files and chats together; routines are work the
 assistant does on its own, on a schedule (the dashboard service runs them):
@@ -90,7 +91,7 @@ nothing) · @path pulls a file into a message · /todo shows its checklist ·
 Remote (another machine on your tailnet):
   AGX_URL=https://<machine>.<tailnet>.ts.net AGX_TOKEN=<token> agx
 """
-import argparse, base64, io, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, base64, io, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
 VERSION = "4.3.0"
@@ -188,14 +189,14 @@ class Local:
 
     def has_agent(self):
         import agent
-        return bool(agent.tool_models())
+        return agent.has_tools()
 
     def agent(self, messages, approve=None, cwd=None, project=None, mode=None, ctx=None):
         """The assistant with tools: web search, your files, sandboxed code,
         memory, skills and projects (agent.py)."""
         import agent
         yield from agent.run(messages, approve=approve, cwd=cwd, project=project, max_steps=AGENT_STEPS,
-                             mode=mode, ctx=ctx)
+                             mode=mode, ctx=ctx, plain=True)
 
     def image(self, prompt, engine="auto", aspect="1:1", seed=None, enhance=False):
         try:
@@ -508,7 +509,8 @@ TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Rea
              "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill", "todo": "Planning",
              "repo_map": "Mapping", "search_files": "Searching", "find_files": "Looking", "edit_file": "Editing",
              "write_file": "Writing", "run_command": "Running", "search_chats": "Remembering",
-             "find_tools": "Looking", "delegate": "Delegating", "make_skill": "Learning", "browser": "Browsing"}
+             "find_tools": "Looking", "delegate": "Delegating", "make_skill": "Learning", "browser": "Browsing",
+             "draw": "Drawing"}
 
 
 def todo_panel(items):
@@ -726,7 +728,7 @@ def stream_reply(gen, label="AGX", info=None):
     Returns (text, model, error); `info` collects the tools used. Ctrl+C stops it."""
     if TUI:
         return TUI.stream(gen, info)
-    text, model, error, t0 = "", "", "", time.time()
+    text, model, error, note, t0 = "", "", "", "", time.time()
     used = []
     if info is not None:
         info["tools"] = used
@@ -742,6 +744,8 @@ def stream_reply(gen, label="AGX", info=None):
                 elif kind == "tool_done":
                     used.append(val["summary"])
                     err.print(f"  ⎿ {val['summary']}")
+                elif kind == "note":
+                    err.print(f"  ⎿ {val}")
                 elif kind == "error":
                     error = val
         except KeyboardInterrupt:
@@ -762,7 +766,11 @@ def stream_reply(gen, label="AGX", info=None):
     try:
         for kind, val in gen:
             if kind == "model":
-                model = val
+                model, sh.verb = val, None
+            elif kind == "status":
+                sh.verb = val
+            elif kind == "note":
+                note = val
             elif kind == "delta":
                 text += val
                 sh.verb = "Writing"
@@ -799,6 +807,8 @@ def stream_reply(gen, label="AGX", info=None):
                                   f"{len(used)} tool{'s' if len(used) != 1 else ''}" if used else "") if b)
     if text:
         con.print(Text("  ⎿  " + foot, style="dim"))
+        if note:
+            con.print(Text("     " + note, style="dim"))
         con.print()
     if stopped:
         con.print("  [warn]⎿  stopped[/warn]\n")
@@ -892,8 +902,8 @@ def _approval(s, kind, args):
         from agx_env.platforms import desktop_guard
         return (args["shown"], "text"), desktop_guard.question(args), "desktop-never-kept"
     if kind == "computer":                              # power: asked every time (no "always" switch is kept)
-        return None, {"sleep": "Put the computer to sleep?", "reboot": "Restart the computer?",
-                      "poweroff": "Shut the computer down?"}.get(args.get("action"), "Go ahead?"), "power-never-kept"
+        from agx_env.platforms.session import power_question
+        return None, power_question(args), "power-never-kept"
     if kind == "mcp":
         return ((args.get("arguments") or "{}"), "json"), \
             f"Let the {args.get('server')} server run {args.get('tool')}?", f"mcp:{args.get('server')}:{args.get('tool')}"
@@ -1273,7 +1283,7 @@ def routine_cmd(be, s, words, project=None):
                 proj = f"  {proj_str}" if proj_str else ""
                 print(f"  {r['name']}  {R.describe(r.get('schedule'))}  {when_str}  {last_str}{proj}")
                 w = shutil.get_terminal_size().columns
-                pr = " ".join(r.get("prompt", "").split())
+                pr = "reminder" if r.get("say") else " ".join(r.get("prompt", "").split())
                 print(f"    {pr[:w - 6] + '…' if len(pr) > w - 6 else pr}")
             if recs and not dashboard_up():
                 print("the dashboard service is not running, so routines will not start on their own "
@@ -1297,7 +1307,7 @@ def routine_cmd(be, s, words, project=None):
             g.add_column(no_wrap=True)
             g.add_row(r["name"], R.describe(r.get("schedule")), when_cell, last_cell, proj_cell)
             con.print(g)
-            pr = " ".join(r.get("prompt", "").split())
+            pr = "reminder" if r.get("say") else " ".join(r.get("prompt", "").split())
             con.print(Text(f"    {pr}", style="dim", no_wrap=True, overflow="ellipsis"))
 
         if recs and not dashboard_up():
@@ -1343,8 +1353,11 @@ def routine_cmd(be, s, words, project=None):
         else:
             print(text)
     elif act in ("on", "off"):
-        R.set_enabled(rec["slug"], act == "on")
-        con.print(f"[mute]{rec['name']} is {act}[/mute]")
+        try:
+            R.set_enabled(rec["slug"], act == "on")
+            con.print(f"[mute]{rec['name']} is {act}[/mute]")
+        except ValueError as e:
+            con.print(f"[warn]{e}[/warn]")
     elif act in ("delete", "rm", "remove"):
         if input(f"  Delete the routine {rec['name']} and its reports? [y/N] ").strip().lower() == "y":
             R.remove(rec["slug"])
@@ -1453,7 +1466,7 @@ def messages_for(s, attach=None):
 # ================================================================== commands shared by CLI and REPL
 ASPECT_WORDS = {"wide": "16:9", "tall": "9:16", "square": "1:1", "landscape": "3:2",
                 "portrait": "2:3", "photo": "4:3"}
-ENGINE_WORDS = {"fast": "flux-fast", "dev": "flux-dev", "hq": "flux-dev", "free": "pollinations",
+ENGINE_WORDS = {"fast": "flux-fast", "dev": "flux2-dev", "hq": "flux2-dev", "free": "pollinations",
                 "poll": "pollinations", "hf": "hf-flux", "turbo": "sd-turbo", "sd-turbo": "sd-turbo",
                 "sd": "sd35", "sd35": "sd35", "krea": "krea", "real": "krea", "hidream": "hidream",
                 "detail": "hidream"}
@@ -1624,8 +1637,8 @@ def _dur(sec):
 
 
 PC_OPS = {"lock": "lock", "sleep": "sleep", "suspend": "sleep", "mute": "mute", "unmute": "mute", "play": "play",
-          "pause": "play", "next": "next", "prev": "prev", "previous": "prev", "shot": "shot", "screenshot": "shot",
-          "reboot": "reboot", "restart": "reboot", "poweroff": "poweroff", "shutdown": "poweroff"}
+          "pause": "pause", "next": "next", "prev": "prev", "previous": "prev", "shot": "shot", "screenshot": "shot",
+          "reboot": "reboot", "restart": "reboot", "poweroff": "poweroff", "shutdown": "poweroff", "cancel": "cancel"}
 
 
 def cmd_pc(words):
@@ -1642,13 +1655,16 @@ def cmd_pc(words):
             return
         if not op:
             con.print("[warn]/pc lock · sleep · shot · vol 40 · bright 60 · mute · play · next · prev · "
-                      "reboot now · shutdown now[/warn]")
+                      "reboot now · shutdown now · shutdown 30m · cancel[/warn]")
             return
-        if op in ("reboot", "poweroff") and "now" not in w[1:]:
-            con.print(f"[warn]that turns the computer off - say it with now: /pc {w[0]} now[/warn]")
+        m = re.fullmatch(r"(\d{1,4}) ?(m|h)?(?:in|ins|r|rs|our|ours|inute|inutes)?", " ".join(w[1:]))
+        after = int(m[1]) * (60 if m[2] == "h" else 1) if m and op in ("lock", "sleep", "reboot", "poweroff") else 0
+        if op in ("reboot", "poweroff") and "now" not in w[1:] and not after:
+            con.print(f"[warn]that turns the computer off - say when: /pc {w[0]} now, or /pc {w[0]} 30m[/warn]")
             return
         with spin("taking a screenshot" if op == "shot" else op, ["Working"] if RICH else None):
-            r = workspace.computer_do({"op": op})
+            r = workspace.computer_do({"op": op, **({"value": int(w[0] == "mute")} if op == "mute" else {}),
+                                       **({"after": after} if after else {})})
         if not r.get("ok"):
             con.print(f"  [bad]{r.get('msg') or 'that did not work'}[/bad]")
         elif op == "shot":
@@ -1901,7 +1917,7 @@ def cmd_api(show):
               + f"\n  api_key   [fg]{shown}[/fg]" + ("" if show else "  [dim](agx api --show-token)[/dim]"))
     con.print("\n  [mute]Models[/mute]  agx/auto · agx/code · agx/reason · agx/vision · agx/quick · agx/write · "
               "agx/cyber · <provider>/<model>   (agx models)")
-    con.print("  [mute]Images[/mute]  flux-fast · flux-dev · pollinations · hf-flux   (POST /v1/images/generations)\n")
+    con.print("  [mute]Images[/mute]  auto · quick · flux2-dev · z-image · pollinations   (POST /v1/images/generations)\n")
     import workspace
     tok_file = workspace.tilde(os.path.join(STATE, "token"))
     ex = f"""curl {base}/chat/completions \\
@@ -2181,23 +2197,8 @@ def recent_chats(s, n=LOAD_N):
     return [dict(c, n=i) for i, c in enumerate(chats, 1) if c.get("id") != s.get("id")][:n]
 
 
-def wall_edge(be):
-    """Light the boxes with the desktop wallpaper's own two colours, as the web page does."""
-    if be.remote:
-        return
-    try:
-        import workspace
-        src = workspace.wallpaper_path()
-        glow = workspace.wall_glow(src) if src else None
-        if glow:
-            agxui.set_edge(*glow[:2])
-    except Exception:
-        pass                                      # no wallpaper, or not one that can be read: the built-in colours stay
-
-
 def banner(be, s):
     if TUI:
-        threading.Thread(target=wall_edge, args=(be,), daemon=True).start()
         recent = recent_chats(s)
         TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION,
                       "recent": recent, "projects": project_names()},
@@ -3817,6 +3818,9 @@ def main(argv=None):
         return
     if cmd in ("memory", "skills"):
         handle(None, new_chat(), "/" + cmd)
+        return
+    if cmd == "pc":
+        cmd_pc(sub)
         return
     if cmd == "browser":
         cmd_browser(sub)

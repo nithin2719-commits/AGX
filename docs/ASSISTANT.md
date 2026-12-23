@@ -27,6 +27,7 @@ a plain chat with that model instead.
 | `run_command` | Runs a command (tests, build, git), after you approve | Running your tests and fixing what fails |
 | `run_code` | Compiles and runs code in a sandbox, after you approve | Testing code before presenting it, checking maths, analysing data |
 | `remember` | Saves a lasting fact to long-term memory | When you tell it something about yourself or your work |
+| `remind` | Sets, lists and cancels [reminders](ROUTINES.md#reminders) | When you ask to be reminded of something |
 | `use_skill` | Loads a skill's instructions | Before a kind of task a skill covers |
 | `project_note` | Adds a note to the open project | After a decision or a finished piece of work |
 

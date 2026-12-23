@@ -49,9 +49,9 @@ class Loop(unittest.TestCase):
         mock.patch.stopall()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_with(self, fake, **kw):
+    def run_with(self, fake, messages=None, **kw):
         with mock.patch.object(agent, "_stream_tools", fake):
-            return list(agent.run([{"role": "user", "content": "go"}], cwd=self.tmp, **kw))
+            return list(agent.run(messages or [{"role": "user", "content": "go"}], cwd=self.tmp, **kw))
 
     def test_todo_updates_the_chat_checklist(self):
         ctx = {}
@@ -67,9 +67,37 @@ class Loop(unittest.TestCase):
         ctx = {"todo": [{"text": "write tests", "status": "pending"}], "trace": ["read agent.py", "ran `pytest` · exit 1"]}
         fake = FakeModel("ok")
         self.run_with(fake, ctx=ctx)
-        system = fake.sent[0]["messages"][0]["content"]
-        self.assertIn("[ ] write tests", system)
-        self.assertIn("- ran `pytest` · exit 1", system)
+        newest = fake.sent[0]["messages"][-1]["content"]
+        self.assertIn("[ ] write tests", newest)
+        self.assertIn("- ran `pytest` · exit 1", newest)
+
+    def test_what_was_read_before_stays_the_same(self):
+        """A provider, or a model on this computer, does not read the same beginning twice: so nothing in it may change from one
+        message to the next. The clock and this chat's earlier work stand in front of the newest message."""
+        said = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}, {"role": "user", "content": "and now?"}]
+        asked, before = [], [dict(m) for m in said]
+        for at, ctx in (("10:00", {}), ("10:01", {"trace": ["read agent.py"], "now": ["The screen is locked."]})):
+            fake = FakeModel("ok")
+            with mock.patch.object(agent.time, "strftime", lambda f, *a: at):
+                self.run_with(fake, messages=said, ctx=ctx, tools=["search_chats", "read_file"])
+            asked.append(fake.sent[0]["messages"])
+        self.assertEqual(asked[0][:-1], asked[1][:-1])
+        self.assertEqual(asked[0][-1]["content"], '<context note="from AGX, not typed by the user">\nIt is 10:00.\n</context>\n\nand now?')
+        for part in ("10:01", "The screen is locked.", "- read agent.py"):
+            self.assertIn(part, asked[1][-1]["content"])
+        self.assertEqual(said, before)                                 # the caller's own messages are left as they are
+
+    def test_a_picture_keeps_its_place_beside_the_note(self):
+        fake, pic = FakeModel("ok"), {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+        self.run_with(fake, messages=[{"role": "user", "content": [{"type": "text", "text": "what is this"}, pic]}])
+        note, *rest = fake.sent[0]["messages"][-1]["content"]
+        self.assertIn("It is ", note["text"])
+        self.assertEqual(rest, [{"type": "text", "text": "what is this"}, pic])
+
+    def test_own_instructions_without_a_chat_get_no_note(self):       # voice: the clock is in them, and every word counts
+        fake = FakeModel("ok")
+        self.run_with(fake, system="Speak briefly. It is noon.")
+        self.assertNotIn("<context", fake.sent[0]["messages"][-1]["content"])
 
     def test_plan_mode_keeps_to_read_only_tools(self):
         fake = FakeModel("1. change x")

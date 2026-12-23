@@ -2577,11 +2577,12 @@ def stream_fast(history, text, use_tools=True, quick=True, approve=None, run_id=
     if use_tools and not local_only:
         try:
             import agent
-            if agent.tool_models():
+            free = agent.tool_models(bool(quick))
+            if free:                                      # only these: nobody wants to listen to a wait for a busy one
                 tools = tuple(t for t in workspace.voice_tools(text) if t != "run_code")
                 got_model = False
                 approver = approve if callable(approve) else (lambda k, a: _voice_approve(k, a))
-                for kind, val in agent.run(msgs[1:], tools=tools, approve=approver, max_steps=8, quick=quick, project=project, system=sys_prompt):
+                for kind, val in agent.run(msgs[1:], tools=tools, approve=approver, max_steps=8, quick=quick, project=project, system=sys_prompt, models=free):
                     if _is_cancelled():
                         yield "error", "voice turn interrupted"
                         return

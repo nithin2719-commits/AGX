@@ -304,6 +304,58 @@ class TestTextHTMLParser(unittest.TestCase):
         self.assertEqual(p.title.strip(), "My Page")
         self.assertIn("body", "".join(p.out))
 
+    def test_the_words_of_a_page_survive_however_it_is_built(self):
+        for html, want in (
+                ("<article><header><h1>Big News</h1><p>By Ann</p><ul><li>Home</li></ul></header><p>Body.</p></article>",
+                 "Big News\n\nBy Ann\n\nBody."),
+                ("<form action=/><div><h1>Timetable</h1><p>Monday 9am</p></div></form>", "Timetable\n\nMonday 9am"),   # ASP.NET
+                ("<nav><a href=/>Home</a><p>Body one.</p><p>Body two.</p>", "Home\n\nBody one.\n\nBody two."),        # never closed
+                ("<nav>Home</nav><p>" + "Long text. " * 200 + "</p><footer>(c)</footer>", ("Long text. " * 200).strip()),
+                ("<table><tr><th>City</th> <th>Temp</th></tr>\n<tr><td></td><td>Chennai </td>\n<td>31</td></tr></table>",
+                 "City | Temp\nChennai | 31"),
+                ("<p>Use\n  this:</p><pre>def f(a):\n    if a &lt; 1:\n        return 2\n\n    return a</pre>",
+                 "Use this:\n\ndef f(a):\n    if a < 1:\n        return 2\n\n    return a"),
+                ("<select><option>India</option></select><p>x<script>y</script>z</p>", "xz")):
+            self.assertEqual(agent.page_text(f"<html><body>{html}</body></html>")[1], want, html[:60])
+
+    def test_the_title_is_the_pages_own_and_links_are_kept(self):
+        title, _, links = agent.page_text("<title>Real\n one</title><svg><title>Icon</title></svg><p><a href='/a'>the\n manual</a> "
+                                          "<a href='#x'>here</a> <a href='mailto:a@b.c'>mail</a> <a href='javascript:x()'>run</a></p>")
+        self.assertEqual((title, links), ("Real one", [("the manual", "/a")]))
+
+
+class TestReadUrl(unittest.TestCase):
+    def read(self, raw, url="https://a.example/dir/page"):
+        import api
+        with mock.patch.object(api, "_fetch", return_value=raw):
+            return agent.read_url(url)
+
+    def test_links_lead_somewhere(self):
+        r = self.read(b"<html><p><a href='next.html#top'>Next page</a> <a href='https://b.example/'>Other site</a> "
+                      b"<a href='next.html'>Next again</a></p></html>")
+        self.assertEqual(r["links"], [{"text": "Next page", "url": "https://a.example/dir/next.html"},
+                                      {"text": "Other site", "url": "https://b.example/"}])
+
+    def test_a_document_is_read_and_not_shown_as_bytes(self):
+        import io
+        import zipfile
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("notes.txt", "marks: 91")
+        r = self.read(b.getvalue(), "https://a.example/files/week%201.zip?x=1")
+        self.assertEqual((r["title"], r["kind"]), ("week 1.zip", "zip"))
+        self.assertIn("notes.txt", r["text"])
+        self.assertNotIn("PK", r["text"])
+
+    def test_text_keeps_its_shape_and_old_encodings_are_read(self):
+        self.assertIn("a:\n    b", self.read(b"a:\r\n    b\r\n")["text"])
+        self.assertIn("Se\u00f1or", self.read("<html><p>Se\u00f1or</p></html>".encode("cp1252"))["text"])
+        self.assertIn("\u043f\u0440\u0438\u0432\u0435\u0442", self.read("<html><meta charset='windows-1251'><p>\u043f\u0440\u0438\u0432\u0435\u0442</p></html>".encode("cp1251"))["text"])
+
+    def test_a_file_that_is_too_big_says_so(self):
+        import api
+        self.assertIn("too large", self.read(b"0" * (api.MAX_IMG + 1))["error"])
+
 
 # ------------------------------------------------------------------ save_setting
 
@@ -793,6 +845,13 @@ class TestCodingTools(unittest.TestCase):
         self.assertIn("Use tabs. Run make test.", agent.system_prompt(self.root, ["read_file"]))
         self.assertNotIn("Use tabs", agent.system_prompt(self.root, ["web_search"]))
 
+    def test_the_policy_knows_every_tool(self):
+        """A tool the policy has not heard of is refused, so a new one must be registered there too."""
+        from agx_env.core import security
+        self.assertEqual([t for t in agent.TOOLS if t not in security.KNOWN_TOOLS], [])
+        ok, _ = __import__("security").check_tool_policy("remind", {"action": "set"}, mode="plan")
+        self.assertFalse(ok)
+
     def test_routines_never_get_shell_commands(self):
         self.assertNotIn("run_command", agent.UNATTENDED)
         self.assertIn("edit_file", agent.UNATTENDED)
@@ -804,6 +863,14 @@ class TestCodingTools(unittest.TestCase):
             self.assertIn("blocked dangerous command", r.get("error", ""), cmd)
 
     def test_safe_command_classification(self):
+        # Looking around needs no yes. A command that can also change something does, even in words that usually only look.
+        for cmd in ("ls -la", "git branch", "git branch -a", "git log --oneline -5", "find . -name '*.py'", "rg TODO src", "date +%H:%M", "env",
+                    "python -m unittest tests.test_x", "node --check web/app.js"):
+            self.assertTrue(agent.is_safe_command(cmd), cmd)
+        for cmd in ("find . -delete", "find . -name x -exec rm {} +", "find . -fprint out", "git branch -D main", "git branch new", "git push",
+                    "git diff --output=x", "git log --ext-diff", "env rm -rf x", "date -s 10:00", "rg --pre ./x TODO", "python3 -c 'x'", "node x.js",
+                    "ls; rm x", "ls && rm x", "cat $(rm x)", "ls \"", ""):
+            self.assertFalse(agent.is_safe_command(cmd), cmd)
         self.assertTrue(agent.is_safe_command("ls -la"))
         self.assertTrue(agent.is_safe_command("git status"))
         self.assertTrue(agent.is_safe_command("python3 -m pytest -q"))

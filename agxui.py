@@ -98,21 +98,9 @@ def _mix(a, b, t):
     return "#%02x%02x%02x" % tuple(round(x[i] + (y[i] - x[i]) * t) for i in range(3))
 
 
-# The lit edge, as on the web page: a box is warm at its left end and cool at its right. set_edge() gives it the
-# desktop wallpaper's own two colours.
-EDGE = ["#e0567f", BLUE]
+# The lit edge: a box goes from the light to the deep blue of the logo's X, and the logo comes together out of the same two.
+EDGE = (BLUE_HI, BLUE_LO)
 GLITCH = "▓▒░▚▞▟▙╳/\\<>#=+01"
-
-
-def set_edge(hot, cool):
-    """Light the edges with these two colours. Too dark or too grey ones are left alone: an edge must show."""
-    for i, c in enumerate((hot, cool)):
-        try:
-            r, g, b = _hex(c)
-        except (TypeError, ValueError, AttributeError, IndexError):
-            continue
-        if max(r, g, b) >= 120 and max(r, g, b) - min(r, g, b) >= 40:
-            EDGE[i] = "#%02x%02x%02x" % (r, g, b)
 
 
 def edge(x, width, lit=1.0):

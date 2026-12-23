@@ -1032,7 +1032,7 @@ class TUI:
     # -- a reply streaming in (called from agx.stream_reply in the worker)
     def stream(self, gen, info=None):
         agx = self.agx
-        text, model, error, t0, used = "", "", "", time.time(), []
+        text, model, error, note, t0, used = "", "", "", "", time.time(), []
         if info is not None:
             info["tools"] = used
         reply = self.reply = self.add(Reply())
@@ -1072,7 +1072,11 @@ class TUI:
                 break
             kind, val = ev
             if kind == "model":
-                model = val
+                model, sh.verb = val, None
+            elif kind == "status":
+                sh.verb = val
+            elif kind == "note":
+                note = val
             elif kind == "delta":
                 text += val
                 if self.voice is not None and self.voice.active:
@@ -1107,7 +1111,7 @@ class TUI:
                 f"{len(used)} tool{'s' if len(used) != 1 else ''}" if used else ""]
         with self.lock:
             if text:
-                reply.footer = " · ".join(b for b in bits if b)
+                reply.footer = " · ".join(b for b in bits if b) + (f"\n     {note}" if note else "")
             if stopped:
                 reply.note(Text("  ⎿  stopped", style="#fbbf24"))
                 error = error or "stopped"

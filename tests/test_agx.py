@@ -176,7 +176,7 @@ class Terminal(unittest.TestCase):
         prompt, o = self.agx.parse_img("a fox in snow --wide --dev -n 2 --seed 7 --enhance".split())
         self.assertEqual(prompt, "a fox in snow")
         self.assertEqual((o["aspect"], o["engine"], o["n"], o["seed"], o["enhance"]),
-                         ("16:9", "flux-dev", 2, 7, True))
+                         ("16:9", "flux2-dev", 2, 7, True))
         self.assertEqual(self.agx.parse_img(["cat", "--9:16"])[1]["aspect"], "9:16")
 
     def test_fit_tail_reopens_code(self):
@@ -205,10 +205,10 @@ class UpDown(unittest.TestCase):
     FAKE = r"""#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 case "$2" in
-  list-unit-files) printf 'agent-pixel.service enabled enabled\nagent-cycle.timer enabled enabled\n' ;;
-  list-units) printf 'agent-pixel.service loaded active running P\nagent-claude.service loaded activating start C\n' ;;
+  list-unit-files) printf 'agent-proxy.service enabled enabled\nagent-cycle.timer enabled enabled\n' ;;
+  list-units) printf 'agent-proxy.service loaded active running P\nagent-claude.service loaded activating start C\n' ;;
   is-active) echo active ;;
-  show) echo '{ argv[]=/x --port 8790 ; }' ;;
+  show) echo '{ argv[]=/x --port 8791 ; }' ;;
   list-timers) echo '[{"next":9999999999000000,"unit":"agent-cycle.timer"}]' ;;
 esac
 """
@@ -231,20 +231,20 @@ esac
     def test_up_starts_every_enabled_unit(self):
         r, calls = self.agx("up")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(calls, [["start", "agent-pixel.service", "agent-cycle.timer"]])
-        self.assertIn("http://localhost:8790", r.stdout)
+        self.assertEqual(calls, [["start", "agent-proxy.service", "agent-cycle.timer"]])
+        self.assertIn("http://localhost:8791", r.stdout)
         self.assertIn("next: cycle in", r.stdout)
 
     def test_down_stops_timers_first_and_a_running_agent(self):
         r, calls = self.agx("down")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(calls, [["stop", "agent-cycle.timer", "agent-pixel.service", "agent-claude.service"]])
+        self.assertEqual(calls, [["stop", "agent-cycle.timer", "agent-proxy.service", "agent-claude.service"]])
         self.assertIn("stopped the claude agent mid-run", r.stdout)
 
     def test_restart_keeps_the_timers(self):
         r, calls = self.agx("restart")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(calls, [["restart", "agent-pixel.service"], ["start", "agent-cycle.timer"]])
+        self.assertEqual(calls, [["restart", "agent-proxy.service"], ["start", "agent-cycle.timer"]])
 
 
 if __name__ == "__main__":

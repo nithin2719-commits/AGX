@@ -31,7 +31,7 @@ Code blocks in answers are saved as artifacts you can list and run.
 Only models that handle tool calls are used here; AGX tested them on the
 free tiers (Nemotron 3 Ultra/Super, gpt-oss, Mistral Small, Llama 3.3 70B).
 """
-import base64, html, json, os, queue, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, html, json, math, os, queue, re, shlex, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 
@@ -66,7 +66,7 @@ TOOL_MODELS = [
     ("nvidia", r"^nvidia/nemotron-3\.5-lightning-"), ("nvidia", r"^nvidia/nemotron-3-super-"),
     ("nvidia", r"^nvidia/nemotron-3-nano-omni-"),
     ("groq", r"^qwen/qwen3\.8-27b$"), ("groq", r"^openai/gpt-oss-20b$"),
-    ("openrouter", r"nemotron-3\.5-super-vl.*:free$"), ("openrouter", r"^scaledown/toolcall:free$"),
+    ("openrouter", r"nemotron-3\.5-super-vl.*:free$"), ("openrouter", r"nemotron-3\.5-lightning.*:free$"),
     ("ovh", r"^gpt-oss-120b$"), ("ovh", r"Mistral-Small-3"), ("nvidia", r"^openai/gpt-oss-20b$"),
     ("openrouter", r"nemotron-3-ultra.*:free$"), ("ovh", r"Meta-Llama-3_3-70B"),
     ("openrouter", r"^cohere/north-mini-code:free$"),
@@ -127,6 +127,12 @@ TOOLS = {
                     "The user approves it.", {"path": {"type": "string"}}, ["path"]),
     "remember": _fn("remember", "Save a lasting fact about the user or their work to long-term memory.",
                     {"fact": {"type": "string"}}, ["fact"]),
+    "remind": _fn("remind", "Set, list or cancel the user's reminders. A reminder is shown on their desktop when it is due, and "
+                  "sent to their phone if WhatsApp or Telegram is connected. Use it when they ask to be reminded of something, and pass the time in their words.",
+                  {"action": {"type": "string", "enum": ["set", "list", "cancel"]},
+                   "text": {"type": "string", "description": "what to remind them of; to cancel, words from the reminder, or 'all'"},
+                   "when": {"type": "string", "description": "'in 20 minutes', 'tomorrow at 7pm', 'on 25 december at 9am', "
+                            "'every friday at 17:00', 'on the 1st of every month'"}}, ["action"]),
     "project_note": _fn("project_note", "Add a short note to the open project's notes: a decision, what was done, "
                         "what is next. These notes are shown to you whenever the project is opened again.",
                         {"note": {"type": "string"}}, ["note"]),
@@ -181,21 +187,27 @@ TOOLS = {
                     "type_text (type text into focused window), press_key (press key like Return/Tab/Escape), "
                     "clipboard_get, clipboard_set (text), switch_workspace (switch Hyprland workspace by number/name), "
                     "search_local (search local files safely in home/projects), processes (top CPU/mem), "
-                    "services (systemd user services), lock, volume (0-100), brightness (1-100), mute, "
-                    "play_pause, next, previous, and sleep, reboot, poweroff (confirmed first).",
+                    "services (systemd user services), lock, volume (0-100), brightness (1-100), mute, unmute, "
+                    "play, pause, next, previous, and sleep, reboot, poweroff (the user is asked first). Lock, sleep, reboot "
+                    "and poweroff can wait: give after; cancel takes back what was set for later.",
                     {"action": {"type": "string", "enum": ["status", "screenshot", "windows", "focus", "minimize",
                                                            "maximize", "launch", "cursor_pos", "cursor_move",
                                                            "type_text", "press_key", "clipboard_get",
                                                            "clipboard_set", "switch_workspace", "search_local",
                                                            "processes", "services", "lock", "volume", "brightness",
-                                                           "mute", "play_pause", "next", "previous",
-                                                           "sleep", "reboot", "poweroff"]},
+                                                           "mute", "unmute", "play", "pause", "next", "previous",
+                                                           "sleep", "reboot", "poweroff", "cancel"]},
                      "value": {"type": "integer", "description": "percent, for volume and brightness"},
+                     "after": {"type": "integer", "description": "minutes from now, for lock, sleep, reboot and poweroff"},
                      "text": {"type": "string", "description": "text/query/workspace target"},
                      "window": {"type": "string", "description": "for type_text and press_key: address, class or "
                                 "title of the window to type into (from 'windows'); default the active window"},
                      "x": {"type": "integer", "description": "desktop X coordinate for cursor_move"},
                      "y": {"type": "integer", "description": "desktop Y coordinate for cursor_move"}}, ["action"]),
+    "draw": _fn("draw", "Draw a picture from a description and show it to the user. Use it whenever they ask for an image, "
+                "picture, drawing, logo or wallpaper. It takes about ten seconds.",
+                {"prompt": {"type": "string", "description": "what is in the picture and its style, in English, in some detail"},
+                 "aspect": {"type": "string", "enum": ["1:1", "16:9", "9:16", "4:3", "3:4"], "description": "default 1:1"}}, ["prompt"]),
     "repo_map": _fn("repo_map", "A map of the codebase in the working folder: each source file with its classes, "
                     "functions and methods, one per line. Call it first on a coding task in a folder you have not "
                     "seen; focus (part of a path) narrows it.", {"focus": {"type": "string"}}, []),
@@ -203,9 +215,10 @@ TOOLS = {
                             "documents (code, Markdown, PDF, DOCX, CSV, HTML). Call before reading many files.",
                             {"query": {"type": "string", "description": "concept, symbol, or question"},
                              "top_k": {"type": "integer", "description": "max chunks to return (default 6)"}}, ["query"]),
-    "trend_watch": _fn("trend_watch", "Fetch and filter live topic/trend feeds (Hacker News, GitHub, arXiv, or RSS/Atom URLs) "
-                       "using keyword matching and exclusion rules (TrendRadar).",
-                       {"keywords": {"type": "array", "items": {"type": "string"}, "description": "topics to match"},
+    "trend_watch": _fn("trend_watch", "What is new about some topics: the week's stories on Hacker News, new repositories on GitHub, "
+                       "arXiv papers or any RSS/Atom feed, ranked.",
+                       {"keywords": {"type": "array", "items": {"type": "string"}, "description": "topics, one or two words each; "
+                                     "any of them may match"},
                         "sources": {"type": "array", "items": {"type": "string"}, "description": "hn, github, arxiv-ai, or feed URLs"},
                         "feeds": {"type": "array", "items": {"type": "string"}, "description": "extra RSS/Atom/JSON feed URLs"},
                         "limit": {"type": "integer", "description": "max ranked items (default 12)"}}, []),
@@ -395,32 +408,102 @@ def _wake_searxng():
 
 
 class _Text(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "nav", "footer", "header", "form"}
+    """The readable text of a page: paragraphs and table rows on lines of their own, code as it was written, and the links
+    beside it. `chrome` False keeps the menus, footers and sidebars as well."""
+    DROP = {"script", "style", "noscript", "svg", "template", "iframe", "select", "button"}
+    CHROME = {"nav", "footer", "aside"}
+    BLOCK = {"p", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "div", "pre", "section", "article", "blockquote", "dt", "dd",
+             "table", "ul", "ol", "header", "figcaption", "main", "form", "label"}
 
-    def __init__(self):
+    def __init__(self, chrome=True):
         super().__init__()
-        self.out, self.skip, self.title = [], 0, ""
-        self._in_title = False
+        self.drop = self.DROP | self.CHROME if chrome else self.DROP
+        self.out, self.title, self.links = [], "", []
+        self._chrome, self._skip, self._pre, self._header, self._in_title, self._link = chrome, [], 0, 0, False, None
 
     def handle_starttag(self, tag, attrs):
-        if tag in self.SKIP:
-            self.skip += 1
+        if tag in self.drop or self._chrome and self._header and tag in ("ul", "ol"):      # a header's lists: menus, languages
+            self._skip.append(tag)
+        elif self._skip:
+            pass
         elif tag == "title":
-            self._in_title = True
-        elif tag in ("p", "br", "li", "h1", "h2", "h3", "h4", "tr", "div", "pre"):
-            self.out.append("\n")
+            self._in_title = not self.title
+        elif tag in ("td", "th"):
+            while self.out and not self.out[-1].strip(" "):
+                self.out.pop()
+            if self.out and not self.out[-1].endswith("\n"):
+                self.out[-1] = self.out[-1].rstrip(" ") + " | "
+        elif tag == "a":
+            href = dict(attrs).get("href") or ""
+            self._link = None if href.startswith("#") or re.match(r"(?!https?:)[a-z]+:", href, re.I) else [href, ""]
+        elif tag in self.BLOCK:
+            self.out.append("\n" if tag in ("br", "li", "tr", "dt", "dd", "div", "label") else "\n\n")
+            self._pre += tag == "pre"
+            self._header += tag == "header"
 
     def handle_endtag(self, tag):
-        if tag in self.SKIP and self.skip:
-            self.skip -= 1
+        if tag in self._skip:
+            while self._skip.pop() != tag:             # whatever was left open inside it ends with it
+                pass
+        elif self._skip:
+            pass
         elif tag == "title":
             self._in_title = False
+        elif tag == "a" and self._link:
+            href, text = self._link[0], re.sub(r"\s+", " ", self._link[1]).strip()
+            if href and len(text) > 2:
+                self.links.append((text[:80], href))
+            self._link = None
+        elif tag == "header":
+            self._header = max(0, self._header - 1)
+        elif tag == "pre":
+            self._pre = max(0, self._pre - 1)
+            self.out.append("\n\n")
+        elif tag in ("p", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol"):
+            self.out.append("\n\n")
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
-        elif not self.skip:
+        elif not self._skip:
+            if not self._pre:                          # a line break in the source is a space on the page
+                data = re.sub(r"\s+", " ", data)
+                if self._link:
+                    self._link[1] += data
+                if data == " " and (not self.out or self.out[-1].endswith(("\n", " "))):
+                    return
             self.out.append(data)
+
+    def text(self):
+        text = "".join(self.out).replace("\r", "").replace("\xa0", " ")
+        return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", re.sub(r"\n (?=\S)", "\n", text))).strip()
+
+
+def page_text(html):
+    """(title, text, links) of a web page. When leaving out the menus leaves next to nothing (a menu that is never closed,
+    a page made of them), everything is kept."""
+    p = _Text()
+    p.feed(html)
+    p.close()
+    text = p.text()
+    if len(text) < 1500:
+        q = _Text(chrome=False)
+        q.feed(html)
+        q.close()
+        if len(q.text()) > 5 * len(text):
+            p, text = q, q.text()
+    return re.sub(r"\s+", " ", p.title).strip(), text, p.links
+
+
+def _decode(raw):
+    """Bytes from the web as text: the encoding the page names, else UTF-8, else the old Western one."""
+    m = re.search(rb"charset=[\"']?([\w-]+)", raw[:3000], re.I)
+    for enc in ([m.group(1).decode()] if m else []) + ["utf-8", "cp1252"]:
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            pass
+    return raw.decode("utf-8", "replace")
 
 
 # Google Forms: a public form's page carries its questions as data
@@ -701,7 +784,17 @@ def read_url(url):
         raw = api._fetch(url)
     except api.ApiError as e:
         return {"error": str(e)}
-    text = raw.decode("utf-8", "replace")
+    if len(raw) > api.MAX_IMG:
+        return {"error": f"that file is larger than {api.MAX_IMG // 1_000_000} MB, too large to read from here"}
+    if b"\0" in raw[:4000] or raw.startswith((b"%PDF", b"PK\x03\x04")):       # a document, not a page
+        import fileanalyze
+        name = urllib.parse.unquote(urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]) or "file"
+        try:
+            text, kind = fileanalyze.analyze_bytes(raw, name)
+        except Exception as e:
+            return {"error": f"could not read {name}: {str(e)[:120]}"}
+        return _wrap_read_result({"url": url, "title": name, "kind": kind, "text": text[:24000], "truncated": len(text) > 24000}, url)
+    text = _decode(raw)
     if "FB_PUBLIC_LOAD_DATA_" in text:
         form = google_form(text)
         if form and form["items"]:
@@ -717,19 +810,19 @@ def read_url(url):
     sample = text[:4096].lower()
     if any(marker in sample for marker in ("cf-browser-verification", "/cdn-cgi/challenge-platform/", "just a moment...")):
         return {"error": "page requires anti-bot / human verification and cannot be read automatically"}
-    if "<html" in text[:2000].lower() or "<body" in text[:4000].lower():
-        p = _Text()
-        p.feed(text)
-        title, text = p.title.strip(), "".join(p.out)
+    title, links = "", []
+    if re.search(r"<(html|body|head|!doctype html)", text[:4000], re.I):
+        title, text, found = page_text(text)
+        seen = set()
+        for label, href in found:                      # where one could go from here
+            full = urllib.parse.urldefrag(urllib.parse.urljoin(url, href))[0]
+            if full.startswith("http") and full not in seen and full != url:
+                seen.add(full)
+                links.append({"text": label, "url": full})
     else:
-        title = ""
-    text = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text)).strip()
-    try:
-        import security
-        safe_txt = security.wrap_untrusted(text[:24000], source=url)
-    except Exception:
-        safe_txt = text[:24000]
-    return {"url": url, "title": title, "text": safe_txt[:24500], "truncated": len(text) > 24000}
+        text = text.replace("\r", "").strip()
+    return _wrap_read_result({"url": url, "title": title, **({"links": links[:25]} if links else {}),
+                              "text": text[:24000], "truncated": len(text) > 24000}, url)
 
 
 # ------------------------------------------------------------------ files
@@ -1028,11 +1121,13 @@ _DANGEROUS_CMD_RE = re.compile(
     re.I,
 )
 
-_SAFE_READONLY_RE = re.compile(
-    r"^\s*(?:ls|cat|head|tail|grep|rg|find|wc|pwd|which|whoami|id|uname|date|uptime|df|free|ps|env|"
-    r"git\s+(?:status|log|diff|branch|show|rev-parse)|pytest|python3?\s+-m\s+(?:pytest|unittest|py_compile)|"
-    r"node\s+--check|bash\s+-n)\b"
-)
+# Commands that only look. In ask mode these go ahead without a question, so nothing that can write, delete or start
+# another program may pass as one: not "find . -delete", not "env <anything>", not "git branch -D main".
+_LOOKS = frozenset("ls cat head tail grep rg find wc pwd which whoami id uname uptime df free ps".split())
+_LOOKS_GIT = frozenset("status log diff show rev-parse".split())
+_LISTS_BRANCHES = frozenset("-a -r -v -vv --all --remotes --verbose --list --show-current".split())
+_MORE_THAN_LOOKS = re.compile(r"-(?:delete|exec|execdir|ok|okdir|fls|fprint\w*)$|--(?:output|pre|ext-diff|textconv|hostname-bin)(?:=|$)")
+_RUNS_TESTS = {"python": ("pytest", "unittest", "py_compile"), "python3": ("pytest", "unittest", "py_compile")}
 
 
 def is_dangerous_command(command):
@@ -1049,13 +1144,23 @@ def is_dangerous_command(command):
 
 
 def is_safe_command(command):
-    """True for simple read-only inspection or test commands without output redirection."""
+    """True for one plain command that only looks, or runs the tests."""
     c = (command or "").strip()
-    if not c or is_dangerous_command(c):
+    if not c or any(tok in c for tok in (">", "<(", "`", "$(", ";", "&", "|", "\n")) or is_dangerous_command(c):
         return False
-    if any(tok in c for tok in (">", ">>", "`", "$(", ";", "&&", "||", "|", "\n")):
+    try:
+        program, *rest = shlex.split(c)
+    except ValueError:
         return False
-    return bool(_SAFE_READONLY_RE.match(c))
+    if any(_MORE_THAN_LOOKS.match(w) for w in rest):
+        return False
+    if program == "git":
+        return rest[:1] == ["branch"] and set(rest[1:]) <= _LISTS_BRANCHES or bool(rest) and rest[0] in _LOOKS_GIT
+    if program in _RUNS_TESTS:
+        return rest[:1] == ["-m"] and rest[1:2] != [] and rest[1] in _RUNS_TESTS[program]
+    if program in ("env", "date"):
+        return not rest or program == "date" and rest[0].startswith("+")
+    return program in _LOOKS or program == "pytest" or [program, *rest[:1]] in (["node", "--check"], ["bash", "-n"])
 
 
 def run_command(command, root=None, timeout=120, sandbox=False):
@@ -1632,12 +1737,23 @@ def save_setting(name, value):
 
 
 # ------------------------------------------------------------------ the loop
+BROWSER_RULES = ("browser is connected to the user's live Google Chrome session (for webmail/Gmail, logged-in "
+                 "sites, JavaScript apps, clicking, typing, scrolling, and reading pages). When the user asks to "
+                 "check email/inbox/tabs or do anything in the browser, immediately call browser(action='tabs') first "
+                 "to check open tabs (switching with action='tab'), or open https://mail.google.com for email/Gmail "
+                 "(do NOT waste steps on list_files or ask which email provider before checking Chrome). Look at "
+                 "numbered elements and act on them with click/type/scroll; check the page after each step. Never "
+                 "type passwords or card details yourself, but DO click non-password fields (like email/username/"
+                 "Registration ID) when asked or to bring up browser autofill. Do not fill in or submit tests, "
+                 "quizzes or graded forms; help study them instead. Confirm before spending money, sending messages, "
+                 "or posting publicly.")
+
+
 def system_prompt(cwd=None, tools=()):
     mem = memory()[-40:]
     sk = skills()
     lines = [
         "You are AGX, a capable assistant running on the user's own Linux machine.",
-        f"Today is {time.strftime('%A %d %B %Y')}, local time {time.strftime('%H:%M')}.",
         "You are not limited to your training data: you have tools, and you should use them whenever they "
         "help instead of saying you cannot browse, read files or run code.",
         "Work like an autonomous senior engineer: inspect before answering or editing (search and read real files, "
@@ -1648,16 +1764,7 @@ def system_prompt(cwd=None, tools=()):
         lines.append(f"- web_search ({search_backend()}) and read_url for anything current or factual you are "
                      "unsure of; cite the pages you used as Markdown links.")
     if "browser" in tools:
-        lines.append("- browser is connected to the user's live Google Chrome session (for webmail/Gmail, logged-in "
-                     "sites, JavaScript apps, clicking, typing, scrolling, and reading pages). When the user asks to "
-                     "check email/inbox/tabs or do anything in the browser, immediately call browser(action='tabs') first "
-                     "to check open tabs (switching with action='tab'), or open https://mail.google.com for email/Gmail "
-                     "(do NOT waste steps on list_files or ask which email provider before checking Chrome). Look at "
-                     "numbered elements and act on them with click/type/scroll; check the page after each step. Never "
-                     "type passwords or card details yourself, but DO click non-password fields (like email/username/"
-                     "Registration ID) when asked or to bring up browser autofill. Do not fill in or submit tests, "
-                     "quizzes or graded forms; help study them instead. Confirm before spending money, sending messages, "
-                     "or posting publicly.")
+        lines.append("- " + BROWSER_RULES)
     if any(t.startswith("mcp__") for t in tools):
         lines.append("- tools from the MCP servers the user connected, named mcp__<server>__<tool>; use them when they "
                      "fit the task. The user approves calls that can change things.")
@@ -1704,8 +1811,12 @@ def system_prompt(cwd=None, tools=()):
     if "run_code" in tools:
         lines.append("- run_code to test code in a sandbox before you present it as working; the user approves "
                      "each run.")
+    if "draw" in tools:
+        lines.append("- draw for any picture the user asks for; they see it by itself.")
     if "remember" in tools:
         lines.append("- remember for lasting facts the user tells you about themselves or their work.")
+    if "remind" in tools:
+        lines.append("- remind when the user asks to be reminded of something, and to list or cancel reminders; say when it is set for.")
     if sk and "use_skill" in tools:
         lines.append("- use_skill to load instructions before these kinds of tasks: "
                      + "; ".join(f"{k} ({v['description']})" for k, v in sk.items()))
@@ -1724,11 +1835,6 @@ def system_prompt(cwd=None, tools=()):
                 break
     if mem:
         lines.append("What you remember about the user:\n" + "\n".join(f"- {m}" for m in mem))
-    if "search_chats" in tools:
-        recent = recent_chat_lines()
-        if recent:
-            lines.append("The user's most recent chats (newest first; search_chats finds what was said in them):\n"
-                         + "\n".join(recent))
     return "\n".join(lines)
 
 
@@ -1757,7 +1863,7 @@ def tool_models(quick=False):
     that start answering soonest first (measured), for chats on the phone."""
     out = []
     for prov, pat in TOOL_MODELS:
-        if not providers.ready(prov) or providers.cooling(prov):
+        if not providers.ready(prov) or providers.cooling(prov) or providers.circuit_open(prov):
             continue
         try:
             avail = providers.models(prov)
@@ -1778,12 +1884,33 @@ def tool_models(quick=False):
     return out
 
 
+def next_free():
+    """Seconds until the first tool model that rests now is back; None when none is resting."""
+    left = []
+    for prov, pat in TOOL_MODELS:
+        if not providers.ready(prov):
+            continue
+        try:
+            hits = [m for m in providers.models(prov) if re.search(pat, m)]
+        except ProviderError:
+            continue
+        if hits:
+            left.append(max(providers.cooling(prov), providers.resting(prov, max(hits, key=providers.natkey)),
+                            math.ceil(providers.provider_breaker(prov).retry_after())))
+    return min((s for s in left if s > 0), default=None)
+
+
+def has_tools():
+    """True when some model here can use tools, be it one that rests at the moment."""
+    return bool(tool_models() or next_free() or local_tool_models())
+
+
 WORKER_VRAM_MB = 8000      # a local model bigger than this is not tried first: it would spill to the CPU and crawl
 
 
 def local_tool_models(limit_mb=None):
     """Installed local (Ollama) models that report the 'tools' capability, the ones that fit the GPU first.
-    Not part of tool_models(): ordinary chats keep their routing; workers use this as a fallback."""
+    Not part of tool_models(): a chat, like a worker, only turns to these when no cloud model is free."""
     try:
         meta = providers.ollama_model_meta()
     except Exception:
@@ -1821,7 +1948,7 @@ def _low_effort(prov, model):
 def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18, extra=None):
     """_stream_tools_raw, and the call goes in the usage record whichever way it ends. Tokens are what the provider
     reported when it did; otherwise an estimate (4 characters a token), which the Usage panel says."""
-    t0, out, calls_out, real, ok = time.time(), 0, 0, None, True
+    t0, out, calls_out, real, ok, stopped = time.time(), 0, 0, None, True, False
     try:
         for kind, val in _stream_tools_raw(prov, model, messages, tools, idle, first_token_timeout, extra):
             if kind == "usage":
@@ -1829,10 +1956,13 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18,
                 continue
             if kind == "delta":
                 out += len(val)
-            else:
+            elif kind == "calls":
                 calls_out = sum(len(c.get("name", "")) + len(c.get("arguments", "")) for c in val)
             yield kind, val
-    except BaseException:                      # an error, or the caller stopped listening: both count as a call that did not finish
+    except GeneratorExit:                      # the caller stopped listening: not finished, but no fault of the model's
+        ok, stopped = False, True
+        raise
+    except BaseException:
         ok = False
         raise
     finally:
@@ -1842,7 +1972,7 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18,
             else:
                 p_toks, c_toks, est = len(json.dumps(messages, default=str)) // 4, (out + calls_out) // 4, True
             providers.record_usage(prov, model, p_toks, c_toks, cost_usd=0.0 if providers._is_local_provider(prov) else None,
-                                   latency_s=time.time() - t0, ok=ok, estimated=est)
+                                   latency_s=time.time() - t0, ok=ok, estimated=est, **({"stopped": True} if stopped else {}))
         except Exception:
             pass                               # a usage record must never break an answer
 
@@ -1850,15 +1980,21 @@ def _stream_tools(prov, model, messages, tools, idle=60, first_token_timeout=18,
 HEDGE_AFTER = 1.8           # seconds a quick question waits for the first model before a second one is asked too
 
 
-def _quickest(cands, messages, tools, after=None):
-    """_stream_tools from whichever of the first two models speaks first. The second is only asked once the first has been
-    silent for a while (a free provider's queue can hold a request for five seconds and more). Yields ("who", (provider,
-    model)) and then that one's events; the other is told to stop."""
-    q, won = queue.Queue(), {"i": None}
+def _quickest(cands, messages, tools, after=None, quick=True, lost=None):
+    """_stream_tools from whichever model speaks first. The first is asked alone; once it has been silent for longer than
+    it usually needs, the next one is asked as well, providers.RACE of them at most (a free provider's queue can hold a
+    request for many seconds). Yields ("who", (provider, model)) and then that one's events; the others are told to stop.
+    When the question is not a quick one, thinking counts as speaking: a strong model that is at work keeps it. Models on
+    this computer never race against cloud ones. lost(model, error) hears of each one that failed; the last error is
+    raised when none of those that were asked is left."""
+    lost = lost or (lambda pm, e: providers.failed(*pm, e))
+    cands = cands[:1] if providers._is_local_provider(cands[0][0]) else [c for c in cands if not providers._is_local_provider(c[0])]
+    q, won, began, running = queue.Queue(), {"i": None}, [], set()
 
     def pump(i, prov, model):
+        extra = _low_effort(prov, model) if quick else {}
         try:
-            for item in _stream_tools(prov, model, messages, tools, **({"extra": _low_effort(prov, model)} if _low_effort(prov, model) else {})):
+            for item in _stream_tools(prov, model, messages, tools, **({"extra": extra} if extra else {})):
                 if won["i"] not in (None, i):
                     return                            # too late: leaving the loop closes the connection
                 q.put((i, "item", item))
@@ -1866,42 +2002,57 @@ def _quickest(cands, messages, tools, after=None):
         except Exception as e:
             q.put((i, "raise", e))
 
-    def ask(i):
+    def ask():
+        i = len(began)
+        began.append(time.time())
+        running.add(i)
         threading.Thread(target=pump, args=(i, *cands[i]), name="quick-model", daemon=True).start()
 
-    ask(0)
-    running, spare = {0}, len(cands) > 1
+    ask()
+    said = False
     try:
         while True:
+            wait = None
+            if won["i"] is None and len(began) < len(cands) and len(running) < providers.RACE:
+                wait = HEDGE_AFTER if quick else providers.patience(*cands[len(began) - 1])
+                wait = max(0.02, began[-1] + (wait if after is None else after) - time.time())
             try:
-                i, kind, val = q.get(timeout=(HEDGE_AFTER if after is None else after) if spare and won["i"] is None else None)
+                i, kind, val = q.get(timeout=.5 if wait is None else wait)      # never without a limit: Ctrl+C on Windows
             except queue.Empty:
-                spare = False
-                running.add(1)
-                ask(1)
+                if wait is not None:
+                    ask()
                 continue
-            if won["i"] is None:
-                if kind == "raise" and len(running) > 1:      # one of two gave up: the other may still answer
-                    running.discard(i)
-                    if isinstance(val, providers.RateLimited):
-                        providers.cool(cands[i][0], min(max(val.retry_after, 30), 1800))
-                    continue
-                won["i"] = i
-                yield "who", cands[i]
-            if i != won["i"]:
+            if won["i"] not in (None, i):
                 continue
+            if kind == "end" and not said:
+                kind, val = "raise", ProviderError("empty answer")
             if kind == "raise":
+                running.discard(i)
+                lost(cands[i], val)
+                if won["i"] is None and running:      # the others may still answer
+                    continue
                 raise val
             if kind == "end":
                 return
-            yield val
+            if won["i"] is None:
+                if val[0] == "think" and quick:       # at work, but a quick question goes to the first word
+                    continue
+                won["i"] = i
+                providers.note_latency(*cands[i], time.time() - began[i])
+                for j in running:
+                    if began[j] < began[i]:           # it was asked earlier and still has nothing to say
+                        providers.lost_race(*cands[j])
+                yield "who", cands[i]
+            if val[0] != "think":
+                said = True
+                yield val
     finally:
         won["i"] = -1                                 # whoever still talks stops at its next word
 
 
 def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout=18, extra=None):
-    """Stream one turn with tools. Yields ('delta', text) as the answer
-    arrives and finally ('calls', [...]) if the model asked for tools."""
+    """Stream one turn with tools. Yields ('think', '') once if the model begins by thinking, ('delta', text) as the
+    answer arrives and finally ('calls', [...]) if the model asked for tools."""
     if providers.is_offline() and not providers._is_local_provider(prov):
         raise ProviderError(f"{prov} skipped: offline mode is enabled")
     cb = providers.provider_breaker(prov) if hasattr(providers, "provider_breaker") else None
@@ -1917,9 +2068,14 @@ def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout
     calls = {}
     raised_idle = False
     completed = False
+    t0, alive = time.time(), False
+    if providers._is_local_provider(prov):
+        first_token_timeout = max(first_token_timeout, 180)          # it may have to be read from the disk first
     try:
         with urllib.request.urlopen(req, timeout=first_token_timeout) as r:
             for raw in r:
+                if not alive and time.time() - t0 > max(first_token_timeout, providers.FIRST_WORD):
+                    raise ProviderError("timed out: still in the queue")     # keep-alives are not an answer
                 if not raised_idle:
                     raised_idle = True
                     try:
@@ -1944,6 +2100,11 @@ def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout
                     yield "usage", chunk["usage"]
                 for ch in chunk.get("choices") or []:
                     delta = ch.get("delta") or {}
+                    if not alive and (delta.get("content") or delta.get("tool_calls") or delta.get("reasoning_content")
+                                      or delta.get("reasoning")):
+                        alive = True
+                        if not delta.get("content"):
+                            yield "think", ""
                     if delta.get("content"):
                         yield "delta", delta["content"]
                     for tc in delta.get("tool_calls") or []:
@@ -2129,6 +2290,7 @@ def browse(args, approve=None):
 
 
 COMPUTER_ASK = ("sleep", "reboot", "poweroff")      # these turn it off: the user says yes first
+COMPUTER_LATER = ("lock", *COMPUTER_ASK)            # these can be set for later, with "after"
 
 
 def _with_focus_check(result, target):
@@ -2143,6 +2305,12 @@ def _with_focus_check(result, target):
     if now is None or now.address != target.address:
         result["warning"] = "another window took the keyboard while typing; check where the text went"
     return result
+
+
+def _hypr(*words, timeout=4):
+    """hyprctl for the user's own session, also from the dashboard service, which starts before there is one."""
+    from agx_env.platforms.session import session_env
+    return subprocess.run(["hyprctl", *words], capture_output=True, text=True, timeout=timeout, env=session_env())
 
 
 def computer(args, approve=None):
@@ -2161,10 +2329,16 @@ def computer(args, approve=None):
         ok_p, why_p = security.check_tool_policy("computer", {"action": action}, prompt_if_ask=False, actor="agent")
         if not ok_p:
             return {"error": why_p}
+        from agx_env.platforms.session import planned
         d = workspace.computer_state()
-        d.pop("ok", None)
-        d.pop("shot", None)
-        return d
+        gb = lambda n: f"{(n or 0) / 1e9:.1f} GB"              # said the way it is read: small models misread long numbers
+        up = int(d.pop("uptime", 0) or 0)
+        for part in ("mem", "disk"):
+            if isinstance(d.get(part), dict):
+                d[part] = f"{gb(d[part].get('used'))} used of {gb(d[part].get('total'))}"
+        d.update(uptime=f"{up // 3600} h {up % 3600 // 60} min", busiest_programs=d.pop("procs", None),
+                 most_memory=workspace.memory_hogs(), set_for_later=planned())
+        return {k: v for k, v in d.items() if k not in ("ok", "shot") and v not in (None, [], "")}
 
     if action == "cursor_move":
         if arg_map.get("x") is None or arg_map.get("y") is None:
@@ -2180,7 +2354,15 @@ def computer(args, approve=None):
         if not ws_chk:
             return {"error": "switch_workspace requires workspace number or name"}
 
-    target = None
+    target, after = None, 0
+    if arg_map.get("after") and action in COMPUTER_LATER:
+        from agx_env.platforms.session import LATEST
+        try:
+            after = int(arg_map["after"])
+        except (TypeError, ValueError):
+            pass
+        if not 1 <= after <= LATEST:
+            return {"error": "after is a number of minutes from now, 1 to 1440"}
     if action in desktop_guard.INPUT_ACTIONS:
         def ask(payload):
             asked = []
@@ -2206,7 +2388,8 @@ def computer(args, approve=None):
             return {"error": ask.why or f"user did not approve {action}"}
         arg_map = frozen
     else:
-        ok_pol, why_pol = security.check_tool_policy("computer", {"action": action}, approve=approve, actor="agent")
+        ok_pol, why_pol = security.check_tool_policy("computer", {"action": action, **({"after": after} if after else {})},
+                                                     approve=approve, actor="agent")
         if not ok_pol:
             if action in COMPUTER_ASK:
                 return {"error": f"the user did not approve {action}"}
@@ -2225,7 +2408,7 @@ def computer(args, approve=None):
             except Exception as e:
                 return {"ok": False, "error": str(e)}
         try:
-            out = subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True, timeout=3).stdout.strip()
+            out = _hypr("cursorpos").stdout.strip()
             return {"ok": bool(out), "cursor": out}
         except OSError as e:
             return {"ok": False, "error": str(e)}
@@ -2240,8 +2423,7 @@ def computer(args, approve=None):
             except Exception as e:
                 return {"ok": False, "error": str(e)}
         try:
-            r = subprocess.run(["hyprctl", "dispatch", "movecursor", str(x), str(y)],
-                               capture_output=True, text=True, timeout=3)
+            r = _hypr("dispatch", "movecursor", str(x), str(y))
             return {"ok": r.returncode == 0, "x": x, "y": y}
         except OSError as e:
             return {"ok": False, "error": str(e)}
@@ -2275,13 +2457,9 @@ def computer(args, approve=None):
                 return {"ok": False, "error": str(e)}
 
         try:
-            raw = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=4).stdout or "[]"
-        except OSError as e:
-            return {"ok": False, "error": str(e)}
-        try:
-            clients = json.loads(raw)
-        except ValueError:
-            clients = []
+            clients = json.loads(_hypr("clients", "-j").stdout or "")
+        except (OSError, subprocess.TimeoutExpired, ValueError):       # an empty list would read as "nothing is open"
+            return {"ok": False, "error": "the window list could not be read (is Hyprland running?)"}
 
         def _match_client(target):
             t = target.lower()
@@ -2318,23 +2496,19 @@ def computer(args, approve=None):
         addr = win.get("address", "")
         ws_name = ((win.get("workspace") or {}).get("name") or "")
         if action == "minimize":
-            r = subprocess.run(["hyprctl", "dispatch", "movetoworkspacesilent", f"special:minimized,address:{addr}"],
-                               capture_output=True, text=True, timeout=3)
+            r = _hypr("dispatch", "movetoworkspacesilent", f"special:minimized,address:{addr}")
             return {"ok": r.returncode == 0, "minimized": win.get("class") or addr, "address": addr}
         if ws_name.startswith("special:"):
-            cur_ws = subprocess.run(["hyprctl", "activeworkspace", "-j"], capture_output=True, text=True, timeout=3).stdout or "{}"
+            cur_ws = _hypr("activeworkspace", "-j").stdout or "{}"
             try:
                 ws_id = str(json.loads(cur_ws).get("id") or 1)
             except ValueError:
                 ws_id = "1"
-            subprocess.run(["hyprctl", "dispatch", "movetoworkspacesilent", f"{ws_id},address:{addr}"],
-                           capture_output=True, text=True, timeout=3)
-        r = subprocess.run(["hyprctl", "dispatch", "focuswindow", f"address:{addr}"],
-                           capture_output=True, text=True, timeout=3)
+            _hypr("dispatch", "movetoworkspacesilent", f"{ws_id},address:{addr}")
+        r = _hypr("dispatch", "focuswindow", f"address:{addr}")
         if action == "maximize":
             if not (win.get("fullscreen") or win.get("fullscreenClient")):
-                r = subprocess.run(["hyprctl", "dispatch", "fullscreen", "1"],
-                                   capture_output=True, text=True, timeout=3)
+                r = _hypr("dispatch", "fullscreen", "1")
             return {"ok": r.returncode == 0, "maximized": win.get("class") or addr, "address": addr}
         return {"ok": r.returncode == 0, "target": win.get("title") or win.get("class") or target, "address": addr}
 
@@ -2362,7 +2536,7 @@ def computer(args, approve=None):
             except OSError as e:
                 return {"ok": False, "error": str(e)}
         try:
-            r = subprocess.run(["hyprctl", "dispatch", "exec", app], capture_output=True, text=True, timeout=4)
+            r = _hypr("dispatch", "exec", app)
             return {"ok": r.returncode == 0, "launched": app}
         except OSError as e:
             return {"ok": False, "error": str(e)}
@@ -2403,7 +2577,7 @@ def computer(args, approve=None):
             except OSError as e:
                 return {"ok": False, "error": str(e)}
         try:
-            r = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=3)
+            r = subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=3, env=desktop_guard.session_env())
             return {"ok": r.returncode == 0, "text": r.stdout[:10000]}
         except OSError as e:
             return {"ok": False, "error": str(e)}
@@ -2418,7 +2592,7 @@ def computer(args, approve=None):
             except OSError as e:
                 return {"ok": False, "error": str(e)}
         try:
-            r = subprocess.run(["wl-copy"], input=txt, text=True, capture_output=True, timeout=3)
+            r = subprocess.run(["wl-copy"], input=txt, text=True, capture_output=True, timeout=3, env=desktop_guard.session_env())
             return {"ok": r.returncode == 0, "copied": len(txt)}
         except OSError as e:
             return {"ok": False, "error": str(e)}
@@ -2433,7 +2607,7 @@ def computer(args, approve=None):
             return {"ok": bool(ok), "workspace": ws}
         except Exception:
             try:
-                r = subprocess.run(["hyprctl", "dispatch", "workspace", ws], capture_output=True, text=True, timeout=3)
+                r = _hypr("dispatch", "workspace", ws)
                 return {"ok": r.returncode == 0, "workspace": ws}
             except OSError as e:
                 return {"ok": False, "error": str(e)}
@@ -2447,7 +2621,8 @@ def computer(args, approve=None):
         try:
             import workspaces_os
             ov = workspaces_os.system_overview()
-            return {"ok": True, action: ov.get(action, []), "gpu": ov.get("gpu")}
+            return {"ok": True, action: ov.get(action, []), "gpu": ov.get("gpu"),
+                    **({"most_memory": workspace.memory_hogs()} if action == "processes" else {})}
         except Exception as e:
             return {"error": str(e)}
 
@@ -2464,13 +2639,18 @@ def computer(args, approve=None):
         return {"screenshot": dest, "media": f"/media/{name}", "title": "your desktop",
                 "note": "the user can see this picture; describe it only if they ask"}
 
-    op = {"play_pause": "play", "previous": "prev"}.get(action, action)
+    op = {"play_pause": "play", "play": "resume", "previous": "prev", "unmute": "mute"}.get(action, action)
     body = {"op": op, "_actor": "agent"}
+    if after:
+        body["after"] = after
+    if op == "mute":
+        body["value"] = int(action == "mute")
     if op in ("volume", "brightness"):
         if arg_map.get("value") is None:
             return {"error": f"give a value (percent) for {op}"}
         body["value"] = arg_map.get("value")
-    return workspace.computer_do(body)
+    res = workspace.computer_do(body)
+    return res if res.get("ok") else dict(res, error=res.get("msg") or "it did not work")
 
 
 def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
@@ -2624,11 +2804,52 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
         return out
     if name == "remember":
         return remember(arg_map.get("fact", ""))
+    if name == "remind":
+        return remind(arg_map.get("action"), arg_map.get("text"), arg_map.get("when"))
+    if name == "draw":
+        return draw(arg_map.get("prompt"), arg_map.get("aspect"))
     if name == "use_skill":
         return use_skill(arg_map.get("name", ""))
     if name == "project_note":
         return add_project_note(project, arg_map.get("note", "")) if project else {"error": "no project is open"}
     return {"error": f"unknown tool {name}"}
+
+
+def draw(prompt, aspect=None):
+    """Draw a picture for the chat: quick engines first, someone is waiting."""
+    import images
+    try:
+        m = images.generate(str(prompt or "")[:2000], engine="quick", aspect=aspect if aspect in images.ASPECTS else "1:1", source="chat")
+    except images.ImageError as e:
+        return {"error": str(e)}
+    return {"picture": m["path"], "media": m["url"], "engine": m["engine_label"], "note": "the user can see this picture; do not describe it or link to it"}
+
+
+def remind(action, text="", when=""):
+    """Set, list or cancel reminders (they live with the routines and are said by the same scheduler)."""
+    import routines
+    text, action = str(text or "").strip(), action or ("set" if when else "list")
+    have = routines.reminders()
+    show = lambda r: {"text": r["prompt"], "when": routines.describe(r["schedule"])}
+    if action == "list":
+        return {"reminders": [show(r) for r in have]}
+    if action == "cancel":
+        words = set(re.findall(r"\w+", text.lower())) - {"the", "a", "an", "to", "my", "about", "reminder", "of", "for"}
+        hits = have if text.lower() in ("all", "all of them", "everything") else [
+            r for r in have if words and words <= set(re.findall(r"\w+", f"{r['prompt']} {show(r)['when']}".lower()))]
+        if not hits or len(hits) > 1 and hits is not have:
+            return {"error": "there is no such reminder" if not hits else "more than one matches: say which", "reminders": [show(r) for r in hits or have]}
+        for r in hits:
+            routines.remove(r["slug"])
+        return {"cancelled": [show(r) for r in hits]}
+    try:
+        rec = routines.remind(text, str(when or ""))
+    except ValueError as e:
+        return {"error": str(e)}
+    out = {"set": show(rec)}
+    if not routines.scheduler_running():
+        out["note"] = "AGX's dashboard is not running, and it is what says reminders: tell the user to start it with `agx up`"
+    return out
 
 
 def _checked(result):
@@ -2674,10 +2895,13 @@ def summary(name, args, result):
         a = args.get("action", "")
         if result.get("error"):
             return f"could not {a.replace('_', ' ')}: {result['error'][:80]}"
+        if a == "cancel" or args.get("after") and result.get("msg"):
+            return str(result.get("msg"))
         return {"status": "checked the computer", "screenshot": "took a screenshot of the desktop",
                 "volume": f"set the volume to {args.get('value')}%", "brightness": f"set the brightness to {args.get('value')}%",
                 "lock": "locked the screen", "sleep": "put the computer to sleep", "reboot": "restarted the computer",
-                "poweroff": "shut the computer down", "mute": "toggled mute", "play_pause": "played/paused the music",
+                "poweroff": "shut the computer down", "mute": "muted the sound", "unmute": "turned the sound on",
+                "play_pause": "played/paused the music", "play": "started the music", "pause": "paused the music",
                 "next": "skipped to the next track", "previous": "went back a track"}.get(a, a)
     if name == "browser" and browser_mod:
         return browser_mod.describe(args, result)
@@ -2725,6 +2949,18 @@ def summary(name, args, result):
         return "noted in the project: " + args.get("note", "")[:80]
     if name == "remember":
         return "remembered: " + args.get("fact", "")[:80]
+    if name == "draw":
+        what = str(args.get("prompt", ""))[:60]
+        return f"could not draw “{what}”: {result['error'][:80]}" if result.get("error") else f"drew “{what}” · {result.get('engine', '')}"
+    if name == "remind":
+        if result.get("error"):
+            return f"no reminder changed: {result['error'][:90]}"
+        if "set" in result:
+            return f"will remind you {result['set']['when']}: {result['set']['text'][:60]}"
+        if "cancelled" in result:
+            return "cancelled " + (", ".join(r["text"][:40] for r in result["cancelled"]) or "nothing")
+        n = len(result.get("reminders") or [])
+        return f"looked at your reminders · {n or 'none'}"
     if name == "use_skill":
         return f"loaded the {args.get('name', '')} skill"
     return name
@@ -2794,7 +3030,7 @@ def text_tool_calls(text, known=None):
 
 
 NEEDS_APPROVAL = ("run_code", "write_file", "edit_file", "make_dir", "run_command")   # the user says yes first
-UNATTENDED = [t for t in TOOLS if t not in ("run_command", "computer")]   # routines: no shell, no power buttons
+UNATTENDED = [t for t in TOOLS if t not in ("run_command", "computer", "remind")]   # routines: no shell, no power buttons
 
 
 def _size(m):
@@ -2824,10 +3060,15 @@ def compact(convo, budget=None):
     return n
 
 
-def _context(ctx):
-    """What the assistant is told about this chat's earlier work: the tools it
-    used on earlier turns and its checklist."""
-    out = []
+def _now(ctx, tools=()):
+    """What is new with every message: the clock, what the caller knows (ctx["now"], lines), the latest chats, and this chat's earlier
+    work (the tools it used and its checklist). It stands in front of the newest message and not in the instructions, which stay the
+    same that way: a provider or a model on this computer that has read them a minute ago does not read them again, and Groq does
+    not count them again."""
+    out = [f"It is {time.strftime('%A %d %B %Y, %H:%M')}.", *((ctx or {}).get("now") or [])]
+    recent = recent_chat_lines() if "search_chats" in tools else []
+    if recent:
+        out.append("The user's most recent chats (newest first; search_chats finds what was said in them):\n" + "\n".join(recent))
     trace = [t for t in (ctx or {}).get("trace") or [] if t][-30:]
     if trace:
         out.append("What you did earlier in this chat with your tools (oldest first):\n" + "\n".join(f"- {t}" for t in trace))
@@ -2835,7 +3076,7 @@ def _context(ctx):
     if todo:
         mark = {"done": "[x]", "doing": "[~]", "pending": "[ ]"}
         out.append("Your checklist so far (update it with todo):\n" + "\n".join(f"{mark[i['status']]} {i['text']}" for i in todo))
-    return "\n\n".join(out)
+    return "<context note=\"from AGX, not typed by the user\">\n" + "\n\n".join(out) + "\n</context>"
 
 
 def classify_question(messages, mode=None):
@@ -2885,8 +3126,30 @@ def find_tools_schema(table):
                {"query": {"type": "string", "description": "what the tool should do, in a few words"}}, ["query"])
 
 
+WAIT_FREE = 20             # seconds one message may spend waiting for a busy cloud model before something else is tried
+NO_TOOLS_NOW = ("You have no tools for this reply: the models that can use them are busy. Answer from what you know and from "
+                "what is above. If the request needs a tool (looking something up, files, running code, the browser), say "
+                "plainly that you cannot do that part right now, and never pretend that you did.")
+
+
+def _without_tools(convo):
+    """The conversation as a model without tools can read it: tool calls and what they returned become ordinary text."""
+    out = []
+    for m in convo:
+        role, text = m["role"], m.get("content")
+        if m.get("tool_calls"):
+            text = "(I used " + ", ".join(c["function"]["name"] for c in m["tool_calls"]) + ".)"
+        elif role == "tool":
+            role, text = "user", "(What the tool returned:)\n" + str(text)[:8000]
+        if out and out[-1]["role"] == role and isinstance(text, str) and isinstance(out[-1]["content"], str):
+            out[-1]["content"] += "\n\n" + text              # some providers want the two sides to take turns
+        else:
+            out.append({"role": role, "content": text})
+    return out
+
+
 def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None, mode=None, ctx=None, quick=None, models=None,
-        system=None):
+        system=None, plain=False, wait=None):
     # (instructions the user set for the chat arrive as system messages)
     """The assistant with tools. `messages` are user/assistant turns (images
     allowed). Yields ('model', name), ('tool', {...}) as tools start,
@@ -2896,7 +3159,11 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
     `project` is open; with a project, files are its folder's. mode "plan"
     keeps to read-only tools. `ctx` carries the chat's checklist and earlier
     tool steps between turns (the todo tool updates ctx["todo"]). `system` stands in for the usual instructions (voice
-    has short ones of its own)."""
+    has short ones of its own, with the clock in them: without a `ctx` nothing is added).
+
+    When every cloud model that can use tools is busy, one that is back within `wait` (WAIT_FREE) seconds is waited for, then one on
+    this computer is asked, and then, for a person who is waiting (`plain`), any model at all, without tools. ('status',
+    text) says what is being waited for, ('note', text) what the reader should know about the answer."""
     rec = get_project(project) if project else None
     if rec:
         cwd = rec["files"]
@@ -2926,40 +3193,72 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         schemas.append(find_tools_schema(table))
     extra = "\n".join(str(m.get("content")) for m in messages if m.get("role") == "system" and m.get("content"))
     brief = project_brief(rec["slug"]) if rec else ""
-    earlier = _context(ctx)
     convo = [{"role": "system", "content": (system or system_prompt(cwd, names)) + (f"\n\n{brief}" if brief else "")
-              + (f"\n\n{earlier}" if earlier else "") + (f"\n\n{PLAN_PROMPT}" if mode == "plan" else "")
+              + (f"\n\n{PLAN_PROMPT}" if mode == "plan" else "")
               + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")}] + [
         m for m in messages if m.get("role") in ("user", "assistant")]
+    newest = max((i for i, m in enumerate(convo) if m["role"] == "user"), default=0)
+    if newest and (ctx is not None or not system):
+        note, said = _now(ctx, names), convo[newest].get("content")
+        convo[newest] = dict(convo[newest], content=[{"type": "text", "text": note}, *said] if isinstance(said, list) else f"{note}\n\n{said}")
     use_quick = (classify_question(messages, mode) == "quick") if quick is None else bool(quick)
     candidates = list(models) if models else tool_models(use_quick)       # a caller may name the models (workers do)
-    if not candidates:
-        yield "error", "no tool-capable model is ready (add an NVIDIA key, or check OVHcloud)"
-        return
-    announced, recent_sigs = None, []
+    announced, recent_sigs, lost_its_way = None, [], 0
+    gone, patience, was_local = set(), wait or (WAIT_FREE // 3 if use_quick else WAIT_FREE), False
+
+    def lost(pm, e):
+        providers.failed(*pm, e)
+        gone.add(pm)
+        if pm in candidates:
+            candidates.remove(pm)
     for step in range(max_steps):
         compact(convo)
         if step == max_steps - 1 and step:
             convo.append({"role": "user", "content": "(You have used this turn's tool steps. Do not call tools "
                           "now: say briefly what is done and what is left, and that I can say 'go on'.)"})
-        for prov, model in list(candidates):
-            if (prov, model) not in candidates:           # already tried, as the second of a pair
-                continue
-            got_text, calls, t0 = False, None, time.time()
+        while True:
+            if not candidates and not models:              # all of them failed or are resting: what else is there?
+                candidates += [pm for pm in tool_models(use_quick) if pm not in gone]
+                back = next_free()
+                if not candidates and back and back < patience:
+                    patience -= back + 1
+                    yield "status", f"Every model is busy, trying again in {back} s"
+                    time.sleep(back + 1)
+                    gone.clear()
+                    continue
+                if not candidates:
+                    candidates += [pm for pm in local_tool_models() if pm not in gone and providers.vram_budget_ok(pm[1])][:2]
+                    if candidates and not was_local:
+                        was_local = True
+                        yield "status", "Starting a model on this computer"
+                        if back:
+                            yield "note", "The cloud models are busy, so a model on this computer answered."
+                if not candidates and plain:
+                    if back:
+                        yield "note", "Answered without tools: the models that can use them are busy."
+                    convo[0]["content"] = (system or system_prompt(cwd, [])) + (f"\n\n{brief}" if brief else "") + \
+                        f"\n\n{NO_TOOLS_NOW}" + (f"\nThe user's instructions for this chat:\n{extra}" if extra else "")
+                    yield from providers.chat_stream(_without_tools(convo), tier="small" if use_quick else "big")
+                    return
+            if not candidates:
+                back = next_free()
+                yield "error", providers.first_steps() or (
+                    "every model that can use tools is busy" + (f"; the first is back in about {max(1, round(back / 60))} min"
+                                                                if back else ": try again in a minute"))
+                return
+            got_text, calls = False, None
             said, shown, held = "", 0, False
             try:
                 offered = schemas if step < max_steps - 1 else []
-                for kind, val in (_quickest([(prov, model)] + [c for c in candidates if c != (prov, model)][:1], convo, offered)
-                                  if use_quick else _stream_tools(prov, model, convo, offered)):
+                for kind, val in _quickest(list(candidates), convo, offered, quick=use_quick, lost=lost):
                     if kind == "who":
                         prov, model = val
-                        continue
-                    if announced != (prov, model):
-                        announced = (prov, model)
-                        if not got_text:
-                            providers.note_latency(prov, model, time.time() - t0)
-                        yield "model", f"{prov}/{model}"
-                    if kind == "delta":
+                        candidates.remove(val)
+                        candidates.insert(0, val)          # it goes on with the next steps too
+                        if announced != val:
+                            announced = val
+                            yield "model", f"{prov}/{model}"
+                    elif kind == "delta":
                         got_text = True
                         said += val
                         if not held:
@@ -2970,20 +3269,10 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                     else:
                         calls = val
                 break
-            except providers.RateLimited as e:
-                providers.cool(prov, min(max(e.retry_after, 30), 1800))
-                if (prov, model) in candidates:
-                    candidates.remove((prov, model))
-            except ProviderError as e:
+            except ProviderError as e:                     # lost() has taken it off the list
                 if got_text:
                     yield "error", f"the reply was cut off: {str(e)[:120]}"
                     return
-                providers.rest_model(prov, model, providers.STUCK_REST if "timed out" in str(e) else providers.BUSY_REST)
-                if (prov, model) in candidates:
-                    candidates.remove((prov, model))
-        else:
-            yield "error", providers.first_steps() or "every model that can use tools is busy or resting; try again in a minute"
-            return
         rest = said[shown:]
         if step >= max_steps - 1 and calls:          # tools were not offered: a call now is ignored
             calls = None
@@ -3022,6 +3311,8 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                          "search_chats", "knowledge_search", "trend_watch"}
 
         def _exec_one(name, args):
+            if name not in names:
+                return {"error": f"there is no tool called {name}. Yours are: {', '.join(names)}"}
             if name == "find_tools" and len(mcp) < len(table):
                 hit = mcpclient.pick(table, str(args.get("query") or ""), 8)
                 for k, v in hit.items():                          # callable from the next step on
@@ -3057,6 +3348,12 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                 content_txt = serialized[:30000]
             convo.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}",
                           "content": content_txt})
+        stuck = all(c["name"] not in names for _, c, _ in parsed) or step_sig in recent_sigs[-2:]
+        lost_its_way = lost_its_way + 1 if stuck else 0
+        if lost_its_way > 1 and announced in candidates and (len(candidates) > 1 or not models):
+            gone.add(announced)                          # it makes up tools, or goes round in circles: let another one go on
+            candidates.remove(announced)
+            lost_its_way = 0
         if recent_sigs and recent_sigs[-1] == step_sig:
             convo.append({"role": "user", "content": "(Self-check: you ran the exact same tool call(s) twice in a row. "
                           "Use the results already returned or choose a different approach/tool.)"})

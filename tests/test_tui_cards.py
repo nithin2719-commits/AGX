@@ -125,17 +125,12 @@ class Cards(unittest.TestCase):
 
 @unittest.skipIf(agx is None, "needs rich and prompt_toolkit")
 class Light(unittest.TestCase):
-    def setUp(self):
-        self.edge = list(agxui.EDGE)
-        self.addCleanup(lambda: agxui.EDGE.__setitem__(slice(None), self.edge))
-
-    def test_the_edges_take_the_wallpapers_colours_but_never_vanish(self):
-        agxui.set_edge("F63C7B", "#38B0FA")
-        self.assertEqual(agxui.EDGE, ["#f63c7b", "#38b0fa"])
-        agxui.set_edge("#101010", "#808080")       # nearly black, plain grey
-        agxui.set_edge(None, "blue")
-        self.assertEqual(agxui.EDGE, ["#f63c7b", "#38b0fa"])
-        self.assertEqual((agxui.edge(0, 80), agxui.edge(79, 80)), ("#f63c7b", "#38b0fa"))
+    def test_the_boxes_and_the_opening_wear_the_logos_colours(self):
+        """White and blue, whatever the wallpaper is: borrowed from it, they were pink beside a blue logo."""
+        self.assertEqual((agxui.edge(0, 80), agxui.edge(79, 80)), (agxui.BLUE_HI, agxui.BLUE_LO))
+        seen = {c for t in range(0, 170, 3) for row in agxui.Logo().frame(t / 100) for _, c in row if c}
+        seen |= {c for t in range(0, 130, 5) for row in agxui.Logo().frame(None, idle=t / 100) for _, c in row if c}
+        self.assertEqual([c for c in seen if agxui._hex(c)[0] > agxui._hex(c)[2]], [])        # nowhere more red than blue
 
     def test_an_edge_run_is_as_long_as_asked_with_and_without_the_light(self):
         for spark in (None, 0, 30, 500, -10, -200):

@@ -77,19 +77,32 @@ def is_question_query(text: str) -> bool:
 
 _LEAD = re.compile(r"^(?:(?:hey|ok|okay|hi|hello|so|and|please|agx|wait|stop|no|well|um|uh|actually|can you|could you|would you|will you)\s+)+")
 _TAIL = re.compile(r"(?:\s+(?:please|for me|right now|now|agx|thanks|thank you))+$")
-_PCT = r"(?:to |at |by )?(\d{1,3})\s*(?:%|percent)?"
+_NUM = r"(\d{1,3})\s*(?:%|percent(?:age)?)?"
+_PCT = r"(?:to |at )?" + _NUM
+_SOUND = r"(?:the |my )?(?:vol(?:ume)?|sound)(?: level)?"
+_LIGHT = r"(?:the |my )?(?:screen )?bright(?:ness)?"
+_SET = r"(?:(?:set|turn|put|make|bring|keep|reduce|lower|decrease|increase|raise) )?"
+_MORE, _LESS = r"(?:turn|bring|put) up |increase |raise ", r"(?:turn|bring|put) down |decrease |reduce |lower "
 _SAID = (                                        # what was said, what it means, what to answer
     (r"(?:what time is it|what(?:s| is) the time|current time|tell me the time)", "time", None, None),
     (r"(?:what date is it|what day is it(?: today)?|what(?:s| is) (?:the date|todays date|today s date)(?: today)?|today ?s date|current date)", "date", None, None),
     (r"(?:stop|stop (?:it|talking|speaking)|be quiet|quiet|shut up|mute|cancel(?: voice| that)?|never mind|nevermind)", "barge_in", None, "Stopped."),
     (r"(?:bye|bye bye|goodbye|good night|thats all|that is all|stop listening|(?:end|close) (?:the )?(?:call|voice|session|voice mode))", "end", None, "Talk to you later."),
-    (rf"(?:(?:set|turn|put|make) )?(?:the |my )?(?:volume|sound)(?: up| down)? {_PCT}", "computer", {"action": "volume"}, "Volume {n} percent."),
-    (r"(?:turn (?:it|the volume|the sound|volume|the music) up|turn up (?:the )?(?:volume|sound|music)|volume up|louder)", "computer", {"action": "volume", "step": 10}, "Volume {n} percent."),
-    (r"(?:turn (?:it|the volume|the sound|volume|the music) down|turn down (?:the )?(?:volume|sound|music)|volume down|quieter|softer)", "computer", {"action": "volume", "step": -10}, "Volume {n} percent."),
-    (rf"(?:(?:set|turn|put|make) )?(?:the |my )?(?:screen )?brightness(?: up| down)? {_PCT}", "computer", {"action": "brightness"}, "Brightness {n} percent."),
-    (r"(?:brighter|brightness up|make (?:it|the screen) brighter|turn (?:the )?brightness up|turn up the brightness)", "computer", {"action": "brightness", "step": 10}, "Brightness {n} percent."),
-    (r"(?:dimmer|brightness down|dim (?:it|the screen)|make (?:it|the screen) (?:dimmer|darker)|turn (?:the )?brightness down|turn down the brightness)", "computer", {"action": "brightness", "step": -10}, "Brightness {n} percent."),
-    (r"(?:pause|play|resume|unpause)(?: (?:it|the music|music|the song|the video|playback))", "computer", {"action": "play_pause"}, "Okay."),
+    (rf"{_SET}{_SOUND}(?: up| down)? {_PCT}|(?:(?:set|make|put|turn|keep) (?:it )?(?:to |at )?)?{_NUM} (?:volume|sound)", "computer", {"action": "volume"}, "Volume {n} percent."),
+    (rf"(?:(?:turn |bring )?(?:it|{_SOUND}) up|(?:{_MORE})(?:it|{_SOUND})) by {_NUM}", "computer", {"action": "volume", "step": 1}, "Volume {n} percent."),
+    (rf"(?:(?:turn |bring )?(?:it|{_SOUND}) down|(?:{_LESS})(?:it|{_SOUND})) by {_NUM}", "computer", {"action": "volume", "step": -1}, "Volume {n} percent."),
+    (rf"(?:make it |set it to )?(?:full|max|maximum) (?:volume|sound)|{_SET}{_SOUND} (?:to )?(?:full|max|maximum)", "computer", {"action": "volume", "value": 100}, "Volume {n} percent."),
+    (rf"(?:turn (?:it|the music) up|(?:turn )?{_SOUND} up|(?:{_MORE})(?:{_SOUND}|the music|music)|louder|make it louder)", "computer", {"action": "volume", "step": 10}, "Volume {n} percent."),
+    (rf"(?:turn (?:it|the music) down|(?:turn )?{_SOUND} down|(?:{_LESS})(?:{_SOUND}|the music|music)|quieter|softer|make it (?:quieter|softer))", "computer", {"action": "volume", "step": -10}, "Volume {n} percent."),
+    (rf"{_SET}{_LIGHT}(?: up| down)? {_PCT}|(?:(?:set|make|put|turn|keep) (?:it )?(?:to |at )?)?{_NUM} brightness", "computer", {"action": "brightness"}, "Brightness {n} percent."),
+    (rf"(?:(?:turn )?{_LIGHT} up|(?:{_MORE}){_LIGHT}) by {_NUM}", "computer", {"action": "brightness", "step": 1}, "Brightness {n} percent."),
+    (rf"(?:(?:turn )?{_LIGHT} down|(?:{_LESS}){_LIGHT}) by {_NUM}", "computer", {"action": "brightness", "step": -1}, "Brightness {n} percent."),
+    (rf"(?:make it |set it to )?(?:full|max|maximum) brightness|{_SET}{_LIGHT} (?:to )?(?:full|max|maximum)", "computer", {"action": "brightness", "value": 100}, "Brightness {n} percent."),
+    (rf"(?:brighter|make (?:it|the screen) brighter|(?:turn )?{_LIGHT} up|(?:{_MORE}){_LIGHT})", "computer", {"action": "brightness", "step": 10}, "Brightness {n} percent."),
+    (rf"(?:dimmer|dim (?:it|the screen)|make (?:it|the screen) (?:dimmer|darker)|(?:turn )?{_LIGHT} down|(?:{_LESS}){_LIGHT})", "computer", {"action": "brightness", "step": -10}, "Brightness {n} percent."),
+    (r"pause(?: (?:it|the music|music|the song|the video|playback))", "computer", {"action": "pause"}, "Okay."),
+    (r"(?:play|resume|unpause)(?: (?:it|the music|music|the song|the video|playback))", "computer", {"action": "play"}, "Okay."),
+    (r"unmute(?: (?:it|the sound|the volume|the music|my (?:computer|laptop)))?", "computer", {"action": "unmute"}, "Sound is on."),
     (r"(?:next|skip)(?: (?:this )?(?:song|track|one|the song|this))", "computer", {"action": "next"}, "Next one."),
     (r"(?:previous|last)(?: (?:song|track))|go back (?:a|one) (?:song|track)", "computer", {"action": "previous"}, "Going back."),
     (r"lock (?:the screen|my screen|the computer|my computer|it)", "computer", {"action": "lock"}, "Locked."),
@@ -126,10 +139,14 @@ def match_fast_path(text: str) -> dict[str, Any] | None:
             out["args"] = dict(args)
         elif intent == "computer":
             out["args"] = dict(args)
-            if m.groups() and m.group(1):
-                n = int(m.group(1))
+            said = next((g for g in m.groups() if g), None)
+            if said:
+                n = int(said)
                 if n > 100:
                     return None
-                out["args"]["value"] = n
+                if "step" in out["args"]:
+                    out["args"]["step"] *= n
+                else:
+                    out["args"]["value"] = n
         return out
     return None

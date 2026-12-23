@@ -228,7 +228,7 @@ class StoppingARun(Base):
             self.assertTrue(gone(pid), f"worker {pid} still running")
         self.assertEqual(len(W.listing(self.repo)), 1)                   # only the worker that had changed something
         self.assertRepoUntouched()
-        W.start_job(self.repo, ["again MODE:ok"], command=FAKE)         # and a new run may start
+        self.wait(W.start_job(self.repo, ["again MODE:ok"], command=FAKE))         # and a new run may start
 
     def test_stop_with_an_unknown_or_finished_run(self):
         with self.assertRaises(W.WorktreeError):

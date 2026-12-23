@@ -61,12 +61,12 @@ class ListAndLabel(ChatStore):
     def test_the_assistant_is_told_about_the_latest_chats(self):
         self.put(chat("a", "Plan the Munnar trip", "cli", ago_s=120))
         self.put(chat("b", "hi", "telegram", ago_s=30, said=("hi", "remind me about the DPCO retest")))
-        p = agent.system_prompt(tools=("search_chats",))
+        p = agent._now({}, ("search_chats",))
         self.assertIn("most recent chats", p)
         self.assertIn("Telegram: remind me about the DPCO retest", p)
         self.assertIn("terminal: Plan the Munnar trip", p)
         self.assertLess(p.index("DPCO"), p.index("Munnar"))                 # newest first
-        self.assertNotIn("most recent chats", agent.system_prompt(tools=()))  # only with a way to look them up
+        self.assertNotIn("most recent chats", agent._now({}))               # only with a way to look them up
 
 
 class WelcomeCard(unittest.TestCase):

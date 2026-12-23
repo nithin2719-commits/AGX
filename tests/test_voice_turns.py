@@ -33,7 +33,9 @@ class Instant(unittest.TestCase):
         self.is_("That's all, thanks.", "end")
         self.assertEqual(self.is_("Set the volume to 40%.", "computer")["args"], {"action": "volume", "value": 40})
         self.assertEqual(self.is_("Turn it up, please.", "computer")["args"], {"action": "volume", "step": 10})
-        self.assertEqual(self.is_("Pause the music", "computer")["args"], {"action": "play_pause"})
+        self.assertEqual(self.is_("Pause the music", "computer")["args"], {"action": "pause"})
+        self.assertEqual(self.is_("Turn it up by 20", "computer")["args"], {"action": "volume", "step": 20})
+        self.assertEqual(self.is_("Reduce the sound to 0", "computer")["args"], {"action": "volume", "value": 0})
         for said, what in (("What is the battery level?", "battery"), ("How much battery do I have left?", "battery"), ("How much storage is left?", "disk"),
                            ("How hot is my laptop?", "cpu"), ("Am I online?", "wifi"), ("what's my RAM usage", "memory")):
             self.assertEqual(self.is_(said, "facts")["args"], {"what": what})
