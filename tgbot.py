@@ -29,12 +29,14 @@ next message; /detach talks to the phone assistant again and /rc switches.
 """
 import json, os, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 
+import phone
 import providers
+from phone import browser_question, routines_text
 
 STATE = os.path.join(providers.STATE, "telegram")
 API = "https://api.telegram.org"
-PHONE_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
-               "todo")
+PHONE_TOOLS = ("web_search", "read_url", "browser", "remember", "remind", "use_skill", "search_chats", "delegate", "make_skill",
+               "todo", "computer", "draw")
 ASK_MINUTES = 10             # how long a question with buttons waits for a tap
 # Programs "Always" never covers: each run of these is asked about (they can do anything, or undo a lot).
 ASK_EVERY_TIME = {"sh", "bash", "zsh", "fish", "sudo", "doas", "su", "pkexec", "rm", "dd", "mkfs", "shred", "chmod", "chown",
@@ -50,9 +52,10 @@ COMMANDS = [("new", "start a fresh chat"), ("img", "draw a picture: /img a fox i
             ("detach", "stop following the terminal; talk to the phone assistant"),
             ("routines", "your routines and when they run"), ("run", "run a routine now: /run morning-brief"),
             ("stop", "stop the reply in progress"), ("help", "what this bot can do")]
-HELP = ("I'm your AGX. Ask me anything: I search the web, read pages, use the browser on your computer (I ask "
-        "before I click or type), remember what you tell me and use your skills.\n\n/img <prompt> draws a "
-        "picture · send a photo with a question about it · /shot shows the browser · /rc steers an agx terminal "
+HELP = ("I'm your AGX. Text me like a person: ask anything, or tell me what to do on your laptop.\n\n"
+        "**Done at once, no AI:** lock · battery · vol 40 · mute · brightness 60 · pause · next · wifi · ip · "
+        "shutdown in 10 min\n\n"
+        "Send a photo with a question about it · /img a fox in snow · /shot shows the browser · /rc steers an agx terminal "
         "· /routines · /run <routine> · /new starts a fresh chat · /stop")
 
 
@@ -61,14 +64,6 @@ DESCRIPTION = ("Your own AGX, on your phone. Ask anything: it searches the web, 
                "steer an agx terminal session, approving its steps with a tap.\n\nPrivate: it only answers chats its "
                "owner paired with `agx telegram pair`.")
 SHORT_DESCRIPTION = "Your AGX: web search, a real browser, pictures, routines and remote control of your terminal."
-
-
-COMMANDS_NOTE = ("You are answering on the user's phone. run_command runs on their own computer (Linux), in their "
-                 "home folder, and the user taps Yes on each command before it runs. Use it when they ask for "
-                 "something done on the computer (its status, apps, files, settings, sleep with systemctl suspend, "
-                 "...). Run exactly what the task needs, one step at a time, never anything destructive they did not "
-                 "ask for, and nothing interactive: commands get no keyboard (sudo cannot ask for a password). Then "
-                 "say briefly what happened, with the relevant output.")
 
 
 class TelegramError(Exception):
@@ -292,6 +287,16 @@ class Chat:
             if ans == "a" and simple:
                 self.cmds.add(prog)
             return ans in ("y", "a")
+        if kind == "computer":                    # sleep, restart, shut down, or input on the desktop: this once
+            act = args.get("action")
+            if act == "lock":
+                return True
+            q = (phone.desktop_question(args) if args.get("shown") else phone.power_question(args)).replace("```", "\n").replace("*", "")
+            if not commands_on() or ask(self.chat_id, q, stop=self.stop) != "y":
+                return False
+            if act in phone.BYE and not args.get("after"):       # said now: in a moment there is nobody left to say it
+                send_text(self.chat_id, phone.BYE[act])
+            return True
         if kind != "browser":
             return False
         site = args.get("site", "")
@@ -306,7 +311,7 @@ class Chat:
         import agent
         d = load().get("chats", {}).get(str(self.chat_id)) or {}
         c = agent.get_chat(d["id"]) if d.get("id") else None
-        return c or {"id": time.strftime("%Y%m%d-%H%M%S") + "-tg", "log": [], "source": "telegram"}
+        return c if phone.fresh(c) else {"id": time.strftime("%Y%m%d-%H%M%S") + "-tg", "log": [], "source": "telegram"}
 
     def _keep(self, c):
         import agent
@@ -363,10 +368,35 @@ class Chat:
         image = photo_data_url(msg["photo"][-1]["file_id"]) if msg.get("photo") else None
         if not text and not image:
             return
+        q = None if image else phone.quick(text)      # "lock", "vol 40", "battery": done at once, with no model
+        if q and self.quick(q, text):
+            return
         self.reply(text, image)
 
+    def quick(self, q, text=""):
+        """A plain-words action. False: a model should take the message after all. `text` is what was said, to keep in the chat."""
+        import agent
+        op, after, sent = q["op"], q.get("after"), False
+        if op not in phone.POWER:
+            said = None if op == "card" else phone.act(q, "tgbot")
+            if not said:
+                return False
+        elif not commands_on():
+            said = "🔒 Commands from the phone are off, so I can't do that. In a terminal: agx telegram commands on"
+        else:
+            r = agent.run_tool("computer", {"action": op, **({"after": after} if after else {})}, approve=self.approve, ctx={"actor": "tgbot"})
+            no = "did not approve" in str(r.get("error"))
+            sent = no or not (r.get("error") or after)          # a no shows on the question itself, a goodbye left before it happened
+            said = ("Okay, didn't do it." if no else f"⚠️ That didn't work: {r['error'][:300]}" if r.get("error") else
+                    phone.planned_text(phone.POWER[op], r) if after else phone.BYE[op])
+        if not sent:
+            send_text(self.chat_id, said.replace("*", "**"))
+        if text:
+            phone.keep_quick(self._record, self._keep, text, said)
+        return True
+
     def reply(self, text, image=None):
-        import agent, workspace
+        import workspace
         c = self._record()
         c["log"].append({"role": "user", "content": text or "What is in this picture?", "kind": "text",
                          "at": time.strftime("%H:%M")})
@@ -376,41 +406,47 @@ class Chat:
                "trace": [t for m in c["log"] if m.get("tools") for t in m["tools"] if isinstance(t, str)][-30:]}
         done = threading.Event()
         threading.Thread(target=self._typing, args=(done,), daemon=True).start()
-        out, used, model, error = "", [], "", ""
+        pieces, used, model, error, note = [""], [], "", "", ""
+        tools = phone_tools()
         try:
             if image:                                     # a photo: straight to a vision model
+                msgs.insert(0, {"role": "system", "content": phone.brief("Telegram", (), "")})
                 gen = ((k, v) for piece in workspace.chat_stream({"messages": msgs, "image": image})
                        for k, v in piece.items())
             else:
-                if commands_on():
-                    msgs.insert(0, {"role": "system", "content": COMMANDS_NOTE})
-                gen = agent.run(msgs, tools=phone_tools(), ctx=ctx, max_steps=STEPS, approve=self.approve,
-                                cwd=os.path.expanduser("~"))
+                gen = phone.run(msgs, tools=tools, ctx=ctx, max_steps=STEPS, approve=self.approve, cwd=os.path.expanduser("~"),
+                                system=phone.brief("Telegram", tools, "`agx telegram commands on`, in a terminal on the laptop"))
             for kind, val in gen:
                 if self.stop.is_set():
                     error = "stopped"
                     break
                 if kind == "delta":
-                    out += val
+                    pieces[-1] += val
                 elif kind == "model":
                     model = val
+                elif kind in ("tool", "again"):
+                    pieces.append("")
                 elif kind == "tool_done":
-                    used.append(val["summary"])
-                    shot = (val.get("result") or {}).get("screenshot") if val["name"] == "browser" else None
-                    if shot:
+                    used.append(val)
+                    res = val.get("result") or {}
+                    pic = (res.get("screenshot") or res.get("picture")) if val["name"] in phone.PICTURES else None
+                    if pic:
                         try:
-                            send_photo(self.chat_id, shot, (val["result"].get("title") or "")[:200])
+                            send_photo(self.chat_id, pic, (res.get("title") or "")[:200])
                         except Exception:
                             pass
+                elif kind == "note":
+                    note = f"\n\n_{val}_"
                 elif kind == "error":
                     error = str(val)
         finally:
             done.set()
-        if used:
-            out = out.rstrip() + "\n\n" + "_" + " · ".join(used[:6]) + ("…" if len(used) > 6 else "") + "_"
-        send_text(self.chat_id, out.strip() or f"No answer just now ({error or 'every model was busy'}). Try again.")
-        c["log"].append({"role": "assistant", "content": out.strip() or error, "kind": "text", "model": model,
-                         "err": bool(error and not out.strip()), "tools": used or None})
+        out = phone.answer(pieces)
+        if error != "stopped":                            # /stop was answered already
+            send_text(self.chat_id, (out + note + phone.did(used)) if out else
+                      f"No answer just now ({error or 'every model was busy'}). Try again.")
+        c["log"].append({"role": "assistant", "content": out or error, "kind": "text", "model": model,
+                         "err": bool(error and not out), "tools": [t["summary"] for t in used] or None})
         c["todo"] = ctx.get("todo") or None
         self._keep(c)
 
@@ -436,7 +472,7 @@ class Chat:
         done = threading.Event()
         threading.Thread(target=self._typing, args=(done, "upload_photo"), daemon=True).start()
         try:
-            meta = images.generate(prompt[:2000], source="telegram")
+            meta = images.generate(prompt[:2000], engine="quick", source="telegram")
         except images.ImageError as e:
             return send_text(self.chat_id, f"Could not draw it: {e}")
         finally:
@@ -463,20 +499,6 @@ class Chat:
         send_text(self.chat_id, report[:12000])
 
 
-def routines_text():
-    import routines as R
-    recs = R.list_all()
-    if not recs:
-        return 'No routines yet. Add one in the web app or with agx routine add name "every day at 8am" "what to do".'
-    lines = []
-    for r in recs:
-        when = ("off" if not r.get("enabled", True) else
-                time.strftime("next %a %H:%M", time.localtime(r["next_run"])) if r.get("next_run") else "on demand")
-        lines.append(f"• *{r['name']}* · {R.describe(r['schedule'])} · {when}"
-                     + (f" · last {r['last_status']}" if r.get("last_status") else ""))
-    return "\n".join(lines) + "\n\n/run <name> runs one now."
-
-
 # ------------------------------------------------------------------ questions with buttons
 ASKS = {}                    # token -> {"ev", "ans"}: a question waiting for a tap
 
@@ -488,14 +510,6 @@ def buttons(token):
 
 
 ANSWERED = {"y": "✅ Yes", "a": "♾ Always (for this chat)", "n": "✖ No", "": "⌛ No answer in time"}
-
-
-def browser_question(args):
-    verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick", "press": "press a key on",
-            "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
-    q = f"🌐 May I {verb} {args.get('element') or 'the page'} on {args.get('site') or 'this site'}?"
-    said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
-    return q + (f"\n\n“{said}”" + (" ⏎" if args.get("submit") else "") if said else "")
 
 
 def ask(chat_id, question, stop=None, minutes=ASK_MINUTES, html=False):
@@ -825,10 +839,13 @@ def dispatch(update):
             send_text(chat_id, "agx is busy; your message is next.")
         return
     chat = CHATS.get(chat_id) or CHATS.setdefault(chat_id, Chat(chat_id))
-    if cmd == "/stop":
+    if cmd == "/stop" or (chat.busy and text.lower().strip(" .!") in ("stop", "stop it", "cancel")):
         chat.stop.set()
         return send_text(chat_id, "Stopped." if chat.busy else "Nothing is running.")
     if chat.busy:
+        q = None if msg.get("photo") else phone.quick(text)
+        if q and q["op"] not in phone.POWER and q["op"] != "card":      # "lock" does not wait for a long answer to end
+            return threading.Thread(target=chat.quick, args=(q,), daemon=True).start()
         send_text(chat_id, "Still on your last message; this one is next.")
     chat.inbox.put(msg)
 

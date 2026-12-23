@@ -348,5 +348,67 @@ class Commands(Base):
             self.assertEqual(c.cmds, set())                       # a pipe or redirect is never remembered
 
 
+class PlainWords(Base):
+    """ "lock", "vol 40", "shutdown in 10 min": the computer's own controls, with no model. Here they are only written down."""
+
+    def setUp(self):
+        super().setUp()
+        import workspace
+        from agx_env.platforms import session
+        self.controls, self.log = [], []
+
+        def control(body):
+            self.controls.append(body)
+            return {"ok": True, "msg": "Shutting down at 21:10" if body.get("after") else ""}
+        mock.patch.object(workspace, "_computer_do", control).start()
+        mock.patch.object(session, "planned", lambda: []).start()
+
+    def chat(self, commands=True, taps=()):
+        mock.patch.object(T, "commands_on", lambda: commands).start()
+        taps = list(taps)
+        self.asked = []
+        mock.patch.object(T, "ask", lambda cid, q, **k: self.asked.append(q) or taps.pop(0)).start()
+        c = T.Chat(111)
+        c._record, c._keep = (lambda: {"id": "c", "log": self.log}), (lambda rec: None)
+        c.reply = mock.Mock(side_effect=AssertionError("no model for this"))
+        return c
+
+    def test_done_at_once_and_kept_in_the_chat(self):
+        c = self.chat(commands=False)                     # these need no switch: they undo with one more word
+        for text in ("lock my laptop", "vol 40", "pause"):
+            c.handle({"text": text})
+        self.assertEqual([t for _, t in self.texts], ["🔒 Locked.", "🔊 Volume 40%.", "⏸ Paused."])
+        self.assertEqual([b["op"] for b in self.controls], ["lock", "volume", "pause"])
+        self.assertEqual([m["content"] for m in self.log[:2]], ["lock my laptop", "🔒 Locked."])
+
+    def test_power_follows_the_switch_and_is_asked(self):
+        self.chat(commands=False).handle({"text": "shutdown"})
+        self.assertIn("agx telegram commands on", self.texts[-1][1])
+        c = self.chat(taps=["n", "y", "y"])
+        c.handle({"text": "shutdown"})
+        self.assertEqual((self.asked, self.controls), (["⏻ Shut the computer down?"], []))
+        c.handle({"text": "shutdown in 10 min"})
+        self.assertEqual(self.controls, [{"op": "poweroff", "after": 10}])
+        self.assertEqual(self.texts[-1][1], "⏻ Shutting down at 21:10. Say **cancel** to stop it.")
+        c.handle({"text": "restart"})
+        self.assertEqual(self.texts[-1][1], "↻ Restarting…")
+        self.assertEqual(self.controls[-1], {"op": "reboot"})
+
+    def test_what_is_opened_is_shown_whole(self):
+        c = self.chat(taps=["y", "n"])
+        self.assertTrue(c.approve("computer", {"action": "launch firefox", "text": "firefox", "shown": "Command: firefox"}))
+        self.assertFalse(c.approve("computer", {"action": "launch x", "text": "sh -c 'x'", "shown": "Command: sh -c 'x'"}))
+        self.assertEqual(self.asked[0], "Open firefox on your laptop?")
+        self.assertIn("Command: sh -c 'x'", self.asked[1])
+
+    def test_quick_words_do_not_wait_for_a_long_answer(self):
+        c = self.chat()
+        c.busy = True
+        with mock.patch.dict(T.CHATS, {111: c}):
+            T.dispatch({"message": {"chat": {"id": 111, "type": "private"}, "text": "lock", "from": {"id": 111}}})
+            self.assertTrue(wait_for(lambda: self.controls))
+        self.assertEqual(self.controls, [{"op": "lock"}])
+
+
 if __name__ == "__main__":
     unittest.main()

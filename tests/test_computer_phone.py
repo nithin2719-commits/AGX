@@ -39,10 +39,16 @@ class ComputerControls(unittest.TestCase):
         _, calls = self.run_with({"op": "brightness", "value": -5})
         self.assertEqual(calls[0][-1], "1%")
 
-    def test_lock_is_loginctl(self):
-        res, calls = self.run_with({"op": "lock"})
-        self.assertTrue(res["ok"])
-        self.assertEqual(calls, [["loginctl", "lock-session"]])
+    def test_lock_says_whether_it_is_locked(self):
+        for ok, said in ((True, "Locked"), (False, "hyprlock did not come up, so the screen is not locked")):
+            with mock.patch.object(workspace, "lock_screen", return_value=(ok, said)):
+                self.assertEqual(workspace.computer_do({"op": "lock"}), {"ok": ok, "msg": said})
+
+    def test_sound_and_music_are_turned_on_or_off_not_the_other_way_round(self):
+        for body, last in (({"op": "mute", "value": 1}, "1"), ({"op": "mute", "value": 0}, "0"), ({"op": "mute"}, "toggle"),
+                           ({"op": "pause"}, "pause"), ({"op": "resume"}, "play"), ({"op": "play"}, "play-pause")):
+            _, calls = self.run_with(body)
+            self.assertEqual(calls[0][-1], last, body)
 
     def test_state_has_the_readings(self):
         d = workspace.computer_state()
@@ -53,8 +59,9 @@ class ComputerControls(unittest.TestCase):
     def test_steps_are_clamped_and_signed(self):
         _, calls = self.run_with({"op": "volume", "step": -5})
         self.assertEqual(calls[0][-1], "5%-")
-        _, calls = self.run_with({"op": "volume", "step": 90})
-        self.assertEqual(calls[0][-1], "25%+")
+        _, calls = self.run_with({"op": "volume", "step": 900})
+        self.assertEqual(calls[0][-1], "100%+")
+        self.assertIn("1.0", calls[0])                             # and never past full
         _, calls = self.run_with({"op": "brightness", "step": 10})
         self.assertEqual(calls[0][:2], ["brightnessctl", "-q"])
         self.assertEqual(calls[0][-1], "10%+")

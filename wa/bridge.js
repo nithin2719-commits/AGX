@@ -7,8 +7,10 @@
 //   stdout  (events for the Python gateway, wabot.py)
 //     {"type":"qr","matrix":["0101…",…]}     a login QR (also printed to stderr); rows of dark/light modules
 //     {"type":"ready","me":"<your jid>"}    linked and connected
+//     {"type":"closed","code":n}            the connection dropped; it is being made again
 //     {"type":"message","from":jid,"self":bool,"fromMe":bool,"name":str,"text":str,"id":str}
 //     {"type":"late","from":jid,"self":bool,"age":s,"text":str}  arrived 10 min - 6 h late (not acted on)
+//     {"type":"unreadable","from":jid,"self":bool,"age":s}  could not be decrypted, and no readable copy came
 //     {"type":"sent","to":jid}              a message went out
 //     {"type":"senderror","to":jid,"error":str}
 //     {"type":"loggedout"}                  the device was unlinked
@@ -20,20 +22,20 @@
 //     {"op":"presence","to":jid,"state":"composing"}
 //     {"op":"react","to":jid,"id":msgId,"fromMe":bool,"emoji":"👀"}   ('' removes it)
 //     {"op":"logout"}      unlink this device, then exit
-//     {"op":"quit"}        just exit
+//     {"op":"quit"}        save the keys, then exit (so does the end of stdin: the gateway is gone)
 //
 // It never decides who to answer or what to run; the Python gateway does, with
 // the same allow-list and per-command approval as the Telegram gateway. The QR
 // goes to stderr so stdout stays clean JSON; human notes go to stderr too.
 
 import makeWASocket, {
-  useMultiFileAuthState,
   DisconnectReason,
   Browsers,
   fetchLatestBaileysVersion,
   jidNormalizedUser,
   downloadMediaMessage,
   makeCacheableSignalKeyStore,
+  normalizeMessageContent,
 } from '@whiskeysockets/baileys';
 import qrcode from 'qrcode-terminal';
 import fs from 'fs';
@@ -41,6 +43,7 @@ import path from 'path';
 import { tmpdir } from 'os';
 import readline from 'readline';
 import { createRequire } from 'module';
+import { savedLogin } from './store.js';
 
 // qrcode-terminal ships the plain QR encoder it uses; reuse it to hand the
 // gateway the module grid, so the web app can draw a scannable code.
@@ -80,26 +83,55 @@ const LATE_S = 6 * 3600;
 // and with only an in-memory set a "shut down" ran again on every boot.
 const SEEN_FILE = process.env.AGX_WA_SEEN || path.join(path.dirname(path.resolve(AUTH_DIR)), 'seen.json');
 const SEEN_MAX = 500;
-const seen = new Set(loadSeen());
-function loadSeen() {
+const seen = new Set(loadList(SEEN_FILE, SEEN_MAX));
+function loadList(file, max) {
   try {
-    const ids = JSON.parse(fs.readFileSync(SEEN_FILE, 'utf8'));
-    return Array.isArray(ids) ? ids.slice(-SEEN_MAX) : [];
+    const rows = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(rows) ? rows.slice(-max) : [];
   } catch {
     return [];
+  }
+}
+function saveList(file, rows) {
+  try {
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(Array.from(rows)), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    note(`could not save ${path.basename(file)}:`, e.message);
   }
 }
 function markSeen(id) {
   seen.add(id);
   if (seen.size > SEEN_MAX) seen.delete(seen.values().next().value);
-  try {                                 // written before the gateway acts on it
-    const tmp = SEEN_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(Array.from(seen)), { mode: 0o600 });
-    fs.renameSync(tmp, SEEN_FILE);
-  } catch (e) {
-    note('could not save seen ids:', e.message);
-  }
+  saveList(SEEN_FILE, seen);            // written before the gateway acts on it
 }
+
+// How often each unreadable message was asked for again, for Baileys (its msgRetryCounterCache). The count starts at 1, not 0:
+// on what it takes for the first try Baileys also asks the phone for a copy, addressed by phone number. WhatsApp refuses that
+// ("bad-request") for an account it knows by a private id, and the failure takes the real request down with it: the message was
+// never sent again and never acknowledged, so it came back, unreadable, on every connection. On disk, so a restart goes on
+// from where it was.
+const ASK_MAX = 5;
+const ASKED_FILE = path.join(path.dirname(path.resolve(AUTH_DIR)), 'asked-again.json');
+const asked = new Map(loadList(ASKED_FILE, 200).filter((r) => Array.isArray(r) && r[1] && r[1].n));       // id -> {n, told}
+function keepAsked(id, row) {
+  asked.delete(id);
+  asked.set(id, { ...row });
+  if (asked.size > 200) asked.delete(asked.keys().next().value);
+  saveList(ASKED_FILE, asked);
+}
+const idOf = (key) => String(key).split(':')[0];          // Baileys' key is "<message id>:<sender, in a group>"
+const timesAsked = (id) => (seen.has(id) ? ASK_MAX : (asked.get(id) || { n: 1 }).n);     // handled before: no need for another copy
+const askedAgain = {
+  get: (key) => timesAsked(idOf(key)),
+  set: (key, n) => {
+    keepAsked(idOf(key), { ...asked.get(idOf(key)), n });
+    return true;
+  },
+  del: () => 0,                         // Baileys forgets the count at the limit, and would begin again on the next delivery
+  flushAll: () => asked.clear(),
+};
 
 const clock = () => new Date().toISOString().slice(11, 23); // HH:MM:SS.mmm
 const note = (...a) => process.stderr.write(`[wa ${clock()}] ` + a.join(' ') + '\n');
@@ -133,11 +165,15 @@ process.on('uncaughtException', (e) => {
   if (!(e && e.isBoom)) process.exit(1);          // not WhatsApp saying no but a fault of ours: start again clean
 });
 
-// Baileys wants a pino-shaped logger; a silent no-op keeps stdout clean.
+// Baileys wants a pino-shaped logger; a silent one keeps stdout clean. One thing it says is worth hearing: a message whose key
+// was used up before (the laptop went off just after reading it) is refused without a word to anyone else.
 const logger = {
   level: 'silent',
   child: () => logger,
-  trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
+  trace() {}, debug() {}, info() {}, warn() {}, fatal() {},
+  error(about) {
+    if (about && about.key && about.err && about.err.message === 'Key used already or never filled') unread(about.key);
+  },
 };
 
 let sock = null;
@@ -156,14 +192,52 @@ function markSent(id) {
   }
 }
 
-async function connect() {
-  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  let version;
-  try {
-    ({ version } = await fetchLatestBaileysVersion());
-  } catch {
-    version = undefined; // fall back to the version baked into the library
+// What this bridge sent lately, by id: a device that could not read one of our messages asks for it again. Without an answer
+// your phone shows "Waiting for this message" for good.
+const sentLately = new Map();
+function keepSent(r) {
+  if (!r || !r.key || !r.key.id) return;
+  markSent(r.key.id);
+  if (r.message) sentLately.set(r.key.id, r.message);
+  if (sentLately.size > 200) sentLately.delete(sentLately.keys().next().value);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The WhatsApp Web version to announce, looked up once. The lookup may hang on a network that is only half there, and used to
+// hold up every reconnect for minutes; without it the version built into Baileys does.
+let version;
+async function newestVersion() {
+  if (!version && !TEST_URL) {
+    const found = await Promise.race([fetchLatestBaileysVersion().catch(() => null), sleep(6000)]);
+    if (found && found.isLatest) version = found.version;
   }
+  return version;
+}
+
+// A stand-in server for the tests, on this computer only (tests/wa_server.mjs).
+const TEST_URL = /^ws:\/\/127\.0\.0\.1:\d+\/?$/.test(process.env.AGX_WA_TEST_URL || '') ? process.env.AGX_WA_TEST_URL : '';
+
+let login = null;                        // the saved login (store.js)
+let online = false;
+let drops = 0;                           // connections in a row that did not last
+function reconnect(code) {
+  if (stopping) return;
+  // 515: WhatsApp asks for a new connection (right after linking). 440: another copy of this login took over; do not fight it.
+  const wait = code === DisconnectReason.restartRequired ? 0 : code === DisconnectReason.connectionReplaced ? 60 : Math.min(3 * 2 ** drops++, 60);
+  if (code === 405) version = undefined;                  // the version is too old by now: look it up again
+  note(`connection closed (${code}); reconnecting in ${wait}s`);
+  setTimeout(() => connect().catch((e) => {
+    note('reconnect failed:', e.message);
+    reconnect('failed');
+  }), wait * 1000);
+}
+
+async function connect() {
+  if (login) await login.settled();                       // the last connection may still be saving a key
+  login = await savedLogin(AUTH_DIR);
+  const { state, saveCreds } = login;
+  const v = await newestVersion();
 
   sock = makeWASocket({
     auth: {
@@ -172,18 +246,29 @@ async function connect() {
       // "Bad MAC" session races on the self chat).
       keys: makeCacheableSignalKeyStore(state.keys, logger),
     },
-    version,
+    ...(v ? { version: v } : {}),
+    ...(TEST_URL ? { waWebSocketUrl: TEST_URL } : {}),
     logger,
     printQRInTerminal: false,      // we render it ourselves, to stderr
     markOnlineOnConnect: false,    // do not steal presence from your phone
     syncFullHistory: false,
     shouldSyncHistoryMessage: () => false,
+    emitOwnEvents: false,          // what we send is no news to us
     browser: Browsers.appropriate('AGX'),
     keepAliveIntervalMs: 15000,    // ping often so WhatsApp doesn't drop us (the 408 loop)
     connectTimeoutMs: 60000,
-    retryRequestDelayMs: 2000,
-    maxMsgRetryCount: 5,
-    getMessage: async () => undefined,
+    retryRequestDelayMs: 500,
+    maxMsgRetryCount: ASK_MAX,
+    msgRetryCounterCache: askedAgain,
+    getMessage: async (key) => sentLately.get(key && key.id),
+  });
+  // Baileys collects what comes in and hands it over with the next message. What arrives in the first moments of a connection
+  // (all you wrote while the laptop was asleep) lay there, acknowledged and unread, until you wrote again: hand it over now.
+  const mine = sock;
+  const pump = setInterval(() => mine.ev.flush(), 150);
+  sock.ws.on('CB:message', (node) => {
+    arrived.set(node.attrs.id, { node, asked: timesAsked(node.attrs.id) });
+    if (arrived.size > 100) arrived.delete(arrived.keys().next().value);
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -205,8 +290,15 @@ async function connect() {
       const me = sock.user && sock.user.id ? jidNormalizedUser(sock.user.id) : '';
       emit({ type: 'ready', me });
       note('connected as', me, '| lid=' + (sock.user && sock.user.lid ? sock.user.lid : '(none)'));
+      online = true;
+      setTimeout(() => {
+        if (sock === mine && online) drops = 0;
+      }, 60000);
+      sendWaiting();
     }
     if (connection === 'close') {
+      clearInterval(pump);
+      mine.ev.flush();
       const code =
         lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
           ? lastDisconnect.error.output.statusCode
@@ -218,10 +310,9 @@ async function connect() {
         note('logged out; the device was unlinked');
         process.exit(3);
       }
-      if (!stopping) {
-        note('connection closed (' + code + '); reconnecting in 3s');
-        setTimeout(() => connect().catch((e) => note('reconnect failed:', e.message)), 3000);
-      }
+      online = false;
+      if (!stopping) emit({ type: 'closed', code });
+      reconnect(code);
     }
   });
 
@@ -230,29 +321,22 @@ async function connect() {
     // another device (your "message yourself" chat lands here). Accept both, but
     // ignore anything older than 90 s so an initial history sync never replays.
     if (type !== 'notify' && type !== 'append') return;
-    // The account's own identity has two forms: the phone-number JID and the
-    // newer "LID" (@lid). The self chat can use either, so match both.
-    const meUser = sock.user && sock.user.id ? jidNormalizedUser(sock.user.id) : '';
-    const meLid = sock.user && sock.user.lid ? jidNormalizedUser(sock.user.lid) : '';
     const now = Math.floor(Date.now() / 1000);
     for (const m of messages) {
       try {
         if (!m.key || !m.key.remoteJid) continue;
-        if (!m.message) {                                     // could not be decrypted (yet): WhatsApp resends it
-          if (m.messageStubType) note('skip undecrypted; a resend was requested');
+        if (!m.message) {
+          if (m.messageStubType) unread(m.key);
           continue;
         }
         if (m.key.id && recentlySent.has(m.key.id)) continue; // our own reply echoed back
         if (m.key.id && seen.has(m.key.id)) continue;         // already handed over once
-        const tsRaw = m.messageTimestamp;
-        const ts = typeof tsRaw === 'number' ? tsRaw
-          : (tsRaw && typeof tsRaw.toNumber === 'function' ? tsRaw.toNumber() : Number(tsRaw) || 0);
-        const age = ts ? now - ts : 0;
+        const age = ageOf(m.messageTimestamp, now);
         if (age > LATE_S) continue;                           // history, never acted on
         const jid = m.key.remoteJid;
         // Only one-to-one chats: never groups, status, or broadcasts.
         if (jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@broadcast')) continue;
-        const msg = m.message;
+        const msg = normalizeMessageContent(m.message) || {};  // out of its wrapper (disappearing messages have one)
         const hasImage = !!msg.imageMessage;
         const text =
           msg.conversation ||
@@ -261,14 +345,13 @@ async function connect() {
           (msg.videoMessage && msg.videoMessage.caption) ||
           '';
         if (!text && !hasImage) continue;                     // nothing we can act on
-        const normJid = jidNormalizedUser(jid);
-        const isSelf = (!!meUser && normJid === meUser) || (!!meLid && normJid === meLid) || KNOWN_SELF.has(normJid);
+        const isSelf = isSelfChat(jid);
         const fromMe = !!m.key.fromMe;
         // Messages you send to OTHER people from your phone are your normal
         // chats - never touch them. Only your "message yourself" chat and
         // messages other people send you reach the gateway.
         if (fromMe && !isSelf) {
-          if (jid.endsWith('@lid') && !meLid) note('skip fromMe on a LID before ours is known');
+          if (jid.endsWith('@lid') && !(sock.user && sock.user.lid)) note('skip fromMe on a LID before ours is known');
           continue;
         }
         if (m.key.id) markSeen(m.key.id);
@@ -306,8 +389,109 @@ async function connect() {
   });
 }
 
+// The account's own identity has two forms: the phone-number JID and the newer "LID" (@lid). The self chat can use either.
+function isSelfChat(jid) {
+  const id = jidNormalizedUser(jid);
+  const me = (sock && sock.user) || {};
+  return (!!me.id && id === jidNormalizedUser(me.id)) || (!!me.lid && id === jidNormalizedUser(me.lid)) || KNOWN_SELF.has(id);
+}
+
+function ageOf(t, now = Math.floor(Date.now() / 1000)) {
+  const ts = t && typeof t.toNumber === 'function' ? t.toNumber() : Number(t) || 0;
+  return ts ? now - ts : 0;
+}
+
+// A message that could not be decrypted. Baileys asks its sender for another copy (askedAgain), which nearly always comes
+// within seconds and is read like any other. Once it has asked enough, or when the message was handled before, the message is
+// acknowledged, or WhatsApp would bring it back on every connection. If no copy came, you are told: silence looks like a crash.
+const UNREAD_S = Number(process.env.AGX_WA_UNREAD_S) || 25;
+const arrived = new Map();               // the last messages as they came in, and how often each had been asked for by then
+const missing = new Set();
+function unread(key) {
+  const { node, asked: before } = arrived.get(key.id) || { node: null, asked: ASK_MAX };
+  const enough = before >= ASK_MAX;
+  if (enough && node) sock.sendMessageAck(node).catch(() => {});
+  if (seen.has(key.id) || missing.has(key.id)) return;
+  missing.add(key.id);
+  setTimeout(() => {
+    missing.delete(key.id);
+    const row = asked.get(key.id) || { n: 1 };
+    if (seen.has(key.id) || row.told) return;             // a readable copy came, or you know
+    const jid = key.remoteJid;
+    const age = ageOf(node && node.attrs.t);
+    const self = isSelfChat(jid);
+    if (age > LATE_S || (key.fromMe && !self) || !/@(s\.whatsapp\.net|lid)$/.test(jid)) return;
+    keepAsked(key.id, { ...row, told: true });
+    note('gave up on a message nobody could read', 'age=' + age + 's');
+    emit({ type: 'unreadable', from: jid, self, fromMe: !!key.fromMe, age, id: key.id });
+  }, enough ? 0 : UNREAD_S * 1000);
+}
+
+// What is to be sent, one after another. Kept while the connection is down (a reply that was being written when it dropped
+// used to be lost), for as long as it still makes sense.
+const outbox = [];
+const KEEP_S = 600;
+let sending = false;
+async function sendWaiting() {
+  if (sending) return;
+  sending = true;
+  try {
+    while (outbox.length && online) {
+      const op = outbox[0];
+      let error = '';
+      if (Date.now() - op.at > KEEP_S * 1000) error = 'the connection was down too long';
+      else {
+        try {
+          keepSent(await sock.sendMessage(op.to, content(op)));
+          if (op.op === 'send') note('sent reply');
+          emit({ type: 'sent', to: op.to });
+        } catch (e) {
+          error = String((e && e.message) || e);
+          op.tries = (op.tries || 0) + 1;
+          if (op.tries < 3 && /closed|lost|timed out|terminated/i.test(error)) {      // the connection, not the message
+            await sleep(1000);
+            continue;
+          }
+        }
+      }
+      outbox.shift();
+      if (error) {
+        note('could not send:', error);
+        emit({ type: 'senderror', to: op.to, error });
+      }
+    }
+  } finally {
+    sending = false;
+  }
+}
+
+function content(op) {
+  if (op.op === 'send') return { text: String(op.text || '') };
+  if (op.op === 'sendImage') return { image: fs.readFileSync(op.path), caption: op.caption || '' };
+  return {
+    document: fs.readFileSync(op.path),
+    fileName: op.name || path.basename(op.path),
+    mimetype: op.mimetype || 'application/octet-stream',
+    caption: op.caption || '',
+  };
+}
+
+// Leave without losing anything: what is being sent goes out, then every key in use is saved.
+let leaving = false;
+async function leave() {
+  if (leaving) return;
+  leaving = stopping = true;
+  for (let i = 0; i < 80 && online && (outbox.length || sending); i++) await sleep(25);
+  try {
+    if (sock) sock.end(undefined);
+  } catch {}
+  if (login) await login.settled();
+  process.stdout.write('', () => process.exit(0));        // what was said last is out, too
+}
+
 // One JSON command per line on stdin.
 const rl = readline.createInterface({ input: process.stdin });
+rl.on('close', leave);                                    // the gateway is gone: do not hold its login
 rl.on('line', async (line) => {
   line = line.trim();
   if (!line) return;
@@ -318,10 +502,7 @@ rl.on('line', async (line) => {
     return;
   }
   try {
-    if (op.op === 'quit') {
-      stopping = true;
-      process.exit(0);
-    }
+    if (op.op === 'quit') return leave();
     if (op.op === 'logout') {
       stopping = true;
       try {
@@ -330,51 +511,26 @@ rl.on('line', async (line) => {
       emit({ type: 'loggedout' });
       process.exit(0);
     }
-    if (!sock) {
-      emit({ type: 'senderror', to: op.to, error: 'not connected' });
-      return;
+    if (op.op === 'send' || op.op === 'sendImage' || op.op === 'sendFile') {
+      op.at = Date.now();
+      outbox.push(op);
+      return sendWaiting();
     }
-    if (op.op === 'send') {
-      const r = await sock.sendMessage(op.to, { text: String(op.text || '') });
-      if (r && r.key && r.key.id) markSent(r.key.id);
-      note('sent reply');
-      emit({ type: 'sent', to: op.to });
-    } else if (op.op === 'sendImage') {
-      const r = await sock.sendMessage(op.to, { image: fs.readFileSync(op.path), caption: op.caption || '' });
-      if (r && r.key && r.key.id) markSent(r.key.id);
-      emit({ type: 'sent', to: op.to });
-    } else if (op.op === 'sendFile') {
-      const r = await sock.sendMessage(op.to, {
-        document: fs.readFileSync(op.path),
-        fileName: op.name || path.basename(op.path),
-        mimetype: op.mimetype || 'application/octet-stream',
-        caption: op.caption || '',
-      });
-      if (r && r.key && r.key.id) markSent(r.key.id);
-      emit({ type: 'sent', to: op.to });
-    } else if (op.op === 'react') {
+    if (!sock || !online) return;                         // the rest is only worth something right now
+    if (op.op === 'react') {
       // a reaction on one of your messages: 👀 = got it, '' removes it
       const key = { remoteJid: op.to, id: op.id, fromMe: !!op.fromMe };
-      const r = await sock.sendMessage(op.to, { react: { text: op.emoji || '', key } });
-      if (r && r.key && r.key.id) markSent(r.key.id);
+      keepSent(await sock.sendMessage(op.to, { react: { text: op.emoji || '', key } }));
     } else if (op.op === 'presence') {
-      try {
-        await sock.sendPresenceUpdate(op.state || 'composing', op.to);
-      } catch {}
+      await sock.sendPresenceUpdate(op.state || 'composing', op.to);
     }
   } catch (e) {
     emit({ type: 'senderror', to: op.to, error: String((e && e.message) || e) });
   }
 });
 
-process.on('SIGTERM', () => {
-  stopping = true;
-  process.exit(0);
-});
-process.on('SIGINT', () => {
-  stopping = true;
-  process.exit(0);
-});
+process.on('SIGTERM', leave);
+process.on('SIGINT', leave);
 
 connect().catch((e) => {
   note('startup failed:', (e && e.message) || e);

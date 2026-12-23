@@ -21,14 +21,18 @@ memory, skills, searching your past chats, helper agents and its checklist. It
 does not write or edit files from the phone. Running commands on the computer is
 **off until you turn it on** (`agx whatsapp commands on`), and then every command
 waits for you to reply *yes* / *always* / *no*, with the exact command shown
-first - the same gate as the Telegram side. /shot sends a picture of your
-desktop, /img draws one, /routines and /run work with your routines, /new starts
-a fresh chat, /stop stops the reply in progress.
+first - the same gate as the Telegram side. Plain words for the usual things
+("lock", "vol 40", "battery") are done at once, with no model (phone.py). /shot
+sends a picture of your desktop, /img draws one, /routines and /run work with
+your routines, /new starts a fresh chat, /stop stops the reply in progress.
 """
 import glob, json, os, queue, re, secrets, shutil, subprocess, sys, tempfile, threading, time
 
+import phone
 import providers
 import tgbot  # single source of truth for the dangerous-command list and shell markers
+from agx_env.platforms.session import clock, screen_locked, session_env
+from phone import browser_question, routines_text
 
 # ------------------------------------------------------------------ paths & config
 BASE = providers.BASE
@@ -37,8 +41,8 @@ BRIDGE_JS = os.path.join(WA_DIR, "bridge.js")
 STATE = os.path.join(providers.STATE, "whatsapp")
 AUTH_DIR = os.path.join(STATE, "auth")
 
-PHONE_TOOLS = ("web_search", "read_url", "browser", "remember", "use_skill", "search_chats", "delegate", "make_skill",
-               "todo", "run_code", "computer")
+PHONE_TOOLS = ("web_search", "read_url", "browser", "remember", "remind", "use_skill", "search_chats", "delegate", "make_skill",
+               "todo", "run_code", "computer", "draw")
 ASK_MINUTES = 10                 # how long a yes/always/no question waits for a reply
 PAIR_MINUTES = 10
 STEPS = 16
@@ -58,8 +62,6 @@ SHELL_JOIN = tgbot.SHELL_JOIN
 # can deliver a message again after a reboot, and a replayed "shut down" that
 # ran with no question switched the laptop off again on every boot.
 POWER_CMD = re.compile(r"\b(?:poweroff|power-off|shutdown|reboot|halt|kexec|suspend|hibernate|hybrid-sleep)\b", re.I)
-POWER_ASK = {"sleep": "☾ *Put the computer to sleep?*", "reboot": "↻ *Restart the computer?*",
-             "poweroff": "⏻ *Shut the computer down?*"}
 
 
 def power_action(cmd):
@@ -72,30 +74,23 @@ def power_action(cmd):
     return "reboot" if w in ("reboot", "kexec") else "sleep" if w in ("suspend", "hibernate", "hybrid-sleep") \
         else "poweroff"
 
-HELP = ("I'm your AGX on WhatsApp. Ask me anything: I search the web, read pages, use the browser on your computer "
-        "(I ask before I click or type), remember what you tell me and use your skills.\n\n"
-        "⚡ *!command* runs a shell command instantly (no AI): *!uptime*, *!systemctl poweroff* · "
-        "▶ send code in a ``` block (or */py*, */java*, */c*, */cpp*, */js*, */go*, */rs* + code) and I run it in a "
-        "sandbox and reply with the output; add a line *input:* after it for what the program reads · "
-        "quick words with no AI: *lock*, *shutdown*, *reboot*, *sleep*, *vol 40*, *mute*, *pause*, *next*, "
-        "*brightness 60*, *battery*, *ip*, *wifi* (shut down, restart and sleep always ask first) · "
-        "/status a quick laptop health card (battery, disk, RAM, temp) · /log what your phone ran here · "
-        "/alerts on|off (I warn you about low "
-        "battery / full disk) · "
-        "📷 send a photo to ask about it · /shot a picture of your desktop · /img <prompt> draws a picture · "
-        "/get <path> sends you a file from the computer · /routines · /run <routine> · /new starts a fresh chat · /stop")
+HELP = """*I'm your AGX.* Text me like a person: ask anything, or tell me what to do on your laptop.
 
-COMMANDS_NOTE = ("You are answering on the user's phone, over WhatsApp. run_command runs on their own computer "
-                 "(Linux, Arch + Hyprland), in their home folder, and the user replies yes to each command before it "
-                 "runs. Use it when they ask for something done on the computer (its status, apps, files, settings). "
-                 "Power actions use systemd and need no password: shut down with `systemctl poweroff`, restart with "
-                 "`systemctl reboot`, sleep with `systemctl suspend`, lock with `hyprlock` or `loginctl lock-session`. "
-                 "`sudo` does NOT work here (it cannot prompt for a password), so never use sudo or plain `shutdown`; "
-                 "prefer a command that needs no root. For a screenshot, the volume, brightness, locking, music or how the "
-                 "computer is doing, use the computer tool (it sends the picture itself) rather than a command. "
-                 "Run exactly what the task needs, one step at a time, never anything "
-                 "destructive they did not ask for, and nothing interactive (commands get no keyboard). Then say "
-                 "briefly what happened, with the relevant output.")
+*Done at once, no AI*
+lock · battery · status · vol 40 · mute · brightness 60 · pause · next · wifi · ip
+shutdown · restart · sleep, also "in 10 min" _(I ask first)_
+!uptime runs that command
+
+*Send me*
+a photo, with a question about it
+code in a ``` block, and I run it and send the output (add a line *input:* for what it reads)
+
+*And*
+/shot your screen · /img a fox in snow · /get ~/Downloads/report.pdf
+/routines · /run <routine> · /log what ran here · /alerts on|off
+/new fresh chat · /stop"""
+
+COMMANDS_OFF = "🔒 Commands are off, so I can't do that. Turn them on with */commands on*."
 
 
 STATUS_SCRIPT = r"""
@@ -427,6 +422,7 @@ class Bridge:
         self.me = None
         self.ready = threading.Event()
         self.alive = threading.Event()
+        self.sent = threading.Event()            # a message has gone out since this was last cleared
         self.loggedout = False                   # WhatsApp said the saved login is dead
 
     def start(self):
@@ -455,7 +451,15 @@ class Bridge:
                     self.me = ev.get("me")
                     _save_me(self.me)
                     self.ready.set()
-                    _set_state("online", qr=None)
+                    _set_state("online", qr=None, note="")
+                elif t == "closed":
+                    self.ready.clear()
+                    if STATE_INFO["state"] == "pairing" and ev.get("code") != 515:
+                        STATE_INFO["qr"] = None          # that code no longer works; the next one is on its way
+                    else:
+                        _set_state("connecting", qr=None, note=CLOSED.get(ev.get("code"), "The connection dropped; making it again."))
+                elif t == "sent":
+                    self.sent.set()
                 elif t == "qr":
                     _set_state("pairing", qr=ev.get("matrix"))
                 elif t == "loggedout":
@@ -466,9 +470,9 @@ class Bridge:
                         self.on_message(ev)
                     except Exception:
                         pass
-                elif t == "late":
+                elif t in ("late", "unreadable"):
                     try:
-                        on_late(ev)
+                        (on_late if t == "late" else on_unreadable)(ev)
                     except Exception:
                         pass
         finally:
@@ -487,20 +491,57 @@ class Bridge:
 
     def stop(self):
         self.op({"op": "quit"})
+        _leave(self.proc)
+
+
+def _leave(proc):
+    """Let a helper that was asked to quit finish. It first saves the keys its messages were read with: cut off half way, the
+    next messages cannot be read."""
+    for give_up in (None, "terminate", "kill"):
         try:
-            self.proc.terminate()
-        except Exception:
-            pass
+            if give_up:
+                getattr(proc, give_up)()
+            proc.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+        except Exception:                        # never started
+            return
 
 
 # ------------------------------------------------------------------ sending
+_BLOCK = re.compile(r"(```.*?(?:```|\Z))", re.S)
+_CODE = re.compile(r"(`[^`\n]+`)")
+_TABLE = re.compile(r"(?:^[ \t]*\|.*\|[ \t]*(?:\n|\Z)){2,}", re.M)
+
+
+def _rows(m):
+    """A Markdown table as lines: WhatsApp has no tables."""
+    rows = [[c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", re.sub(r"^\||\|$", "", line.strip()))] for line in m[0].splitlines()]
+    rows = [r for r in rows if not all(re.fullmatch(r":?-+:?", c) for c in r)]
+    head, body = rows[0], rows[1:]
+    if not body:
+        return " · ".join(head) + "\n"
+    names = [n + ": " for n in head[1:]] if len(head) > 2 else [""] * len(head)
+    return "".join(f"• *{r[0].strip('*')}*: " + " · ".join(n + c for n, c in zip(names, r[1:]) if c) + "\n" for r in body)
+
+
 def wa_format(md):
-    """AGX answers are Markdown; WhatsApp wants *bold* and _italic_. Convert the
-    few things that differ and leave the rest (it reads fine as plain text)."""
-    s = md or ""
-    s = re.sub(r"\*\*(.+?)\*\*", r"*\1*", s, flags=re.S)       # **bold** -> *bold*
-    s = re.sub(r"(?m)^#{1,6}\s*(.+?)\s*$", r"*\1*", s)         # headings -> bold line
-    return s
+    """AGX writes Markdown; WhatsApp wants *bold*, has no headings, tables or named links, and shows the rest as it is. Code
+    is left alone, only without the language after its fence, which WhatsApp would print."""
+    out = []
+    for i, block in enumerate(_BLOCK.split(md or "")):
+        if i % 2:
+            out.append(re.sub(r"^```[\w+#.-]+\n", "```\n", block))
+            continue
+        for j, part in enumerate(_CODE.split(_TABLE.sub(_rows, block))):
+            if j % 2 == 0:
+                part = re.sub(r"!?\[([^\]\n]*)\]\((https?://[^)\s]+)\)", lambda m: m[2] if m[1] in ("", m[2]) else f"{m[1]}: {m[2]}", part)
+                part = re.sub(r"\*\*(.+?)\*\*", r"*\1*", part, flags=re.S)
+                part = re.sub(r"~~(.+?)~~", r"~\1~", part)
+                part = re.sub(r"(?m)^#{1,6}\s*(.+?)\s*$", lambda m: f"*{m[1].strip('*')}*", part)
+            out.append(part)
+    return "".join(out)
 
 
 def send_text(jid, md):
@@ -509,6 +550,15 @@ def send_text(jid, md):
     text = wa_format(md).strip() or "…"
     for chunk in _split(text, 4000):
         BRIDGE.op({"op": "send", "to": jid, "text": chunk})
+
+
+def send_first(jid, text, wait=4):
+    """Send something and give it time to leave, before the computer goes down."""
+    if BRIDGE is not None:
+        BRIDGE.sent.clear()
+    send_text(jid, text)
+    if BRIDGE is not None:
+        BRIDGE.sent.wait(wait)
 
 
 def send_image(jid, path, caption=""):
@@ -544,16 +594,22 @@ def _data_url(path, limit=8 * 1024 * 1024):
 
 
 def _split(text, limit):
-    out, cur = [], ""
+    """Pieces of at most `limit` characters, cut between lines. A cut inside a code block closes it, and opens it again."""
+    out, cur, code = [], "", False
     for line in text.split("\n"):
-        while len(line) > limit:                               # a single very long line
-            out.append(line[:limit])
-            line = line[limit:]
-        if len(cur) + len(line) + 1 > limit:
-            out.append(cur)
-            cur = line
+        fence = line.count("```") % 2 == 1
+        room = limit - (4 if code or fence else 0)
+        while len(line) > room - 4:                            # a single very long line
+            if cur and cur != "```":
+                out.append(cur + ("\n```" if code else ""))
+            out.append(("```\n" if code else "") + line[:room - 4] + ("\n```" if code else ""))
+            line, cur = line[room - 4:], "```" if code else ""
+        if len(cur) + len(line) + 1 > room:
+            out.append(cur + ("\n```" if code else ""))
+            cur = ("```\n" if code else "") + line
         else:
             cur = (cur + "\n" + line) if cur else line
+        code ^= fence
     if cur:
         out.append(cur)
     return out or [""]
@@ -571,9 +627,11 @@ def presence(jid, state="composing"):
 
 
 # ------------------------------------------------------------------ answers (no buttons on WhatsApp)
-_YES = {"y", "yes", "yeah", "yep", "ok", "okay", "sure", "go", "run", "confirm", "do", "👍", "✅", "1"}
+_YES = {"y", "yes", "yess", "yeah", "yea", "ya", "yep", "yup", "ok", "okay", "k", "sure", "go", "run", "confirm", "do", "seri", "aama",
+        "👍", "✅", "1"}
 _ALWAYS = {"a", "always", "trust", "whitelist", "2"}
-_NO = {"n", "no", "nope", "cancel", "stop", "abort", "never", "dont", "don't", "✖", "❌", "3"}
+_NO = {"n", "no", "nope", "nah", "not", "cancel", "stop", "abort", "never", "dont", "don't", "leave", "venda", "vendam", "✖", "❌", "3"}
+_FILL = {"it", "that", "this", "now", "then", "please", "pls", "plz", "ahead", "for", "me", "da", "man", "dude", "machi", "allow"}
 
 
 SHOT_INTENT = re.compile(r"screen\s*shot|scrn\s*shot|\bss\b|"
@@ -589,16 +647,15 @@ def wants_shot(text):
 
 
 def answer_word(raw):
-    """Map a free-text reply to 'y' / 'a' / 'n', or '' if it is neither."""
-    r = (raw or "").strip().lower()
-    for bucket, code in ((_ALWAYS, "a"), (_YES, "y"), (_NO, "n")):
-        if r in bucket:
-            return code
-    tok = r.split()[0] if r.split() else ""
-    for bucket, code in ((_ALWAYS, "a"), (_YES, "y"), (_NO, "n")):
-        if tok in bucket:
-            return code
-    return ""
+    """A reply to a question as 'y' / 'a' / 'n', or '' when it is something else. A no anywhere wins, and only a reply that is
+    nothing but a yes counts as one: "ok now show me the weather" must not start the command that was asked about."""
+    words = re.findall(r"[^\s,.!?]+", re.sub("[\U0001F3FB-\U0001F3FF\uFE0F]", "", (raw or "").lower().replace("\u2019", "'")))
+    if len(words) <= 5 and any(w in _NO for w in words):
+        return "n"
+    said = [w for w in words if w not in _FILL and not re.fullmatch("bro+", w)]
+    if not said or not all(w in _YES or w in _ALWAYS for w in said):
+        return ""
+    return "a" if any(w in _ALWAYS for w in said) else "y"
 
 
 # ------------------------------------------------------------------ fast paths (no AI)
@@ -708,49 +765,6 @@ def format_run(r, lang, secs, had_input=False):
     return msg
 
 
-# Plain words that mean one well-known action on the computer: done with no
-# model round-trip. Matched against the WHOLE message, so a sentence that only
-# mentions one of them still goes to the assistant.
-_PC = r"(?:\s+(?:the\s+|my\s+)?(?:pc|laptop|computer|system|machine|screen))?"
-QUICK = [
-    (rf"lock{_PC}|lock\s*screen", "loginctl lock-session", "🔒 Locked."),
-    (rf"(?:shut\s*down|power\s*off|turn\s*off){_PC}", "systemctl poweroff", "⏻ Shutting down. Bye!"),
-    (rf"(?:restart|reboot){_PC}", "systemctl reboot", "↻ Restarting…"),
-    (rf"(?:sleep|suspend){_PC}", "systemctl suspend", "☾ Going to sleep."),
-    (r"vol(?:ume)?\s*(\d{1,3})\s*%?", lambda m: f"wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ {min(int(m[1]), 100)}%",
-     lambda m: f"🔊 Volume {min(int(m[1]), 100)}%."),
-    (r"vol(?:ume)?\s*up|louder", "wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 10%+", "🔊 Louder."),
-    (r"vol(?:ume)?\s*down|quieter|softer", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 10%-", "🔉 Quieter."),
-    (r"(?:un)?mute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", "🔇 Mute toggled."),
-    (r"(?:play|pause|resume|play\s*pause)(?:\s+(?:the\s+)?(?:music|song|track|video))?", "playerctl play-pause",
-     "⏯ Play/pause."),
-    (r"(?:next|skip)(?:\s+(?:song|track))?", "playerctl next", "⏭ Next."),
-    (r"(?:prev|previous)(?:\s+(?:song|track))?", "playerctl previous", "⏮ Previous."),
-    (r"bright(?:ness)?\s*(\d{1,3})\s*%?", lambda m: f"brightnessctl -q set {max(min(int(m[1]), 100), 1)}%",
-     lambda m: f"☀️ Brightness {max(min(int(m[1]), 100), 1)}%."),
-    (r"bright(?:ness)?\s*up|brighter", "brightnessctl -q set +10%", "☀️ Brighter."),
-    (r"bright(?:ness)?\s*down|dimmer", "brightnessctl -q set 10%-", "🌙 Dimmer."),
-    (r"(?:my\s+)?ip(?:\s+address)?", "ip -brief -4 addr show up | grep -v '^lo'", "🌐 Addresses:"),
-    (r"wi-?fi", "nmcli -t -f active,ssid,signal dev wifi list --rescan no | grep '^yes' | cut -d: -f2- | sed 's/:/ · signal /'",
-     "📶 Wi-Fi:"),
-    (r"battery|bat|status|health|system|sys", "status", ""),
-]
-
-
-def quick_intent(text):
-    """('status',) or (command, confirmation) for a plain-words action, else None."""
-    t = re.sub(r"[\s.!?]+$", "", (text or "").strip().lower())
-    t = re.sub(r"^(?:please\s+|pls\s+|plz\s+|hey\s+agx[,\s]+|agx[,\s]+)", "", t)
-    t = re.sub(r"\s+(?:please|pls|plz|now)$", "", t)
-    for pat, cmd, done in QUICK:
-        m = re.fullmatch(pat, t)
-        if m:
-            if cmd == "status":
-                return ("status",)
-            return (cmd(m) if callable(cmd) else cmd, done(m) if callable(done) else done)
-    return None
-
-
 # ------------------------------------------------------------------ one chat
 CHATS = {}                       # jid -> Chat
 
@@ -811,8 +825,11 @@ class Chat:
         if kind in ("run_command", "computer"):
             ok, how = self._allow(kind, args)
             if kind == "computer":
-                act = args.get("action")
-                log_activity(POWER_WORDS.get(act, act), ok, how, "power")
+                act, after = args.get("action"), int(args.get("after") or 0)
+                log_activity(POWER_WORDS.get(act, act) + (f" at {clock(after)}" if after else ""), ok, how,
+                             "power" if act in phone.POWER else "command")
+                if ok and act in phone.BYE and not after:       # said now: in a moment there is nobody left to say it
+                    send_first(self.jid, phone.BYE[act])
             else:
                 cmd = (args.get("command") or "").strip()
                 log_activity(cmd, ok, how, "power" if power_action(cmd) else "command")
@@ -829,19 +846,18 @@ class Chat:
 
     def _allow(self, kind, args):
         """(allowed, why) for a command or a power action."""
+        if kind == "computer" and args.get("action") == "lock":
+            return True, "locking is always fine"
         if not commands_on():
             return False, "commands off"
-        if kind == "computer" and args.get("shown"):      # desktop input: all of it, this once
-            from agx_env.platforms import desktop_guard
-            ans = self.ask(f"{desktop_guard.question(args)}\n```{args['shown']}```\nreply: *yes* / *no*")
-            return ans == "y", ("yes" if ans == "y" else "no answer" if not ans else "no")
-        if kind == "computer":                            # sleep / restart / shut down: always asked
-            q = POWER_ASK.get(args.get("action"), "Go ahead?")
-            return self._said(self.ask(q + "\nreply: *yes* / *no*"))
+        if kind == "computer":                            # power, and input on the desktop: always asked, this once
+            q = phone.desktop_question(args) if args.get("shown") else phone.power_question(args)
+            ans = self.ask(q + "\nreply: *yes* / *no*")
+            return (False, "“always” is not a yes to this") if ans == "a" else self._said(ans)
         cmd = (args.get("command") or "").strip()
         power = power_action(cmd)
         if power:                                         # asked even with auto-run on, never "always"
-            return self._said(self.ask(f"{POWER_ASK[power]}\n```{cmd[:3000]}```\nreply: *yes* / *no*"))
+            return self._said(self.ask(f"{phone.power_question({'action': power})}\n```{cmd[:3000]}```\nreply: *yes* / *no*"))
         if autorun_on():                                  # the user turned confirmations off
             return True, "auto-run"
         prog = os.path.basename((cmd.split() or [""])[0])
@@ -863,7 +879,7 @@ class Chat:
         import agent
         d = load().get("chats", {}).get(self.jid) or {}
         c = agent.get_chat(d["id"]) if d.get("id") else None
-        return c or {"id": time.strftime("%Y%m%d-%H%M%S") + "-wa", "log": [], "source": "whatsapp"}
+        return c if phone.fresh(c) else {"id": time.strftime("%Y%m%d-%H%M%S") + "-wa", "log": [], "source": "whatsapp"}
 
     def _keep(self, c):
         import agent
@@ -885,7 +901,7 @@ class Chat:
             try:
                 self.handle(msg)
             except Exception as e:                  # one bad message never stops the chat
-                send_text(self.jid, f"Something went wrong: {str(e)[:300]}")
+                send_text(self.jid, f"⚠️ Something went wrong: {str(e)[:300]}")
             finally:
                 self.busy = False
 
@@ -945,8 +961,8 @@ class Chat:
                 return send_text(self.jid, "💻 Commands are *on* — I can run things on your computer"
                                  + (" with no confirmation (auto-run is on)." if autorun_on()
                                     else ", each one confirmed.") + "\nTurn off any time with */commands off*.")
-            return send_text(self.jid, "🔒 Commands are *off* — I won't run anything on your computer now. "
-                                       "Turn back on with */commands on*.")
+            return send_text(self.jid, "🔒 Commands are *off* — I won't run commands or turn the computer off. Locking, "
+                                       "sound, brightness and music still work. Turn back on with */commands on*.")
         if cmd == "/autorun":
             a = arg.strip().lower()
             if a in ("on", "yes", "1", "true"):
@@ -976,9 +992,9 @@ class Chat:
             req = code_request(text)                  # code to run: straight to the sandbox, no AI
             if req:
                 return self.run_snippet(*req)
-            q = quick_intent(text)                    # "lock", "vol 40", "battery": no AI either
-            if q:
-                return self.status_report() if q[0] == "status" else self.run_quick(*q)
+            q = phone.quick(text)                     # "lock", "vol 40", "battery": no AI either
+            if q and self.quick(q, text):
+                return
         # the model takes a few seconds: react 👀 at once so you know it arrived
         react(self.jid, msg.get("id"), "👀", msg.get("fromMe", True))
         try:
@@ -991,9 +1007,12 @@ class Chat:
         — the fast path. Still goes through the same gate (commands on, and the
         yes/no unless auto-run is on)."""
         if not commands_on():
-            return send_text(self.jid, "🔒 Commands are off. Turn on with */commands on*.")
+            return send_text(self.jid, COMMANDS_OFF)
         if not cmd:
             return send_text(self.jid, "Give a command, e.g. *!uptime*")
+        q = phone.plain_power(cmd)                     # "!hyprlock", "!shutdown +10": the computer's own controls
+        if q:
+            return self.quick(q, "!" + cmd)
         r = _gated_command(cmd, self.approve)          # central policy + the same yes/no, audited
         if r.get("refused"):
             return send_text(self.jid, r["refused"])
@@ -1010,21 +1029,42 @@ class Chat:
         r = agent.run_code(lang, code, stdin)
         send_text(self.jid, format_run(r, lang, time.time() - t0, bool(stdin)))
 
-    def run_quick(self, cmd, done):
-        """A plain-words action ("lock", "vol 40"): one known command, same gate
-        as !command, then a short confirmation instead of a model's answer."""
+    def quick(self, q, text=""):
+        """A plain-words action ("lock", "vol 40"), done with no model. Turning the computer off follows the commands switch
+        and always asks; the rest is harmless and just happens. False: a model should take the message after all. `text` is
+        what was said, to keep in the chat."""
+        op = q["op"]
+        if op == "card":
+            self.status_report()
+        elif op in phone.POWER:
+            said = self.power(op, q.get("after"))
+        else:
+            said = phone.act(q, "wabot")
+            if said is None:
+                return False
+            if op not in ("say", "read", "ip"):
+                what = q.get("value", q.get("step", f"in {q['after']} min" if q.get("after") else None))
+                log_activity(op + (f" {what}" if what is not None else ""), not said.startswith("⚠️"), "plain words", "control")
+            send_text(self.jid, said)
+        if text and op != "card":
+            phone.keep_quick(self._record, self._keep, text, said)
+        return True
+
+    def power(self, op, after=None):
+        """Sleep, restart or shut down, now or in `after` minutes, after a yes. Returns what was said."""
+        import agent
         if not commands_on():
-            return send_text(self.jid, f"🔒 Commands are off, so I can't do that. Turn on with */commands on*.")
-        r = _gated_command(cmd, self.approve, timeout=20)
-        if r.get("refused"):
-            return send_text(self.jid, "Okay, didn't do it." if r.get("declined") else r["refused"])
-        out = (r.get("stdout") or "").strip()
-        if r.get("exit") not in (0, None) or r.get("error"):
-            return send_text(self.jid, f"⚠️ That didn't work (exit {r.get('exit')}).\n```\n{out[:1500] or r.get('error', '')}\n```")
-        send_text(self.jid, done + (f"\n```\n{out[:3000]}\n```" if out else ""))
+            said = COMMANDS_OFF
+        else:
+            r = agent.run_tool("computer", {"action": op, **({"after": after} if after else {})}, approve=self.approve, ctx={"actor": "wabot"})
+            if not r.get("error") and not after:
+                return phone.BYE[op]                       # sent before it happened
+            said = (phone.planned_text(phone.POWER[op], r) if not r.get("error") else
+                    "Okay, didn't do it." if "did not approve" in r["error"] else f"⚠️ That didn't work: {r['error'][:300]}")
+        send_text(self.jid, said)
+        return said
 
     def reply(self, text, image=None):
-        import agent
         c = self._record()
         c["log"].append({"role": "user", "content": text or "What's in this picture?", "kind": "text",
                          "at": time.strftime("%H:%M")})
@@ -1034,7 +1074,8 @@ class Chat:
                "trace": [t for m in c["log"] if m.get("tools") for t in m["tools"] if isinstance(t, str)][-30:]}
         done = threading.Event()
         threading.Thread(target=self._busy, args=(done,), daemon=True).start()
-        out, used, model, error = "", [], "", ""
+        pieces, used, model, error, note = [""], [], "", "", ""
+        tools = phone_tools()
         try:
             if image:                                     # a photo: straight to a vision model
                 import workspace
@@ -1042,29 +1083,30 @@ class Chat:
                 if not data_url:
                     done.set()
                     return send_text(self.jid, "I couldn't read that image (PNG/JPEG/WebP/GIF, 8 MB max).")
+                msgs.insert(0, {"role": "system", "content": phone.brief("WhatsApp", (), "")})
                 gen = ((k, v) for piece in workspace.chat_stream({"messages": msgs, "image": data_url})
                        for k, v in piece.items())
             else:
-                if commands_on():
-                    msgs.insert(0, {"role": "system", "content": COMMANDS_NOTE})
-                gen = agent.run(msgs, tools=phone_tools(), ctx=ctx, max_steps=STEPS, approve=self.approve,
-                                cwd=os.path.expanduser("~"), quick=True)
+                gen = phone.run(msgs, tools=tools, ctx=ctx, max_steps=STEPS, approve=self.approve, cwd=os.path.expanduser("~"),
+                                system=phone.brief("WhatsApp", tools, "send */commands on*"))
             for kind, val in gen:
                 if self.stop.is_set():
                     error = "stopped"
                     break
                 if kind == "delta":
-                    out += val
+                    pieces[-1] += val
                 elif kind == "model":
                     model = val
+                elif kind in ("tool", "again"):
+                    pieces.append("")
                 elif kind == "tool_done":
-                    used.append(val["summary"])
-                    shot = (val.get("result") or {}).get("screenshot") if val["name"] in ("browser", "computer") else None
-                    if shot:
-                        try:
-                            send_image(self.jid, shot, (val["result"].get("title") or "")[:200])
-                        except Exception:
-                            pass
+                    used.append(val)
+                    res = val.get("result") or {}
+                    pic = (res.get("screenshot") or res.get("picture")) if val["name"] in phone.PICTURES else None
+                    if pic:
+                        send_image(self.jid, pic, (res.get("title") or "")[:200])
+                elif kind == "note":
+                    note = f"\n\n_{val}_"
                 elif kind == "error":
                     error = str(val)
         finally:
@@ -1074,11 +1116,12 @@ class Chat:
                     os.unlink(image)                      # the downloaded photo was only needed for this reply
                 except OSError:
                     pass
-        if used:
-            out = out.rstrip() + "\n\n" + "_" + " · ".join(used[:6]) + ("…" if len(used) > 6 else "") + "_"
-        send_text(self.jid, out.strip() or f"No answer just now ({error or 'every model was busy'}). Try again.")
-        c["log"].append({"role": "assistant", "content": out.strip() or error, "kind": "text", "model": model,
-                         "err": bool(error and not out.strip()), "tools": used or None})
+        out = phone.answer(pieces)
+        if error != "stopped":                            # /stop was answered already
+            send_text(self.jid, (out + note + phone.did(used)) if out else
+                      f"No answer just now ({error or 'every model was busy'}). Try again.")
+        c["log"].append({"role": "assistant", "content": out or error, "kind": "text", "model": model,
+                         "err": bool(error and not out), "tools": [t["summary"] for t in used] or None})
         c["todo"] = ctx.get("todo") or None
         self._keep(c)
 
@@ -1091,7 +1134,7 @@ class Chat:
             done.set()
         if err:
             return send_text(self.jid, f"No picture: {err}")
-        send_image(self.jid, path, "your desktop")
+        send_image(self.jid, path, "the screen is locked" if screen_locked() else "your desktop")
 
     def status_report(self):
         """/status: a quick laptop health card — no AI, read-only."""
@@ -1124,7 +1167,7 @@ class Chat:
         done = threading.Event()
         threading.Thread(target=self._busy, args=(done,), daemon=True).start()
         try:
-            meta = images.generate(prompt[:2000], source="whatsapp")
+            meta = images.generate(prompt[:2000], engine="quick", source="whatsapp")
         except images.ImageError as e:
             return send_text(self.jid, f"Could not draw it: {e}")
         finally:
@@ -1149,57 +1192,6 @@ class Chat:
         except (OSError, TypeError):
             report = "It finished, but there is no report."
         send_text(self.jid, report[:12000])
-
-
-def browser_question(args):
-    verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick", "press": "press a key on",
-            "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
-    q = f"🌐 May I {verb} {args.get('element') or 'the page'} on {args.get('site') or 'this site'}?"
-    said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
-    return q + (f"\n\n“{said}”" + (" ⏎" if args.get("submit") else "") if said else "")
-
-
-def routines_text():
-    import routines as R
-    recs = R.list_all()
-    if not recs:
-        return 'No routines yet. Add one in the web app or with agx routine add name "every day at 8am" "what to do".'
-    lines = []
-    for r in recs:
-        when = ("off" if not r.get("enabled", True) else
-                time.strftime("next %a %H:%M", time.localtime(r["next_run"])) if r.get("next_run") else "on demand")
-        lines.append(f"• *{r['name']}* · {R.describe(r['schedule'])} · {when}"
-                     + (f" · last {r['last_status']}" if r.get("last_status") else ""))
-    return "\n".join(lines) + "\n\n/run <name> runs one now."
-
-
-def _display_env():
-    """An environment a screenshot tool can use even when the background service
-    did not inherit the graphical session: point it at the user's Wayland (and
-    X11) display by finding the socket under the runtime dir."""
-    env = dict(os.environ)
-    if sys.platform != "linux":
-        return env
-    uid = os.getuid() if hasattr(os, "getuid") else 0
-    xdg = env.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
-    env["XDG_RUNTIME_DIR"] = xdg
-    if not env.get("WAYLAND_DISPLAY"):
-        try:
-            socks = sorted(n for n in os.listdir(xdg) if n.startswith("wayland-") and not n.endswith(".lock"))
-            if socks:
-                env["WAYLAND_DISPLAY"] = socks[0]
-        except OSError:
-            pass
-    env.setdefault("DISPLAY", ":0")
-    if not env.get("HYPRLAND_INSTANCE_SIGNATURE"):           # so hyprctl works from the service too
-        try:
-            base = os.path.join(xdg, "hypr")
-            live = [d for d in os.listdir(base) if os.path.exists(os.path.join(base, d, ".socket.sock"))]
-            if live:
-                env["HYPRLAND_INSTANCE_SIGNATURE"] = max(live, key=lambda d: os.path.getmtime(os.path.join(base, d)))
-        except OSError:
-            pass
-    return env
 
 
 def _screens_off(env):
@@ -1240,7 +1232,7 @@ def desktop_screenshot():
         if ok_cap and os.path.exists(out) and os.path.getsize(out) > 0:
             return out, None
         return None, backend
-    env = _display_env()
+    env = session_env()
     asleep = _screens_off(env)
     if asleep:                                    # wake the screen for the picture, put it back after
         subprocess.run(["hyprctl", "dispatch", "dpms", "on"], capture_output=True, timeout=5, env=env)
@@ -1288,17 +1280,46 @@ def self_ids():
     return ids
 
 
-def on_late(ev):
-    """A message that reached us 10 min - 6 h after you sent it (WhatsApp
-    resent it, or AGX was reconnecting). Never run it late: say so instead."""
-    if not ev.get("from") or not is_owner(ev):
+_late, _told = {}, {}            # chat -> late messages to mention together; chat -> when it heard about an unreadable one
+
+
+def _say_late(jid, rows):
+    if not rows:
         return
-    mins = max(1, int(ev.get("age") or 0) // 60)
-    when = f"{mins} min" if mins < 90 else f"{mins // 60} h"
-    preview = (ev.get("text") or "").strip().replace("\n", " ")
-    preview = preview[:60] + ("…" if len(preview) > 60 else "")
-    send_text(ev["from"], f"⏳ This reached me {when} late, so I didn't act on it:\n“{preview}”\nSend it again if you "
-                          "still want it.")
+    said = []
+    for ev in rows[:5]:
+        mins = max(1, int(ev.get("age") or 0) // 60)
+        text = " ".join((ev.get("text") or "").split())
+        said.append(f"“{text[:60]}{'…' if len(text) > 60 else ''}” ({f'{mins} min' if mins < 90 else f'{mins // 60} h'} late)")
+    send_text(jid, "⏳ " + ("This reached me late, so I didn't act on it:\n" if len(rows) == 1 else
+                           f"{len(rows)} messages reached me late, so I didn't act on them:\n") + "\n".join(said)
+              + ("\n…" if len(rows) > 5 else "") + "\nSend it again if you still want it.")
+
+
+def on_late(ev):
+    """A message that reached us 10 min - 6 h after you sent it (WhatsApp resent it, or the laptop was off). Never run it
+    late: say so instead. After a night away many come at once, and are mentioned in one go."""
+    jid = ev.get("from")
+    if not jid or not is_owner(ev):
+        return
+    if jid in _late:
+        return _late[jid].append(ev)
+    _late[jid] = []
+    _say_late(jid, [ev])
+    t = threading.Timer(4, lambda: _say_late(jid, _late.pop(jid, [])))
+    t.daemon = True
+    t.start()
+
+
+def on_unreadable(ev):
+    """A message of yours that could not be decrypted, and the phone sent no readable copy. Say so (now and then, not each
+    time): from your side it looks as if AGX ignored you."""
+    STATE_INFO["unread"], STATE_INFO["unread_at"] = STATE_INFO.get("unread", 0) + 1, time.time()
+    jid = ev.get("from")
+    if not jid or not is_owner(ev) or time.time() - _told.get(jid, 0) < 600:
+        return
+    _told[jid] = time.time()
+    send_text(jid, "⚠️ I got a message from you that I couldn't read, and your phone didn't send it again. Please send it once more.")
 
 
 def dispatch(ev):
@@ -1320,12 +1341,18 @@ def dispatch(ev):
         return
     chat = CHATS.get(jid) or CHATS.setdefault(jid, Chat(jid))
     if chat.awaiting is not None:                 # a yes/always/no is pending: this is the answer
-        return chat.deliver_answer(text)
+        other = ev.get("image") or text[:1] in ("/", "!") or len(text.split()) > 2 or phone.quick(text)
+        if answer_word(text) or text.lower() == "/stop" or not other:
+            return chat.deliver_answer(text)
+        chat.deliver_answer("no")                 # you asked for something else instead
     cmd = text.split(" ")[0].lower()
-    if cmd == "/stop":
+    if cmd == "/stop" or (chat.busy and text.lower().strip(" .!") in ("stop", "stop it", "cancel")):
         chat.stop.set()
         return send_text(jid, "Stopped." if chat.busy else "Nothing is running.")
     if chat.busy:
+        q = None if ev.get("image") else phone.quick(text)
+        if q and q["op"] not in phone.POWER:      # "lock" does not wait for a long answer to end
+            return threading.Thread(target=chat.quick, args=(q,), daemon=True).start()
         send_text(jid, "Still on your last message; this one is next.")
     chat.inbox.put({"text": text, "image": ev.get("image"), "id": ev.get("id"), "fromMe": ev.get("fromMe", True)})
 
@@ -1337,7 +1364,10 @@ def dispatch(ev):
 #   pairing    showing a QR, waiting for the scan (STATE_INFO["qr"] = module rows)
 #   connecting starting / reconnecting with the saved login
 #   online     connected and answering
-STATE_INFO = {"state": "off", "qr": None, "since": 0, "note": ""}
+STATE_INFO = {"state": "off", "qr": None, "since": 0, "note": "", "unread": 0, "unread_at": 0}
+# Why WhatsApp closed the connection, where that says more than "it dropped".
+CLOSED = {515: "Finishing the link.", 440: "Something else uses this WhatsApp link (another AGX?). Trying again in a minute.",
+          405: "WhatsApp wants a newer version; looking it up."}
 PAIR_REQUEST = threading.Event()   # the web app asked for a QR
 PAIR_CANCEL = threading.Event()
 BACKOFF_MAX = 300                  # seconds between restarts when the helper keeps dying
@@ -1370,7 +1400,7 @@ def _tell_unlinked():
     msg = "WhatsApp unlinked AGX. Open the AGX web app → Phone to scan a new QR (or run agx whatsapp pair)."
     try:
         subprocess.Popen(["notify-send", "-a", "AGX", "AGX · WhatsApp", msg], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, env=_display_env())
+                         stderr=subprocess.DEVNULL, env=session_env())
     except OSError:
         pass
     try:
@@ -1526,6 +1556,7 @@ def status():
     return {"deps": deps_ready(), "linked": linked(), "me": d.get("me"), "commands": commands_on(),
             "autorun": autorun_on(), "alerts": alerts_on(), "state": STATE_INFO["state"],
             "since": STATE_INFO["since"], "note": STATE_INFO.get("note", ""), "qr": STATE_INFO.get("qr"),
+            "unread": STATE_INFO["unread"] if time.time() - STATE_INFO["unread_at"] < 86400 else 0,
             "unlinked_at": d.get("unlinked_at"),
             "paired": [{"jid": k, **v} for k, v in d.get("allowed", {}).items()],
             "pairing": bool(d.get("code") and time.time() < d.get("until", 0))}
@@ -1587,11 +1618,7 @@ def pair_interactive(timeout=180):
             proc.stdin.flush()
         except Exception:
             pass
-        try:
-            proc.terminate()
-            proc.wait(timeout=5)
-        except Exception:
-            pass
+        _leave(proc)
     return result
 
 
