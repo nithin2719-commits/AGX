@@ -1359,8 +1359,13 @@ class Solve:
                 self.note(me, f"A standard attack on the target gave something ({how}): {text[:600]}")
 
     def solve(self):
+        from agx_env.platforms import sandbox
         run = self.run
         self.bb.mode, self.bb.phase = "auto", "TRIAGE"
+        why = sandbox.problem()
+        if why:                                            # nothing of a challenge runs outside one, so there is nothing to try
+            self.log(f"no sandbox, and without one nothing of a challenge is run. {why[0].upper() + why[1:]}")
+            return run.finish(None)
         self.wake()
         old = list(self.bb.wrong)                          # "wrong flag, keep going" starts here again
         self.judge.wrong.update(old)

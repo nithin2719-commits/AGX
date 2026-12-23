@@ -897,9 +897,11 @@ def run_code(body):
 def assistant_state(body):
     A = _agent()
     import crews, mcpclient
+    from agx_env.platforms import sandbox
+    why = sandbox.problem()
     return {"ok": True, "memory": A.memory(), "search": A.search_backend(),
             "skills": [{"name": k, "description": v["description"]} for k, v in A.skills().items()],
-            "tools": bool(A.tool_models()), "sandbox": bool(__import__("shutil").which("bwrap")),
+            "tools": bool(A.tool_models()), "sandbox": not why, "no_sandbox": why,
             "mcp_catalog": mcpclient.catalog(), "mcp_installed": list(mcpclient.load()),
             "crews": crews.crew_status()}
 

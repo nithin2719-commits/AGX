@@ -1473,6 +1473,11 @@ def run_code(language, code, stdin=""):
                 "sandboxed": False,
             }
         return {"error": "bubblewrap (bwrap) is not installed, so code is not run", "sandboxed": False}
+    if has_bwrap:
+        from agx_env.platforms import sandbox
+        why = sandbox.problem()
+        if why:
+            return {"error": f"code is not run, because there is no sandbox for it. {why[0].upper() + why[1:]}", "sandboxed": False}
 
     src, build, run = LANGS[lang]
     if is_win and lang == "python" and not shutil.which("python3") and shutil.which("python"):

@@ -151,15 +151,61 @@ def build_bwrap_argv(
     return args
 
 
+UBUNTU_ALLOW = ("sudo apt install apparmor-profiles && sudo install -m 644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "
+                "/etc/apparmor.d/ && sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict")
+_STARTED = False
+
+
+def _ubuntu_forbids() -> bool:
+    try:
+        with open("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", encoding="ascii") as fh:
+            return fh.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def _in_container() -> bool:
+    return any(map(os.path.exists, ("/.dockerenv", "/run/.containerenv")))
+
+
+def problem() -> str:
+    """Why no sandbox can be started here and what to do about it, or "" when one can. An installed bubblewrap is not
+    enough: Ubuntu 24.04 and newer forbid it until it is allowed, and so do most containers."""
+    global _STARTED
+    if _STARTED:
+        return ""
+    if not sys.platform.startswith("linux"):
+        return "sandboxes need Linux"
+    if not shutil.which("bwrap"):
+        return "install the package bubblewrap"
+    try:
+        r = subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "--proc", "/proc", "true"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=10)
+        _STARTED = r.returncode == 0
+        said = r.stderr.strip()[-300:]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        said = str(e)
+    if _STARTED:
+        return ""
+    if _ubuntu_forbids():
+        return "Ubuntu does not let bubblewrap start one until you allow it, once: " + UBUNTU_ALLOW
+    if _in_container():
+        return ("this container may not start one. Run it with --security-opt seccomp=unconfined --security-opt unmask=ALL (podman), "
+                "or --security-opt seccomp=unconfined --security-opt systempaths=unconfined (docker)")
+    return f"bubblewrap cannot start one: {said or 'no reason given'}"
+
+
 def sandbox_capabilities() -> dict[str, Any]:
     """Report actual available command sandboxing mechanisms honestly."""
-    has_bwrap = bool(sys.platform.startswith("linux") and shutil.which("bwrap"))
+    why = problem()
+    has_bwrap = not why
     has_docker = bool(shutil.which("docker"))
     return {
         "os_namespace_sandbox": has_bwrap,
         "container_sandbox": has_docker,
         "backend": "bwrap" if has_bwrap else ("tempdir_unsandboxed" if sys.platform == "win32" else "process_group"),
         "bwrap_path": shutil.which("bwrap") or "",
+        "problem": why,
         "docker_path": shutil.which("docker") or "",
     }
 

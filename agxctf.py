@@ -298,7 +298,13 @@ def demo(agx):
 
     import ctfagent
     import ctfengine
-    con, tmp = agx.con, tempfile.mkdtemp(prefix="agx-demo-")
+    from agx_env.platforms import sandbox
+    con, why = agx.con, sandbox.problem()
+    if why:
+        con.print("\n  [warn]The solver runs everything in a sandbox, and none can be started here.[/warn]")
+        con.print(f"  {_esc(why[0].upper() + why[1:])}\n", highlight=False)
+        return 1
+    tmp = tempfile.mkdtemp(prefix="agx-demo-")
     flag, key = f"flag{{{secrets.token_hex(2)}_no_model_needed}}", secrets.token_bytes(secrets.choice((5, 6, 7, 8, 9)))
     text = (STORY + flag).encode()
     path = os.path.join(tmp, "locked.txt")
@@ -307,16 +313,12 @@ def demo(agx):
     con.print("\n  [acc]⚑[/acc] A challenge, made just now: a text was scrambled with a secret key of unknown length.")
     con.print(f"    [dim]{open(path, encoding='utf-8').read()[:72]}…[/dim]")
     con.print("    [mute]AGX gets only the scrambled text. It uses no model for this and no internet.[/mute]\n")
-    t0, said = time.time(), []
-
-    def say(t):
-        said.append(str(t))
-        con.print(f"    [dim]{_esc(' '.join(str(t).split())[:150])}[/dim]")
+    t0 = time.time()
     try:
         run = ctfengine.CTFRun("demo", category="crypto", name="agx demo", description="A text was encrypted. Find the flag in it.",
                                files=[path], flag_regex="", run_dir=os.path.join(tmp, "run"))
         run.ingest()
-        solve = ctfagent.Solve(run, local=True, lanes=1, verbose=say)
+        solve = ctfagent.Solve(run, local=True, lanes=1, verbose=lambda t: con.print(f"    [dim]{_esc(' '.join(str(t).split())[:150])}[/dim]"))
         solve.quick()
         good = solve.flag == flag
     except Exception as e:
@@ -329,14 +331,7 @@ def demo(agx):
         con.print("\n  [mute]Next: a free key ([/mute][fg]agx key nvidia[/fg][mute]) for challenges that need thinking, then[/mute] "
                   "[fg]agx ctf \"the challenge text\" file[/fg]\n")
         return 0
-    if any("bwrap: " in t for t in said) and any(map(os.path.exists, ("/.dockerenv", "/run/.containerenv"))):
-        con.print("  [warn]This container may not start the solver's sandbox. Start it with[/warn]\n"
-                  "    podman run --security-opt seccomp=unconfined --security-opt unmask=ALL ...\n"
-                  "    docker run --security-opt seccomp=unconfined --security-opt systempaths=unconfined ...", highlight=False)
-    elif not shutil.which("bwrap"):
-        con.print("  [warn]it needs bubblewrap for its sandbox: install the package named bubblewrap[/warn]")
-    else:
-        con.print("  [warn]no flag this time. `agx diagnose` shows what is missing.[/warn]")
+    con.print("  [warn]no flag this time. `agx diagnose` shows what is missing.[/warn]")
     return 1
 
 

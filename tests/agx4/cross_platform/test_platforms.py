@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -79,6 +80,23 @@ class TestCrossPlatformAdapters(unittest.TestCase):
 
             caps = sandbox.sandbox_capabilities()
             self.assertIn("os_namespace_sandbox", caps)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "bubblewrap exists only on Linux")
+    def test_a_sandbox_that_may_not_start_says_what_to_do(self):
+        """Installed is not enough: Ubuntu 24.04 answered exactly this, and so do most containers."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "bwrap"), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\necho 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted' >&2\nexit 1\n")
+            os.chmod(os.path.join(tmp, "bwrap"), 0o755)
+            with mock.patch.dict(os.environ, {"PATH": tmp + ":/usr/bin:/bin"}), mock.patch.object(sandbox, "_STARTED", False):
+                for ubuntu, container, words in ((True, False, sandbox.UBUNTU_ALLOW), (False, True, "seccomp=unconfined"),
+                                                 (False, False, "Failed RTM_NEWADDR")):
+                    with mock.patch.object(sandbox, "_ubuntu_forbids", return_value=ubuntu), \
+                            mock.patch.object(sandbox, "_in_container", return_value=container):
+                        self.assertIn(words, sandbox.problem())
+                        self.assertFalse(sandbox.sandbox_capabilities()["os_namespace_sandbox"])
+            with mock.patch.dict(os.environ, {"PATH": os.path.join(tmp, "empty")}), mock.patch.object(sandbox, "_STARTED", False):
+                self.assertEqual(sandbox.problem(), "install the package bubblewrap")
 
     def test_windows_uia_guards_and_virtual_screen_clamp(self):
         self.assertTrue(windows_uia.is_protected_pid(1234, self_pid=1234))

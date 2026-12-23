@@ -20,6 +20,8 @@ import unittest
 from html import escape as html_escape
 from unittest import mock
 
+from agx_env.platforms import sandbox
+
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 TEST_NET = "203.0.113.1"          # RFC 5737 TEST-NET-3: never routed, so a leak would hang, not succeed
 
@@ -237,7 +239,7 @@ class TestOfflineNetworkBoundary(unittest.TestCase):
         self.assertEqual(spawned, [["npx", "x"]])                                  # online: untouched
 
 
-@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("bwrap"), "LIVE: needs Linux bubblewrap")
+@unittest.skipIf(sandbox.problem(), "LIVE: needs a Linux where bubblewrap may start a sandbox")
 class TestLiveSandboxIsolation(unittest.TestCase):
     """LIVE: a real bwrap sandbox run through agent.run_command(sandbox=True)."""
 

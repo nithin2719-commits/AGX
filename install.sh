@@ -55,6 +55,12 @@ else
   ok "rich, prompt_toolkit and pillow"
 fi
 
+# ---------------------------------------------------------------- sandbox
+if WHY=$(cd "$DIR" && "$RUN" -c 'from agx_env.platforms import sandbox; print(sandbox.problem())' 2>/dev/null); then
+  if [ -z "$WHY" ]; then ok "sandbox for code and CTF challenges (bubblewrap)"
+  else warn "no sandbox yet for code and CTF challenges:"; hint "$WHY"; fi
+fi
+
 # ---------------------------------------------------------------- agx on PATH
 mkdir -p "$HOME/.local/bin"
 chmod +x "$DIR/agx" "$DIR/agx.py" 2>/dev/null || true

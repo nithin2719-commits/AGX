@@ -382,6 +382,18 @@ class Runs(unittest.TestCase):
         self.assertIsNone(rc)
         self.assertIn("tick", box.run(f"cat {log}")[1])
 
+    def test_where_no_sandbox_may_start_nothing_runs_and_the_reason_is_said(self):
+        import agent
+        said, run = [], self.chal()
+        with mock.patch("agx_env.platforms.sandbox.problem", return_value="allow it once: sudo this-and-that"), \
+                mock.patch.object(ctfagent.Solve, "first_look", side_effect=AssertionError("it went on")), \
+                mock.patch.object(ctfagent, "Lane", side_effect=AssertionError("a model was asked")):
+            self.assertFalse(ctfagent.Solve(run, lanes=1, verbose=said.append).solve().get("flag"))
+            code = agent.run_code("python", "print(6 * 7)")
+        self.assertIn("Allow it once: sudo this-and-that", " ".join(map(str, said)))
+        self.assertIn("Allow it once: sudo this-and-that", code["error"])
+        self.assertNotIn("stdout", code)
+
     def test_the_box_starts_where_systemd_does_not_answer_or_is_old(self):
         bin_ = os.path.join(self.tmp.name, "bin")
         os.makedirs(bin_)

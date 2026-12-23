@@ -12,6 +12,7 @@ from unittest import mock
 
 import agent
 import providers
+from agx_env.platforms import sandbox
 
 # Every file the tests write goes through the undo backup: keep those backups
 # in a throwaway folder, never in the real state/undo.
@@ -520,8 +521,8 @@ class TestSystemPrompt(unittest.TestCase):
 # ------------------------------------------------------------------ run_code (requires bwrap)
 
 @unittest.skipUnless(
-    shutil.which("bwrap") and shutil.which("python3"),
-    "bwrap and python3 required",
+    not sandbox.problem() and shutil.which("python3"),
+    "a sandbox and python3 required",
 )
 class TestRunCode(unittest.TestCase):
 

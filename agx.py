@@ -3321,8 +3321,10 @@ def cmd_ctf(be, words, s=None):
         con.print((f"  [ok]✓[/ok] Python for scripts  [dim]{tilde(ctfengine.CTF_VENV)}[/dim]" if ready else "  [warn]·[/warn] no Python for scripts yet")
                   + (f"  [warn]without {', '.join(left)}[/warn]" if ready and left else ""))
         con.print("  [ok]✓[/ok] technique notes" if ctfnotes.folders() else "  [warn]·[/warn] no technique notes yet  [dim]agx ctf notes get[/dim]")
-        boxed = shutil.which("bwrap")
-        con.print("  [ok]✓[/ok] sandbox (bubblewrap)" if boxed else "  [warn]·[/warn] no sandbox: install bubblewrap")
+        from rich.markup import escape
+        from agx_env.platforms import sandbox
+        why = sandbox.problem()
+        con.print(f"  [warn]·[/warn] no sandbox, so nothing can be solved yet: {escape(why)}" if why else "  [ok]✓[/ok] sandbox (bubblewrap)")
         g, short = Table.grid(padding=(0, 2)), False
         for kind, have, gone in ctfagent.tools_here():
             short = short or len(have) * 2 < len(have) + len(gone)

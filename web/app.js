@@ -781,7 +781,7 @@ function renderAssistant() {
   const crews = ASSIST.crews || {};
   setHTML(box, `<p class="hint">In <b>Auto</b> mode the assistant searches the web (${esc(ASSIST.search || 'Wikipedia')}), drives Chrome,
       remembers things, runs non-dangerous commands, and loads skills without asking. Use <b>Shift+Tab</b> (or the header pill) to switch to Ask or Plan.
-      ${ASSIST.sandbox ? '' : '<span class="is-warn">Install bubblewrap to run code.</span>'}</p>
+      ${ASSIST.sandbox ? '' : `<span class="is-warn">Code cannot be run in a sandbox yet: ${esc(ASSIST.no_sandbox || 'install the package bubblewrap')}</span>`}</p>
     <h4 class="as-h">Memory</h4>
     ${(ASSIST.memory || []).length ? `<ol class="mem">${ASSIST.memory.map((m, k) => `<li><span>${esc(m)}</span>
       <button class="ibtn xs" data-do="memForget" data-k="${k + 1}" aria-label="Forget this">${ic('x')}</button></li>`).join('')}</ol>`
