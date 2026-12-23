@@ -654,8 +654,9 @@ class ChatView(UIControl):
         lines = ui.all_lines(width)
         total = len(lines)
         ui.total = total
-        top = max(0, total - height) if ui.top is None else max(0, min(ui.top, max(0, total - height)))
-        if ui.top is not None and top >= total - height:
+        fresh = ui.fresh()                       # the home alone is read from its top, also where it is taller than the window
+        top = (0 if fresh else max(0, total - height)) if ui.top is None else max(0, min(ui.top, max(0, total - height)))
+        if ui.top is not None and top >= total - height and not fresh:
             ui.top = None                       # back at the bottom: follow again
         ui.home_shown = top < ui.home_rows
         ui.view_top, self.lines = top, lines
@@ -1019,13 +1020,22 @@ class TUI:
                 out.append([])
         return out
 
+    def fresh(self):
+        """Only the home is there: nothing newer to follow."""
+        return len(self.items) == 1 and isinstance(self.items[0], Card)
+
     def scroll(self, n):
+        last = max(0, self.total - self.view_h)
+        if self.fresh():
+            self.top = min(last, max(0, (self.top or 0) + n)) or None
+            self.app.invalidate()
+            return
         if self.top is None:
             if n >= 0:
                 return
-            self.top = max(0, self.total - self.view_h)
+            self.top = last
         self.top = max(0, self.top + n)
-        if self.top >= self.total - self.view_h:
+        if self.top >= last:
             self.top = None
         self.app.invalidate()
 

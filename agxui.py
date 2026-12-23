@@ -878,7 +878,7 @@ def home(info, t=None, idle=None, width=100, height=None, light=None):
     if beside:
         head = Table.grid(padding=0)
         head.add_column(width=beside, no_wrap=True)
-        head.add_column(no_wrap=True, overflow="ellipsis")
+        head.add_column(width=cw - beside, no_wrap=True, overflow="ellipsis")      # the words beside it give way, never the logo
         say = Text.assemble((" every free model, images and your crew in one terminal" if width >= 80 else " free models in one terminal", MUTE))
         head.add_row(logo, Group(Text(""), Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}")), say, foot))
         return Group(head, card)

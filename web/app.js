@@ -4199,7 +4199,7 @@ const HM = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
 function deckClock() {
   const now = new Date();
   const hm = now.toLocaleTimeString([], HM), clock = $('#hclock');
-  if (clock.dataset.t && clock.dataset.t !== hm && !STILL && !document.hidden) glitchTime(clock, hm);
+  if (clock.dataset.t && clock.dataset.t !== hm && !STILL && !document.hidden && !$('#boot')) glitchTime(clock, hm);
   else rollText(clock, hm);
   rollText($('#hsec'), String(now.getSeconds()).padStart(2, '0'));
   clock.parentNode.style.setProperty('--s', now.getSeconds());
@@ -5596,14 +5596,14 @@ function bootLeave() {
   BOOT.done = true;
   const ms = BOOT.quick ? 560 : 950;
   if (!STILL && bootPixels(b, ms)) {
-    const digits = VIEW === 'chat' && $('#view-chat').classList.contains('home') ? $$('#hclock .roll') : [], land = ms + (BOOT.quick ? 60 : 180);
+    const digits = VIEW === 'chat' && $('#view-chat').classList.contains('home') && clockSeen() ? $$('#hclock .roll') : [], land = ms + (BOOT.quick ? 60 : 180);
     let gone = ms + 40;
     if (digits.length) {                       // the word's pixels fly to the clock and become the time
       document.body.classList.add('regroup');
       bootAim(digits);
       fxRegroup(digits, (land - 140) / 1000);
       setTimeout(() => document.body.classList.replace('regroup', 'regrouped'), land - 120);
-      gone = land + 320;                       // the pixels stay until the digits under them are solid
+      gone = land + 400;                       // the pixels stay until the digits under them are solid (.45 s from land - 120)
       setTimeout(() => { document.body.classList.remove('regrouped'); wallPlay(); }, land + 700);
     } else fxShatter();
     b.classList.add('leave');
@@ -5615,6 +5615,10 @@ function bootLeave() {
   b.classList.add('out');
   document.body.classList.add('arrive');
   setTimeout(() => { FX.on = false; b.remove(); document.body.classList.remove('arrive'); }, 900);
+}
+function clockSeen() {                       // a very small window may have no room for the time
+  const c = $('#hclock').getBoundingClientRect(), d = $('#view-chat .dock').getBoundingClientRect();
+  return c.width > 0 && c.top >= 0 && c.bottom <= d.top + 2;
 }
 // The ring opens over the clock, not over the middle of the screen (the side panel puts the two apart).
 function bootAim(digits) {
@@ -5693,15 +5697,11 @@ function bootPixels(b, ms) {
 function fxStart(assemble) {
   const b = $('#boot'), cv = $('#bootfx'), ctx = cv && cv.getContext && cv.getContext('2d');
   if (!ctx || STILL || !b) return;
-  const W = innerWidth, H = innerHeight, dpr = fxDpr(W, H);
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-  ctx.scale(dpr, dpr);
-  const r = $('.boot-core').getBoundingClientRect();
-  Object.assign(FX, {on: true, ctx, W, H, cx: r.left + r.width / 2, cy: r.top + r.height / 2, hole: r.width * 0.55,
-    far: Math.hypot(W, H) / 2, t0: performance.now(), last: 0, leave: 0, tones: fxTones(ctx),
-    B: parseFloat(getComputedStyle(b).getPropertyValue('--px')) || 26});
-  FX.dust = Array.from({length: W < 700 ? 36 : 72}, () => fxMote(Math.random() * 1.2));
+  Object.assign(FX, {on: true, ctx, t0: performance.now(), last: 0, leave: 0, tones: fxTones(ctx)});
+  const r = fxFit(cv);
+  FX.dust = Array.from({length: FX.W < 700 ? 36 : 72}, () => fxMote(Math.random() * 1.2));
   if (assemble) { fxWires(r); fxField(r); }
+  addEventListener('resize', fxResize);
   requestAnimationFrame(fxFrame);
   if (!assemble) return;
   BOOT.fx = true;
@@ -5720,6 +5720,41 @@ function fxStart(assemble) {
       setTimeout(() => { decode($('#bootver'), BOOT.ver); decode($('#boothi'), BOOT.hi || ''); }, 260);
     }, Math.max(0, lock));
   });
+}
+// Everything is measured against the window as it is now: its canvas, the ring's middle, the lattice.
+function fxFit(cv) {
+  const W = innerWidth, H = innerHeight, dpr = fxDpr(W, H), core = $('.boot-core'), S = core.offsetWidth;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  FX.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  Object.assign(FX, {W, H, cx: core.offsetLeft + S / 2, cy: core.offsetTop + S / 2, hole: S * 0.55, far: Math.hypot(W, H) / 2,
+    B: parseFloat(getComputedStyle($('#boot')).getPropertyValue('--px')) || 26});
+  return {width: S};
+}
+// A tiling desktop gives a new window its place while the opening already plays. Drawn to the first size, it was stretched:
+// the word's pixels went to the top left corner and built the time there.
+function fxResize() {
+  const cv = $('#bootfx');
+  if (!FX.on || !cv) { removeEventListener('resize', fxResize); return; }
+  const x = FX.cx, y = FX.cy, core = fxFit(cv), t = (performance.now() - FX.t0) / 1000;
+  if (BOOT.done) {                            // on its way out: the rest moves along, and the time is where it is now
+    const to = FX.to && fxSampleText(FX.to), dx = FX.cx - x, dy = FX.cy - y;
+    if (FX.to) bootAim(FX.to);
+    FX.bits.forEach((p, i) => {
+      for (const k of ['x0', 'mx', 'tx']) p[k] += dx;
+      for (const k of ['y0', 'my', 'ty']) p[k] += dy;
+      if (to) { [p.ex, p.ey] = to.pts[i * 7919 % to.pts.length]; p.z1 = to.g; }
+    });
+    FX.wires = []; FX.field = []; FX.dust = [];
+    return;
+  }
+  FX.dust = FX.dust.map(() => fxMote(t + Math.random() * 0.8));
+  if (FX.wires.length) {
+    const at = FX.wires.map(w => w.t);
+    fxWires(core); fxField(core);
+    FX.wires.forEach((w, i) => { w.t = at[i] ?? t; });
+  }
+  const g = FX.bits.length && fxSample();
+  if (g) fxBits(g, FX.bitsAt);
 }
 // The wiring: traces that leave the ring along the lattice, like tracks on a circuit board, a quarter of them for each
 // check. They grow out dim; when that check's real answer lands, a pulse runs down them in its colour and they stay lit.
@@ -5860,7 +5895,7 @@ function fxSample() {                         // the landing spots: one per fill
 }
 function fxBits({pts, g}, at) {               // pixels that fly in from everywhere, left to right
   const xs = pts.map(p => p[0]), x0 = Math.min(...xs), span = Math.max(1, Math.max(...xs) - x0);
-  FX.g = g;
+  FX.g = g; FX.bitsAt = at;
   FX.bits = pts.map(([tx, ty]) => {
     const a = Math.random() * Math.PI * 2, d = FX.hole * 0.9 + Math.random() ** 0.8 * FX.far * 0.75;
     return {tx, ty, sx: fxSnap(FX.cx + Math.cos(a) * d), sy: fxSnap(FX.cy + Math.sin(a) * d * 0.75),
@@ -5878,7 +5913,7 @@ function fxSampleText(els) {
     c.width = Math.ceil(r.width) + pad * 2; c.height = Math.ceil(Math.max(r.height, fs)) + pad * 2;
     x.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; x.fillStyle = '#fff'; x.textAlign = 'center';
     const m = x.measureText('0'), up = m.actualBoundingBoxAscent;
-    x.fillText(el.textContent, c.width / 2, (c.height + up) / 2);
+    x.fillText(($('.keep', el) || el).textContent, c.width / 2, (c.height + up) / 2);      // the digit, not the code a glitch runs over it
     const px = x.getImageData(0, 0, c.width, c.height).data, oy = r.top + r.height / 2 - c.height / 2;
     for (let yy = 0; yy < c.height; yy += g) for (let xx = 0; xx < c.width; xx += g)
       if (px[(yy * c.width + xx) * 4 + 3] > 140) pts.push([r.left - pad + xx + g / 2, oy + yy + g / 2]);
@@ -5892,13 +5927,14 @@ function fxRegroup(digits, secs) {            // every pixel of the word finds a
   if (!FX.bits.length || !to) return fxShatter();
   const now = (performance.now() - FX.t0) / 1000, n = Math.max(FX.bits.length, to.pts.length), src = FX.bits;
   const order = to.pts.map((p, i) => i).sort(() => Math.random() - 0.5);
+  const mid = k => to.pts.reduce((s, p) => s + p[k], 0) / to.pts.length, dx = mid(0) - FX.cx, dy = mid(1) - FX.cy;      // the ring glides over to the time: they go with it
   FX.bits = Array.from({length: n}, (_, i) => {
     const p = src[i % src.length], [ex, ey] = to.pts[order[i % order.length]], x = p.x == null ? p.tx : p.x, y = p.y == null ? p.ty : p.y;
     const a = Math.atan2(y - FX.cy, x - FX.cx) + (Math.random() - 0.5) * 1.6, d = 60 + Math.random() * 190;
-    return {fly: true, x0: x, y0: y, mx: x + Math.cos(a) * d, my: y + Math.sin(a) * d * 0.8, ex, ey, t: now + Math.random() * 0.12,
+    return {fly: true, x0: x, y0: y, mx: x + dx + Math.cos(a) * d, my: y + dy + Math.sin(a) * d * 0.8, ex, ey, t: now + Math.random() * 0.12,
       dur: secs - 0.12 - Math.random() * 0.1, end: now + secs, c: p.c, o: Math.max(0.75, p.o), z0: FX.g || 3, z1: to.g};
   });
-  FX.lockAt = null; FX.hold = secs + 0.5;
+  FX.lockAt = null; FX.hold = secs + 0.5; FX.to = digits;
   $('#boot').classList.add('shatter');
 }
 function fxShatter() {                        // the word breaks back into its pixels, which drift out and fade

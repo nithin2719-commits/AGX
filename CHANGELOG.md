@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **A glitch wears your palette**: the time, the battery, the song and the letters of the opening split into the two colours of the accent you chose (or of the wallpaper), not into a fixed red and blue.
+
+### Fixed
+- **The terminal's home in a small window** starts at its top, with the logo, instead of somewhere in the middle of the card.
+- **The opening keeps to the middle when the window changes size while it plays**, as every new window does on a tiling desktop. The pixels of the word flew to the top left corner and built the time there.
+- **Very small windows**: the opening's ring is not cut off any more, and the time stands over the box instead of behind it.
+- **The Computer page**: a long song title no longer pushes the sound, screen and power controls off the right edge.
+
 ## [4.4.0] - 2026-12-23
 
 ### Security
@@ -31,7 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **The model follows the work.** Auto asked gpt-oss-120b on Groq first for nearly everything. Now a short question goes to Qwen on Groq, maths to gpt-oss-120b, and code, files, security and anything in several steps to Nemotron, which has room for it; "go on" stays with the work before it. Models that are slow at the moment, or too small for the request, go last. The table is in [docs/ASSISTANT.md](docs/ASSISTANT.md#models).
-- **The minute turns with a glitch**: the time splits into red and blue slices while the digits that change run through code; a new hour takes a little longer. With reduced motion it just changes.
+- **The minute turns with a glitch**: the time splits into two coloured slices while the digits that change run through code; a new hour takes a little longer. With reduced motion it just changes.
 - **The readings on the home page are drawn**: battery cells with a charge running through them while it is plugged in, the last processor loads, memory cells, a disk ring, signal bars and a thermometer.
 - **The song that is on** stands over them, with bars that move while it plays; a click pauses it.
 - **The terminal has them too**: the time in big digits that glitch when the minute turns, the battery, the processor and the song, beside

@@ -70,6 +70,24 @@ class App(unittest.TestCase):
         self.type("\x1b[200~short\x1b[201~")
         self.until(lambda: self.ui.ta.text == "short")
 
+    def test_a_home_taller_than_the_window_is_read_from_its_top(self):
+        """It stood somewhere in the middle of the card, without the logo."""
+        ui = self.ui
+        self.stop()                              # or the app draws the same view at its own size in between
+        ui.items = [agxtui.Card({"recent": [], "model": "auto"})]
+        ui.top = None
+        seen = lambda: (ui.view.create_content(44, 8), ui.view_top)[1]
+        self.assertEqual(seen(), 0)
+        self.assertGreater(ui.total, 8)
+        ui.scroll(3)
+        self.assertEqual(seen(), 3)
+        ui.scroll(999)
+        self.assertEqual(seen(), ui.total - 8, "it stays at the end, and does not jump back")
+        ui.scroll(-999)
+        self.assertEqual(seen(), 0)
+        ui.items.append(agxtui.User("hello"))
+        self.assertEqual(seen(), ui.total - 8, "a chat follows its newest line")
+
     def test_ctrl_r_finds_an_earlier_message(self):
         for t in ("draw a red fox", "explain quicksort"):
             self.type(t + "\r")

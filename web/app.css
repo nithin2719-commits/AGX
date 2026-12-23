@@ -780,8 +780,8 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
 /* and for a third of a second the signal slips: two offset copies, cut into slices, before it holds */
 .boot.fx .boot-mark span{position:relative}
 .boot.fx.lock .boot-mark span::before,.boot.fx.lock .boot-mark span::after{content:attr(data-c);position:absolute;inset:0;opacity:0;
-  color:var(--cool);-webkit-text-fill-color:currentColor;mix-blend-mode:screen;animation:bslip .36s .04s steps(1) both}
-.boot.fx.lock .boot-mark span::after{color:var(--hot);animation-name:bslip2}
+  color:var(--gl-b);-webkit-text-fill-color:currentColor;mix-blend-mode:screen;animation:bslip .36s .04s steps(1) both}
+.boot.fx.lock .boot-mark span::after{color:var(--gl-a);animation-name:bslip2}
 @keyframes bslip{0%{opacity:.9;transform:translate(-9px,0);clip-path:inset(8% 0 62% 0)}25%{transform:translate(7px,1px);clip-path:inset(54% 0 18% 0)}
   50%{transform:translate(-5px,-1px);clip-path:inset(30% 0 48% 0)}75%{opacity:.6;transform:translate(3px,0);clip-path:inset(72% 0 6% 0)}100%{opacity:0}}
 @keyframes bslip2{0%{opacity:.7;transform:translate(8px,0);clip-path:inset(48% 0 30% 0)}25%{transform:translate(-6px,0);clip-path:inset(12% 0 70% 0)}
@@ -795,7 +795,7 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
    dissolves block by block from the ring outwards (the same blocks as the dot lattice behind) */
 .boot.leave .boot-core{animation:bcoreout .8s cubic-bezier(.45,0,.2,1) forwards}
 .boot.leave .boot-mark{animation:bmarkout .3s cubic-bezier(.4,0,1,1) forwards}
-.boot.shatter.leave .boot-mark{animation-duration:.12s}
+.boot.shatter.leave .boot-mark{animation:none;opacity:0}      /* its pixels stand exactly on it: both would show the word twice */
 .boot.leave .boot-info{transition:opacity var(--dur-3),transform var(--dur-5) var(--ease-out);opacity:0;transform:translateY(12px)}
 @keyframes bfadein{to{opacity:1}}
 @keyframes bdraw{to{stroke-dashoffset:0}}
@@ -1476,19 +1476,19 @@ kbd{display:inline-grid;place-items:center;min-width:22px;height:20px;padding:0 
 .pc-hud-top{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .pc-orb{width:14px;height:14px;border-radius:50%;background:var(--mute);flex:none;box-shadow:0 0 0 3px var(--s2)}
 .pc-orb.idle{background:var(--ok)}
-.pc-orb.listening{background:var(--info);box-shadow:0 0 12px rgba(96,165,250,.75)}
-.pc-orb.thinking{background:#c084fc;box-shadow:0 0 12px rgba(192,132,252,.7)}
-.pc-orb.speaking{background:#34d399;box-shadow:0 0 14px rgba(52,211,153,.8)}
+.pc-orb.listening{background:var(--acc-3);box-shadow:0 0 12px color-mix(in srgb,var(--acc-3) 75%,transparent)}
+.pc-orb.thinking{background:var(--gl-b);box-shadow:0 0 12px color-mix(in srgb,var(--gl-b) 70%,transparent)}
+.pc-orb.speaking{background:var(--gl-a);box-shadow:0 0 14px color-mix(in srgb,var(--gl-a) 80%,transparent)}
 .pc-orb.error{background:var(--bad)}
 .pc-hud-title{min-width:0;font:600 var(--fs-base)/1.2 var(--text);margin-right:auto}
 .pc-hud-title small{display:block;font:400 var(--fs-sm)/1.3 var(--text);color:var(--mute);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pc-hud-acts{display:flex;gap:6px}
 .pc-hud-chips{display:flex;flex-wrap:wrap;gap:6px}
 .pc-hud-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid var(--line);border-radius:999px;font:500 var(--fs-xs)/1.3 var(--code);color:var(--fg-2)}
-.pc-hud-chip.on{border-color:rgba(96,165,250,.5);color:var(--fg)}
+.pc-hud-chip.on{border-color:color-mix(in srgb,var(--acc) 50%,transparent);color:var(--fg)}
 .pc-hud-traces{display:grid;gap:4px;border-top:1px solid var(--line);padding-top:8px;font:400 var(--fs-xs)/1.4 var(--code);color:var(--mute)}
 .pc-hud-traces div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pc-side{display:grid;gap:14px;position:sticky;top:20px}
+.pc-side{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;position:sticky;top:20px}
 .pc-card{background:var(--s1);border:1px solid var(--line);border-radius:var(--r-xl);padding:14px 16px}
 .pc-slide{display:grid;grid-template-columns:36px minmax(0,1fr) 46px;gap:10px;align-items:center;min-height:48px}
 .pc-slide output{font:500 var(--fs-sm)/1 var(--code);color:var(--fg-2);text-align:right}
@@ -1744,8 +1744,13 @@ body.side-closed .menu{display:none}
    follow it. app.js sets these on <html>; these are the mono defaults. */
 :root{--acc:#f2f2f3;--acc-2:#6a6a74;--acc-3:#c4c4cc;--acc-ink:#000;--tint:#101014;
   --hot:var(--acc);--cool:var(--acc-3);          /* the light on the edges, left and right: the wallpaper's own two colours when it is the accent */
+  /* a glitch splits into the palette's two colours: the same hues, stronger, one bright and one deep. A grey palette stays grey */
+  --gl-a:var(--hot);--gl-b:var(--cool);
   --accent:var(--acc);--accent-ink:var(--acc-ink);--accent-soft:color-mix(in srgb,var(--acc) 13%,transparent);
   --ring:0 0 0 2px color-mix(in srgb,var(--acc) 42%,transparent);accent-color:var(--acc);caret-color:var(--acc);}
+@supports (color:oklch(from red l c h)){
+  :root{--gl-a:oklch(from var(--hot) .76 calc(c * 1.5) h);--gl-b:oklch(from var(--cool) .56 calc(max(0, c - .015) * 3) h)}
+}
 /* --off: what the bar takes on the left. The picture is that much wider on the right, so its middle is the middle of the pane beside the bar */
 .wall{position:fixed;inset:0 calc(-1 * var(--off,0px)) 0 0;z-index:-1;display:none;background:#000 var(--wallimg,none) center/cover no-repeat;transition:right var(--dur-4) var(--ease-out)}
 @media (min-width:700px){body.side-closed{--off:calc(var(--railw) + 2px)}}
@@ -1956,13 +1961,13 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 
 /* the minute turns: red and blue slices of the time jump apart and back (app.js runs the changing digits through code) */
 #hclock{display:inline-block;position:relative}
-.roll>.scram{position:absolute;left:0;right:0;text-align:center;color:color-mix(in srgb,var(--acc) 35%,#fff)}
+.roll>.scram{position:absolute;left:0;right:0;text-align:center;color:color-mix(in srgb,var(--gl-a) 70%,#fff)}
 .roll:has(>.scram){position:relative}
 .roll>.keep{visibility:hidden}
 .glitch #hclock{animation:glitch var(--gl,.95s) steps(1) both}
 .glitch #hclock::before,.glitch #hclock::after{content:attr(data-t);position:absolute;inset:0;pointer-events:none;white-space:nowrap;text-shadow:none;mix-blend-mode:screen}
-.glitch #hclock::before{color:#ff2d55;animation:glitch-a var(--gl,.95s) steps(1) both}
-.glitch #hclock::after{color:#2b7bff;animation:glitch-b var(--gl,.95s) steps(1) both}
+.glitch #hclock::before{color:var(--gl-a);animation:glitch-a var(--gl,.95s) steps(1) both}
+.glitch #hclock::after{color:var(--gl-b);animation:glitch-b var(--gl,.95s) steps(1) both}
 .glitch .deck-line{animation:glitch-l var(--gl,.95s) steps(1) both}
 @keyframes glitch{0%{transform:translate(3px,0) skewX(-5deg)}7%{transform:translate(-6px,1px)}14%{transform:translate(4px,-1px) skewX(8deg);opacity:.72}20%{transform:none;opacity:1}
   34%{transform:translate(-3px,0)}39%{transform:translate(5px,0) skewX(-3deg);opacity:.85}44%{transform:none;opacity:1}68%{transform:translate(2px,0)}72%,100%{transform:none}}
@@ -2113,7 +2118,8 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 
 /* the opening, with more presence: a bigger ring on big screens and the
    check reading out close under it */
-.boot{--S:clamp(196px,36vmin,360px)}
+.boot{--S:min(clamp(196px,36vmin,360px),76vh)}
+@media (max-height:330px){.boot-info{display:none}}
 .boot-info{top:calc(50% + var(--S) / 2 + 24px);gap:24px}
 .boot-log{width:min(calc(var(--S) * 2.3),100%);gap:22px}
 
@@ -2172,7 +2178,7 @@ html[data-look="glass"] .home .deck-song{color:var(--fg-2)}
 .deck-song[data-plays="true"] .eq>i:nth-child(5){animation-duration:.85s;animation-delay:-.35s}
 @keyframes eq{0%{transform:scaleY(.18)}35%{transform:scaleY(.72)}60%{transform:scaleY(.4)}100%{transform:scaleY(1)}}
 :is(.st,.deck-song).zap{animation:zap .5s steps(1)}
-@keyframes zap{0%{transform:translateX(-4px);text-shadow:3px 0 #ff2d55,-3px 0 #2b7bff}25%{transform:translateX(5px) skewX(-10deg);text-shadow:-4px 0 #ff2d55,4px 0 #2b7bff}50%{transform:translateX(-2px);text-shadow:2px 0 #ff2d55,-2px 0 #2b7bff}75%,100%{transform:none;text-shadow:none}}
+@keyframes zap{0%{transform:translateX(-4px);text-shadow:3px 0 var(--gl-a),-3px 0 var(--gl-b)}25%{transform:translateX(5px) skewX(-10deg);text-shadow:-4px 0 var(--gl-a),4px 0 var(--gl-b)}50%{transform:translateX(-2px);text-shadow:2px 0 var(--gl-a),-2px 0 var(--gl-b)}75%,100%{transform:none;text-shadow:none}}
 @media (prefers-reduced-motion:reduce){.deck-stats .st,.deck-stats .c{animation:none}.deck-song[data-plays="true"] .eq>i{animation:none;transform:scaleY(.6)}}
 .deck-stats .st[data-st="warn"]{--mc:var(--warn)}
 .deck-stats .st[data-st="bad"]{--mc:var(--bad)}
@@ -2214,6 +2220,16 @@ html[data-look="glass"] .home .deck-song{color:var(--fg-2)}
 @media (max-height:540px){
   .deck-stats,.deck-recent,.deck-song{display:none}
   .greet.deck{--air:8px}
+}
+/* a tile in the corner of the screen: the time over the box, and nothing cut in half */
+@media (max-height:330px){
+  .greet.deck{--clk:clamp(26px,17vh,52px);--bar:0px;padding-block:0}
+  .greet.deck::before{flex:1 1 0}
+  .deck-top>*:not(.deck-clock){display:none!important}
+  .deck-clock .deck-line{display:none}
+  .greet.deck .deck-clock{padding-bottom:0}
+  #view-chat.home .vbar{position:absolute;left:0;right:0;top:0;z-index:6;border:0;background:none;pointer-events:none}
+  #view-chat.home .vbar>*{pointer-events:auto}
 }
 /* the top bar on the home: a new chat is already open, and the rail has Settings */
 #view-chat.home .vb-new{display:none}

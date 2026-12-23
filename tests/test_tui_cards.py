@@ -165,6 +165,14 @@ class TheTimeAndTheSong(unittest.TestCase):
         self.assertEqual("".join(x for _, x in desk.line(60)), desk.hm, "nothing to read: the time alone")
 
 
+class SmallHome(unittest.TestCase):
+    def test_a_narrow_window_cuts_the_words_beside_the_logo_never_the_logo(self):
+        for w in (40, 44, 52, 60, 80):
+            got = lines(agxui.home({"recent": [], "model": "auto", "cwd": "/a/rather/long/folder/name"}, width=w, height=12), w)
+            self.assertNotIn("…", "".join(ln[:agxui.Logo.SMALL_W + 3] for ln in got[:5]), w)
+            self.assertEqual("".join(got[:5]).count("▀▄ ▄▀"), 1, w)
+
+
 class Light(unittest.TestCase):
     def test_the_boxes_and_the_opening_wear_the_logos_colours(self):
         """White and blue, whatever the wallpaper is: borrowed from it, they were pink beside a blue logo."""

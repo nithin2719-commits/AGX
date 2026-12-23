@@ -195,6 +195,51 @@ class WebApp(DashboardCase):
         pg.evaluate("songRender({title: 'x', artist: '', status: 'Paused'})")
         self.assertEqual(pg.get_attribute("#hsong", "aria-label"), "Play x")
 
+    def test_the_opening_follows_a_window_that_is_resized_while_it_plays(self):
+        """A tiling desktop does that to every new window. The word's pixels went to the top left corner and built the time there."""
+        for size, after in (((753, 391), 300), ((372, 191), 300), ((753, 391), 2700)):
+            with self.subTest(size=size, after=after):
+                pg = self.page(1500, 950)
+                pg.goto(self.url, wait_until="domcontentloaded")
+                pg.wait_for_selector(".boot.go", state="attached")
+                pg.wait_for_timeout(after)
+                pg.set_viewport_size({"width": size[0], "height": size[1]})
+                pg.wait_for_function("BOOT.done && FX.to", timeout=15000)
+                far = pg.evaluate("""() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => {
+                    const a = document.querySelector('#hclock').getBoundingClientRect(), b = FX.bits, mid = k => b.reduce((s, p) => s + p[k], 0) / b.length;
+                    done([Math.abs(mid('ex') - (a.left + a.right) / 2), Math.abs(mid('ey') - (a.top + a.bottom) / 2), FX.W, FX.H, a.bottom - document.querySelector('.dock').getBoundingClientRect().top]);
+                })))""")
+                self.assertLess(max(far[:2]), 14, "the pixels land on the time")
+                self.assertEqual(tuple(far[2:4]), size)
+                self.assertLess(far[4], 2, "the time is over the box, not behind it")
+
+    def test_a_long_song_does_not_push_the_controls_off_the_computer_page(self):
+        pg = self.page(1516, 794, still=True)
+        self.opened(pg, "#/computer")
+        pg.wait_for_selector("#pcmeters > *", timeout=20000)
+        pg.evaluate("document.querySelector('#pcnow').innerHTML = '<b>' + 'A very long song title '.repeat(12) + '</b>'")
+        self.assertLessEqual(pg.evaluate("Math.max(...[...document.querySelectorAll('.pc-side *')].filter(e => !e.closest('#pcnow')).map(e => e.getBoundingClientRect().right))"), 1516)
+
+    def test_the_glitch_wears_the_chosen_palette(self):
+        """It was red and blue whatever colour was chosen."""
+        pg = self.page()
+        pg.goto(self.url, wait_until="domcontentloaded")
+        pg.wait_for_selector("#boot", state="detached", timeout=15000)
+        hue = """k => { const c = document.createElement('canvas').getContext('2d', {willReadFrequently: true}); c.fillStyle = k; c.fillRect(0, 0, 1, 1);
+            const [r, g, b] = c.getImageData(0, 0, 1, 1).data, M = Math.max(r, g, b), d = M - Math.min(r, g, b);
+            return [d, d ? ((M === r ? (g - b) / d + 6 : M === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60) % 360 : 0]; }"""
+        for accent, colour in (("hex", "#7ee0b8"), ("hex", "#ffb86c"), ("hex", "#b4a2ff"), ("term", "#4f8cff"), ("mono", None)):
+            pg.evaluate("([a, c]) => { LOOK.accent = a; if (c) LOOK.hex = c; applyLook(); const h = document.querySelector('#hclock'); h.dataset.t = '00:00'; glitchTime(h, '11:11'); }", [accent, colour])
+            for side in ("::before", "::after"):
+                got = pg.evaluate(hue, pg.evaluate("s => getComputedStyle(document.querySelector('#hclock'), s).color", side))
+                if colour is None:
+                    self.assertLess(got[0], 10, "a grey palette has a grey glitch")
+                else:
+                    want = pg.evaluate(hue, colour)
+                    self.assertGreater(got[0], 60, "strong enough to be seen")
+                    self.assertLess(abs((got[1] - want[1] + 180) % 360 - 180), 32, (colour, side, got, want))
+        self.assertNotRegex(open(os.path.join(ROOT, "web", "app.css"), encoding="utf-8").read(), "ff2d55|2b7bff")
+
     def test_a_bright_wallpaper_darkens_the_panels_and_a_dark_one_does_not(self):
         pg = self.page(still=True)
         self.opened(pg)
