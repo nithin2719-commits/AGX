@@ -60,7 +60,7 @@ The installers above set up the full environment: systemd units or the process l
 
 ```bash
 python -m venv ~/.venvs/agx && . ~/.venvs/agx/bin/activate     # Windows: ~\.venvs\agx\Scripts\Activate.ps1
-pip install ./agx_ai-4.3.0-py3-none-any.whl                     # the file itself: the name "agx" on PyPI is another product
+pip install ./agx_ai-4.4.0-py3-none-any.whl                     # the file itself: the name "agx" on PyPI is another product
 agx --version
 agx up            # starts the dashboard on http://127.0.0.1:8765 (AGX_PORT changes the port)
 agx status

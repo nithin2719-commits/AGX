@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-23
+
 ### Security
 - **The CTF sandbox had two ways out.** A hostile challenge could reach files and keys outside it. Both are closed, no challenge command runs without the sandbox any more, and small files can no longer unpack to gigabytes. Do not open challenges from people you do not trust with 4.3.0 or older.
 - **Code in the assistant's sandbox** no longer inherits AGX's keys through the environment.
@@ -28,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Six more free picture engines** (FLUX.2 dev, Qwen-Image, Z-Image, Stable Diffusion 3.5, Krea, HiDream), none of which needs a key.
 
 ### Changed
+- **The model follows the work.** Auto asked gpt-oss-120b on Groq first for nearly everything. Now a short question goes to Qwen on Groq, maths to gpt-oss-120b, and code, files, security and anything in several steps to Nemotron, which has room for it; "go on" stays with the work before it. Models that are slow at the moment, or too small for the request, go last. The table is in [docs/ASSISTANT.md](docs/ASSISTANT.md#models).
+- **What you type goes into the box**: after Alt+1 to Alt+0 or a click on a button, letters go into the page's own box. No light crosses the page any more when you change it.
 - **The terminal's opening plays in every window.** Below about 37 rows there was only a still "AGX"; now a small logo stands beside the welcome, in the same number of rows. Pixels fly in from the whole screen and become the logo, and one light runs round the card.
 - **The web app's opening hands over cleanly**: the ring carries the pixels to the clock, they stay until the time is solid (it used to blink), nothing is drawn over the greeting, and the page can be used at once. The version stands under the word.
 - **Smaller things on the web**: commands in a tool line read as code with their own icon, and every menu and fold has the same arrow.
@@ -39,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Free models are chosen by what they can do now**: catalogues are read from the providers, models that have disappeared are left out, and the limits each provider reports are respected.
 
 ### Fixed
+- **Messages covered the chat box's own buttons.** On pages with a box at the bottom they appear at the top now, and on a phone they are as wide as they need to be.
+- **NVIDIA's models dropped out on the last step of an answer**, because AGX sent an empty list of tools, which NVIDIA refuses.
 - **A program that prints without end** (a menu whose input is over asks again and again) could use up the memory or the disk: AGX collected all of it, and the CTF solver kept logs of up to 4 GB. It is stopped now, and the model is told what to do instead. Output that is no text no longer breaks running code.
 - **On Ubuntu 24.04 and newer no sandbox may start until it is allowed**, so neither code nor challenges ran, without a word why. The installer, `agx demo`, the solver and the assistant now say so, with the command that allows it.
 - **On Ubuntu 22.04, and wherever systemd does not answer** (WSL, containers), the CTF solver's sandbox ended as soon as it was started. Its memory limit is tried out before it is used now.

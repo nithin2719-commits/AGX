@@ -96,7 +96,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
-VERSION = "4.3.0"
+VERSION = "4.4.0"
 HOME = os.path.dirname(os.path.realpath(__file__))
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
