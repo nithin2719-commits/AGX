@@ -36,7 +36,22 @@ Write them the way you would say them:
 | `weekdays at 9:30` · `weekends at 10` | Monday to Friday · Saturday and Sunday |
 | `every friday at 17:00` · `mon, wed and fri at 7pm` | on those days |
 | `every 2 hours` · `hourly` · `every 45 minutes` | on an interval (15 minutes at least: the free tiers are shared) |
+| `on the 1st at 10am` · `monthly` · `the last day of every month` | every month (in a shorter month, the 31st is its last day) |
+| `tomorrow at 7pm` · `in 2 hours` · `next friday at 5pm` · `on 25 december at 9am` | once, then it switches itself off and keeps its report |
 | `manual` | only when you run it |
+
+`friday at 5pm` means every Friday; write `next friday` or `once friday` for a single one.
+
+## Reminders
+
+Ask the assistant, by typing or by voice, on any surface: "remind me tomorrow at 7pm to call the dentist",
+"remind me every friday to submit the report", "what reminders do I have?", "cancel the dentist one".
+
+A reminder only says its text, so no model is asked. It comes up on the desktop and stays until you dismiss it, and
+goes to your phone if WhatsApp or Telegram is connected. In a reminder `friday at 5pm` is the next Friday, and a bare
+hour is the next one people are up at (`at 5` is 17:00). A one-time reminder is gone once it has been said; one that
+came due while the computer was off is said when it is back, with the time it was due. They are listed with the
+routines, where you can change or delete them.
 
 ## How a run works
 
