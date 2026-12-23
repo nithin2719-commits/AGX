@@ -73,13 +73,6 @@ fi
 
 status working "$TASK"
 
-# Show this agent in the Pixel Agents office. Claude appears on its own via its
-# real transcript; agy needs the bridge. Never allowed to fail the run.
-pixel() { [ "$AGENT" = "claude" ] && return 0
-          bash "$DIR/pixel-bridge.sh" "$1" "$AGENT" "$PROJ" "${2:-}" >/dev/null 2>&1 || true; }
-pixel start
-pixel work "$TASK"
-
 # Pull the shared graph memory (never fatal if Neo4j is down).
 GRAPH="$("$DIR/.venv/bin/python" "$DIR/graph/memory.py" context "$PROJ" 2>/dev/null)"
 
@@ -225,5 +218,4 @@ if [ -n "$(git -C "$PROJ" status --porcelain -- "$MEM/PROGRESS.md" 2>/dev/null)"
   git -C "$PROJ" commit -q -m "Update progress log" -- "$MEM/PROGRESS.md" 2>/dev/null
 fi
 
-pixel stop
 echo "[$(date +%H:%M:%S)] $NAME / $AGENT finished (rc=$RC)"

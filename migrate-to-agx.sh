@@ -10,7 +10,7 @@ NEW="$HOME/AGX"
 [ -e "$NEW" ] && { echo "$NEW already exists - refusing to overwrite"; exit 1; }
 
 echo ">>> stopping services and agents"
-systemctl --user stop agent-dashboard.service agent-pixel.service 2>/dev/null
+systemctl --user stop agent-dashboard.service 2>/dev/null
 bash "$OLD/stop.sh" >/dev/null 2>&1
 
 echo ">>> moving $OLD -> $NEW"
@@ -39,7 +39,7 @@ uv pip install --python "$NEW/.venv/bin/python" -q crewai graphiti-core neo4j op
 echo ">>> reinstalling systemd units"
 cp "$NEW"/systemd/*.service "$NEW"/systemd/*.timer "$HOME/.config/systemd/user/" 2>/dev/null
 systemctl --user daemon-reload
-systemctl --user restart agent-dashboard.service agent-pixel.service 2>/dev/null
+systemctl --user restart agent-dashboard.service 2>/dev/null
 
 echo ">>> leftover references to the old path:"
 grep -rIl "$OLD" "$NEW" --exclude-dir=.venv --exclude-dir=logs --exclude-dir=.git 2>/dev/null \

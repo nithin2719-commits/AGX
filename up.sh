@@ -23,29 +23,14 @@ if ! up http://127.0.0.1:8765/; then
   echo "started dashboard"
 fi
 
-# 3. pixel office
-if ! up http://127.0.0.1:8790/; then
-  setsid nohup pixel-agents --port 8790 \
-    > "$DIR/logs/pixel-agents.log" 2>&1 < /dev/null &
-  echo "started pixel office"
-fi
-
-# give them a moment to bind
+# give it a moment to bind
 for _ in 1 2 3 4 5 6 7 8; do
-  up http://127.0.0.1:8765/ && up http://127.0.0.1:8790/ && break
+  up http://127.0.0.1:8765/ && break
   sleep 1
 done
 
-TOKEN=$(sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
-        "$HOME/.pixel-agents/server.json" 2>/dev/null | head -1)
-
 echo
 echo "  Control panel : http://localhost:8765"
-if [ -n "$TOKEN" ]; then
-  echo "  Pixel office  : http://127.0.0.1:8790/?token=$TOKEN"
-else
-  echo "  Pixel office  : not running"
-fi
 echo "  Graph memory  : http://localhost:7474   (user neo4j; password in state/neo4j.pass)"
 echo
 bash "$DIR/focus.sh"

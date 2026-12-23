@@ -5,8 +5,8 @@ here="$(dirname "$(readlink -f "$0")")"
 
 # up / down / restart are plain systemd calls, answered here so they skip
 # Python's start-up. They cover every enabled agent-* unit: the dashboard (it
-# also runs Telegram, WhatsApp, routines and watchers), Pixel Agents and the
-# agent timers. down also stops an agent that is mid-run.
+# also runs Telegram, WhatsApp, routines and watchers) and the agent timers.
+# down also stops an agent that is mid-run.
 case "$1" in
 up | start | down | stop | restart)
   if [ -t 1 ]; then ok=$'\e[32m' bad=$'\e[31m' dim=$'\e[2m' off=$'\e[0m'; else ok= bad= dim= off=; fi
