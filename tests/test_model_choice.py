@@ -328,7 +328,13 @@ class Lists(Case):
             self.addCleanup(p.stop)
         self.fetches, self.answer, self.go_on = 0, ["new"], threading.Event()
         self.go_on.set()
-        self.addCleanup(self.go_on.set)
+        before = set(threading.enumerate())
+
+        def finish():                                    # a fetch that still runs would write into the folder while it is deleted
+            self.go_on.set()
+            for t in set(threading.enumerate()) - before:
+                t.join(5)
+        self.addCleanup(finish)
 
     def fetch(self, prov, cfg):
         self.fetches += 1
