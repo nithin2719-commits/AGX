@@ -80,6 +80,19 @@ TOOL_MODELS = [
 QUICK_FIRST = [("groq", r"gpt-oss-120b"), ("cerebras", r"gpt-oss-120b"), ("nvidia", r"nemotron-3\.5-super-vl-"),
                ("nvidia", r"nemotron-3\.5-lightning-")]
 
+# Which of them leads for which kind of work, as provider/model patterns (measured 2026-12-23). Groq answers within a second
+# or two but its free tier takes 8,000 tokens a minute, and AGX's instructions are most of that: right for one answer, wrong
+# for work in many steps, which Nemotron leads. The rest of TOOL_MODELS follows in its own order.
+_NEMOTRON = [r"^nvidia/.*nemotron-3\.5-super-vl", r"^nvidia/.*nemotron-3-ultra", r"^kilo/.*nemotron-3\.5-super-vl", r"^kilo/.*nemotron-3-ultra",
+             r"^openrouter/.*nemotron-3\.5-super-vl"]
+WORK_FIRST = {
+    "quick": [r"^groq/qwen", r"^(groq|cerebras)/.*gpt-oss-120b", _NEMOTRON[0], r"nemotron-3\.5-lightning"],
+    "reason": [r"^(groq|cerebras)/.*gpt-oss-120b", r"^nvidia/.*nemotron-3-ultra", *_NEMOTRON],
+    "write": [r"^groq/qwen", *_NEMOTRON],
+    "code": _NEMOTRON, "cyber": _NEMOTRON, "work": _NEMOTRON,
+}
+SMALL_ROOM = {"groq": 8000}          # tokens one request may have on the free tier
+
 
 # ------------------------------------------------------------------ tools: schemas
 def _fn(name, desc, props, required):
@@ -1877,6 +1890,18 @@ def tool_models(quick=False):
     return out
 
 
+def for_work(kind, models, tokens=0):
+    """The same models with the ones that suit this kind of work first. Those that are slow at the moment, and those the
+    request is too long for, go last."""
+    first = WORK_FIRST.get(kind, [])
+
+    def rank(pm):
+        name = "/".join(pm)
+        return (tokens > SMALL_ROOM.get(pm[0], tokens), providers.slow(*pm),
+                next((i for i, pat in enumerate(first) if re.search(pat, name)), len(first)))
+    return sorted(models, key=rank)
+
+
 def next_free():
     """Seconds until the first tool model that rests now is back; None when none is resting."""
     left = []
@@ -1923,7 +1948,7 @@ def worker_models():
     never uses local ones, anything else (auto) tries the cloud tool models and then the local ones;
     AGX_WORKER_MODEL=provider/model puts one choice first."""
     mode = os.environ.get("AGX_WORKER_MODELS", "auto").strip().lower()
-    cloud = [] if mode == "local" else tool_models()
+    cloud = [] if mode == "local" else for_work("code", tool_models())
     local = [] if mode == "cloud" else local_tool_models()
     out = cloud + [pm for pm in local if pm not in cloud]
     want = os.environ.get("AGX_WORKER_MODEL", "").strip()
@@ -2054,7 +2079,7 @@ def _stream_tools_raw(prov, model, messages, tools, idle=60, first_token_timeout
             cb.allow()
         except Exception as e:
             raise ProviderError(str(e))
-    payload = {"model": model, "messages": messages, "tools": tools, "tool_choice": "auto",
+    payload = {"model": model, "messages": messages, **({"tools": tools, "tool_choice": "auto"} if tools else {}),      # NVIDIA refuses an empty list
                "temperature": 0.3, "stream": True, **(extra or {})}
     req = providers._request(providers.PROVIDERS[prov]["url"] + "/chat/completions", payload,
                              providers.key_for(prov), True)
@@ -3072,32 +3097,44 @@ def _now(ctx, tools=()):
     return "<context note=\"from AGX, not typed by the user\">\n" + "\n\n".join(out) + "\n</context>"
 
 
+# What a question is about, told from its words. The first that fits wins.
+_KINDS = [
+    ("cyber", r"\b(ctf|exploit\w*|pwn\w*|payload|reverse[- ]?(engineer\w*|shell)|malware|forensics?|pcap|shellcode|xss|sqli|sql injection|"
+              r"buffer overflow|privilege escalation|nmap|burp|cve-\d+|vulnerab\w+|cipher\w*|decrypt|steg\w*)\b"),
+    ("code", r"```|\b(code|coding|codebase|function|script|bugs?|debug|refactor|implement|compile[rs]?|traceback|stack ?trace|exception|"
+             r"unit ?tests?|pytest|repo(sitory)?|commit|pull request|endpoint|regex|sql|sqlite|html|css|javascript|typescript|python|java|"
+             r"rust|golang|bash|docker\w*|algorithm|[\w-]+\.(py|js|ts|jsx|tsx|java|c|cpp|h|rs|go|sh|html|css|sql|ipynb))\b"
+             r"|\b(build|make|create|write|design|develop|need|want|fix)\b.{0,60}\b(app|web ?(site|page|app)|landing page|game|sim\w{0,4}lat\w+|"
+             r"dashboard|program|bot|extension|cli|tool|interactive)\b"),
+    ("reason", r"\b(prove|proof|derive|derivation|calculate|probability|equation|integral|integrate|differentiate|theorem|solve|puzzle|riddle|"
+               r"how many (ways|integers|numbers)|complexity|logic|maths?|matrix|eigen\w+)\b"),
+    ("work", r"\b(zip|pdf|docx|xlsx|pptx|database|browser|automate|gmail|inbox|click|scroll|chrome|tabs?|research|search|files?|folders?|"
+             r"install|download|review|audit|plan|architect|analy[sz]e|optimi[sz]e|step[- ]by[- ]step|security)\b"),
+    ("write", r"\b(write|rewrite|essay|email|letter|poem|story|summar\w+|translate|paraphrase|proofread|explain|why|how does|compare|"
+              r"describe|notes|caption|blog|speech|design|build)\b"),
+]
+_GO_ON = re.compile(r"^\W*(go on|carry on|continue|keep going|next|yes|yeah|yep|ya|ok(ay)?|sure|do it|go( ahead)?|again|retry|try again|proceed|"
+                    r"fix (it|that|this)|same|more|now)\b", re.I)
+
+
+def kind_of_work(messages, mode=None):
+    """quick, write, reason, code, cyber or work (anything else that takes tools or thought): which models should lead.
+    "go on" and the like are about whatever came before."""
+    kind = "quick"
+    for m in reversed(messages or []):
+        if m.get("role") != "user":
+            continue
+        c = m.get("content")
+        t = (" ".join(p.get("text", "") for p in c if isinstance(p, dict)) if isinstance(c, list) else str(c or "")).strip()
+        kind = next((k for k, pat in _KINDS if re.search(pat, t, re.I | re.S)), "work" if len(t) > 220 or "\n" in t else "quick")
+        if kind != "quick" or len(t.split()) > 6 or not _GO_ON.match(t):
+            break
+    return "work" if mode == "plan" and kind == "quick" else kind
+
+
 def classify_question(messages, mode=None):
     """Decide whether a question needs 'big' reasoning or a 'quick' fast reply."""
-    if mode == "plan":
-        return "big"
-    text = ""
-    for m in reversed(messages or []):
-        if m.get("role") == "user":
-            c = m.get("content")
-            if isinstance(c, list):
-                text = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
-            else:
-                text = str(c or "")
-            break
-    t = text.strip()
-    if len(t) > 220 or "\n" in t or "```" in t:
-        return "big"
-    if re.search(
-        r"\b(explain|why|how does|design|architect|refactor|debug|optimize|compare|"
-        r"analyze|analyse|prove|derive|implement|build|write|fix|review|audit|"
-        r"plan|step[- ]by[- ]step|algorithm|complexity|security|exploit|ctf|reverse|"
-        r"zip|pdf|docx|xlsx|database|sqlite|browser|automate|email|gmail|inbox|"
-        r"click|scroll|website|chrome|tab|tabs)\b",
-        t, re.I,
-    ):
-        return "big"
-    return "quick"
+    return "quick" if kind_of_work(messages, mode) == "quick" else "big"
 
 
 def request_words(messages, last=3):
@@ -3194,8 +3231,13 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
     if newest and (ctx is not None or not system):
         note, said = _now(ctx, names), convo[newest].get("content")
         convo[newest] = dict(convo[newest], content=[{"type": "text", "text": note}, *said] if isinstance(said, list) else f"{note}\n\n{said}")
-    use_quick = (classify_question(messages, mode) == "quick") if quick is None else bool(quick)
-    candidates = list(models) if models else tool_models(use_quick)       # a caller may name the models (workers do)
+    kind = kind_of_work(messages, mode)
+    use_quick = kind == "quick" if quick is None else bool(quick)
+    tokens = (len(json.dumps(schemas)) + sum(len(str(m.get("content"))) for m in convo)) // 4
+
+    def suited():
+        return for_work("quick" if use_quick else "work" if kind == "quick" else kind, tool_models(use_quick), tokens)
+    candidates = list(models) if models else suited()       # a caller may name the models (workers do)
     announced, recent_sigs, lost_its_way = None, [], 0
     gone, patience, was_local = set(), wait or (WAIT_FREE // 3 if use_quick else WAIT_FREE), False
 
@@ -3211,7 +3253,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                           "now: say briefly what is done and what is left, and that I can say 'go on'.)"})
         while True:
             if not candidates and not models:              # all of them failed or are resting: what else is there?
-                candidates += [pm for pm in tool_models(use_quick) if pm not in gone]
+                candidates += [pm for pm in suited() if pm not in gone]
                 back = next_free()
                 if not candidates and back and back < patience:
                     patience -= back + 1

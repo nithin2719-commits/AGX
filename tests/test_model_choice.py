@@ -181,6 +181,51 @@ class PlainChat(Case):
             self.assertEqual(bool(providers.resting("nvidia", "m-nvidia")), rests, n)
 
 
+class KindOfWork(Case):
+    """The model follows the work, not one model for everything."""
+    HAVE = [("groq", "openai/gpt-oss-120b"), ("nvidia", "nvidia/nemotron-3-ultra-550b-a55b"), ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+            ("groq", "qwen/qwen3.8-27b"), ("ovh", "gpt-oss-120b")]
+
+    def kind(self, *said, **kw):
+        return agent.kind_of_work([{"role": "user", "content": t} for t in said], **kw)
+
+    def test_what_a_question_is_about(self):
+        for t, k in (("hi", "quick"), ("what is the capital of France", "quick"), ("lock the screen", "quick"), ("explain how TLS works", "write"),
+                     ("write an email to my teacher", "write"), ("prove that sqrt 2 is irrational", "reason"), ("fix the login bug", "code"),
+                     ("write a python function that sorts", "code"), ("see i need an interactive simaulation of a pendulum", "code"),
+                     ("solve this ctf challenge", "cyber"), ("summarise this pdf", "work"), ("search the news for AI", "work")):
+            self.assertEqual(self.kind(t), k, t)
+
+    def test_go_on_is_about_what_came_before(self):
+        self.assertEqual(self.kind("fix the bug in app.py", "go on"), "code")
+        self.assertEqual(self.kind("fix the bug in app.py", "yes do it", "continue"), "code")
+        self.assertEqual(self.kind("fix the bug in app.py", "what time is it"), "quick")
+        self.assertEqual(self.kind("hello", mode="plan"), "work")
+
+    def first(self, kind, tokens=0):
+        return "/".join(agent.for_work(kind, self.HAVE, tokens)[0])
+
+    def test_each_kind_has_a_model_of_its_own_in_front(self):
+        self.assertEqual(self.first("quick"), "groq/qwen/qwen3.8-27b")
+        self.assertEqual(self.first("reason"), "groq/openai/gpt-oss-120b")
+        for kind in ("code", "cyber", "work"):
+            self.assertEqual(self.first(kind), "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", kind)
+        self.assertEqual(sorted(agent.for_work("code", self.HAVE)), sorted(self.HAVE), "nobody is left out")
+
+    def test_a_long_request_and_a_slow_model_go_to_the_back(self):
+        self.assertTrue(self.first("quick", 9000).startswith("nvidia/"), "Groq's free tier refuses it")
+        providers.note_latency("nvidia", self.HAVE[2][1], 40)
+        self.assertEqual(self.first("code"), "nvidia/nvidia/nemotron-3-ultra-550b-a55b")
+
+    def test_no_empty_list_of_tools_is_sent(self):
+        """NVIDIA answers one with HTTP 400, which cost every answer on the last step its model."""
+        for tools, there in (([], False), ([agent.TOOLS["todo"]], True)):
+            with mock.patch.object(providers, "_request", side_effect=Err("stop")) as req, mock.patch.object(providers, "is_offline", lambda: False):
+                with self.assertRaises(Err):
+                    list(agent._stream_tools_raw("nvidia", "m", [], tools))
+            self.assertEqual(("tools" in req.call_args[0][1], "tool_choice" in req.call_args[0][1]), (there, there))
+
+
 class Assistant(Case):
     """agent.run: with tools."""
 

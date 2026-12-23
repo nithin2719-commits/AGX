@@ -302,12 +302,21 @@ AGX machine, so you can start in one and continue in the other.
 
 ## Models
 
-The assistant needs a model that can call tools. AGX tested the free tiers and
-asks, best first: gpt-oss-120b on Groq or Cerebras, Nemotron 3 Ultra and
-Nemotron 3.5 Super VL on NVIDIA, the same two on Kilo (no key needed), then
-smaller ones on NVIDIA, Groq, OpenRouter and OVHcloud. If one fails or is slow,
-the next answers. Questions with a picture go to a vision model as a plain
-chat.
+The assistant needs a model that can call tools, and it picks one by what you
+ask for:
+
+| Your question | Who leads |
+|---|---|
+| short ("what is my battery?") | Qwen 3.8 27B on Groq: an answer in about a second |
+| explaining, writing, translating | Qwen 3.8 27B on Groq, then Nemotron 3.5 Super VL |
+| maths and logic | gpt-oss-120b on Groq or Cerebras |
+| code, files, the web, security, anything in several steps | Nemotron 3.5 Super VL and Nemotron 3 Ultra, on NVIDIA or Kilo |
+| a picture | a vision model, as a plain chat |
+
+"Go on", "yes" and the like stay with the kind of work before them. If one
+fails, is slow or has reached its limit, the next answers. Groq's free tier
+takes 8,000 tokens a minute, so long conversations go elsewhere. The name of
+the model that answered stands under each answer.
 
 ## Turning it off
 

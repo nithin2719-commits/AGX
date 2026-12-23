@@ -204,6 +204,10 @@ ORDER = {
 - For `small` work, priority shifts to the fastest responding providers (Groq, Cerebras, NVIDIA NIM).
 - For `vision` work, NVIDIA is asked first (about 2 seconds, against 30 for a local vision model) and a model on this computer second. Pick an Ollama model by name to keep a picture here.
 
+### Auto follows the kind of work
+
+On Auto the assistant tells from your words whether a question is short, writing, maths, code, security or other work in several steps, and asks the models that suit it first (`WORK_FIRST` and `kind_of_work` in `agent.py`; the table is in [ASSISTANT.md](ASSISTANT.md#models)). Models that are slow at the moment, and those the request is too long for, go last. Every other model that can use tools is still there to fall back on.
+
 ### Work-specific task recommendations
 
 The `RECOMMEND` registry maps specialized categories of work to tuned model preference lists. When a task is specified, AGX iterates through providers in order, checking whether any available, non-resting model matches the task's `prefer` regex patterns. If a pattern matches, that model is chosen. If no specific pattern matches, routing falls back to the task's base tier.
