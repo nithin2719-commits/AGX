@@ -10,11 +10,11 @@ Engines, tried in this order by "auto" (quality first):
   sd-turbo      Stable Diffusion 3.5 Large Turbo (Stability's Space), ~7 s
   krea          FLUX.1 Krea dev (Space), ~25 s, natural photographic look
   sd35          Stable Diffusion 3.5 Large (Space), ~25 s, good with text
-  flux-dev      FLUX.1 dev on NVIDIA NIM, about 45 s
   hidream       HiDream I1 dev (Space), ~50 s, very detailed
   pollinations  Pollinations, no key at all, a few seconds, lower detail
 Every Space engine is free and keyless, on Hugging Face's daily ZeroGPU quota.
-Pick a quick one by name when speed matters more than detail.
+"quick" tries the fast ones first (a chat is waiting). An engine that is slow does
+not hold things up: the next one starts beside it, and the first picture counts.
 
 Every image is saved in state/images with a JSON sidecar, so the web gallery,
 the agx terminal client and the API all see the same pictures.
@@ -29,7 +29,7 @@ Commands
   images.py make "prompt" [aspect]     draw one, print where it was saved
   images.py list                       the newest images
 """
-import base64, json, os, random, re, sys, time, urllib.error, urllib.parse, urllib.request
+import base64, json, os, queue, random, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 import providers
 from providers import ProviderError
@@ -54,8 +54,6 @@ ENGINES = {
     # the rest from a small monthly credit; the official Space does not.
     "hf-flux": {"label": "FLUX.1 schnell", "note": "Hugging Face Space, ~6 s", "provider": "hf-space",
                 "model": "https://black-forest-labs-flux-1-schnell.hf.space"},
-    "flux-dev": {"label": "FLUX.1 dev", "note": "most detail, ~45 s", "provider": "nvidia",
-                 "model": "black-forest-labs/flux.1-dev"},
     # More free Spaces (Gradio API, ZeroGPU). "args" builds the call's inputs.
     "sd-turbo": {"label": "SD 3.5 Turbo", "note": "fast, ~7 s", "provider": "hf-space",
                  "model": "https://stabilityai-stable-diffusion-3-5-large-turbo.hf.space",
@@ -84,7 +82,12 @@ ENGINES = {
 # Quality first: the two strongest free models, then the quick ones as fallbacks
 # (each Space runs on the same daily ZeroGPU quota, so a busy day falls through).
 AUTO = ["flux2-dev", "qwen-image", "z-image", "flux-fast", "hf-flux", "sd-turbo", "krea", "sd35",
-        "flux-dev", "hidream", "pollinations"]
+        "hidream", "pollinations"]
+# A chat is waiting: the quick ones first.
+QUICK = ["flux-fast", "z-image", "hf-flux", "sd-turbo", "pollinations", "krea", "sd35", "flux2-dev", "qwen-image", "hidream"]
+# (seconds before the next engine starts beside a slow one, seconds until giving up)
+PATIENCE = {"quick": (12, 90), "auto": (45, 240), "named": (100, 240)}
+RETIRED = {"flux-dev": "flux2-dev"}              # NVIDIA switched FLUX.1 dev off on 6 December 2026
 KONTEXT = "https://black-forest-labs-flux-1-kontext-dev.hf.space"     # real edits for remix()
 
 
@@ -168,12 +171,17 @@ def _open(req, timeout):
 
 def _nvidia(model, prompt, w, h, seed):
     body = {"prompt": prompt, "width": w, "height": h, "seed": seed}
-    if "flux.1-dev" in model:
-        body["steps"] = 28
-    req = urllib.request.Request(NV_GENAI + model, data=json.dumps(body).encode(), headers={
-        "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "AGX/1.0",
-        "Authorization": f"Bearer {providers.key_for('nvidia')}"})
-    raw, _ = _open(req, 150)
+    while True:
+        req = urllib.request.Request(NV_GENAI + model, data=json.dumps(body).encode(), headers={
+            "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "AGX/1.0",
+            "Authorization": f"Bearer {providers.key_for('nvidia')}"})
+        try:
+            raw, _ = _open(req, 60)
+            break
+        except ProviderError as e:                   # which fields it takes changes without notice (the seed, once)
+            extra = re.search(r'"extra_forbidden","loc":\["body","(\w+)"\]', str(e))
+            if not extra or extra[1] == "prompt" or body.pop(extra[1], None) is None:
+                raise
     try:
         art = (json.loads(raw).get("artifacts") or [{}])[0]
     except ValueError:
@@ -382,8 +390,8 @@ def generate(prompt, engine="auto", aspect="1:1", seed=None, improve=False, sour
              extra=None):
     """Draw an image and save it. Returns its metadata (url, path, model …).
 
-    engine "auto" tries every ready engine in AUTO order; a named engine is
-    tried first and the others follow if it fails."""
+    engine "auto" tries every ready engine in AUTO order, "quick" the fast ones
+    first; a named engine is tried first and the others follow if it fails."""
     prompt = (prompt or "").strip()
     if not prompt:
         raise ImageError("describe the image first")
@@ -392,31 +400,73 @@ def generate(prompt, engine="auto", aspect="1:1", seed=None, improve=False, sour
     w, h = ASPECTS[aspect]
     seed = int(seed) if str(seed or "").isdigit() else random.randint(1, 2**31 - 1)
     final = enhance(prompt) if improve else prompt
-    order = AUTO if engine in ("", "auto", None) else [engine] + [e for e in AUTO if e != engine]
-    if engine not in ("", "auto", None) and engine not in ENGINES:
+    engine = RETIRED.get(engine, engine) or "auto"
+    if engine not in ("auto", "quick") and engine not in ENGINES:
         raise ImageError(f"unknown engine {engine} (one of {', '.join(ENGINES)})")
-    errors = []
-    for e in order:
-        if not ready(e) or resting(e):
-            continue
+    order = AUTO if engine == "auto" else QUICK if engine == "quick" else [engine] + [e for e in AUTO if e != engine]
+    patience, limit = PATIENCE.get(engine, PATIENCE["named"])
+    waiting, errors, answers, running = [e for e in order if ready(e) and not resting(e)], [], queue.Queue(), 0
+    later, asked = [], []                            # (when to ask it once more, engine); every engine asked, in order
+
+    def draw(e):
         t = time.time()
         try:
-            raw = _draw(e, final, w, h, seed)
-        except ProviderError as err:
-            s = str(err)
-            errors.append(f"{ENGINES[e]['label']}: {s[:140]}")
-            if re.search(r"HTTP (401|402|403|404)\b", s):
-                providers.rest_model("img", e, 3600)
-            elif re.search(r"timed out|unreachable|HTTP (429|5\d\d)\b", s):
-                providers.rest_model("img", e, 300)
+            raw, why = _draw(e, final, w, h, seed), ""
+        except Exception as err:
+            raw, why = None, str(err) if isinstance(err, ProviderError) else f"{type(err).__name__}: {err}"
+            _bench(e, why)
+        answers.put((e, raw, why, round(time.time() - t, 1)))
+
+    end = time.monotonic() + limit
+    while (waiting or running or later) and time.monotonic() < end:
+        if later and not (waiting or running):
+            when, e = later.pop(0)
+            if when >= end:
+                break
+            time.sleep(max(0, when - time.monotonic()))
+            waiting.append(e)
+        if waiting and running < 3:
+            asked.append(waiting.pop(0))
+            threading.Thread(target=draw, args=(asked[-1],), daemon=True).start()
+            running += 1
+        left = max(0.1, end - time.monotonic())
+        try:
+            e, raw, why, secs = answers.get(timeout=min(patience, left) if waiting and running < 3 else left)
+        except queue.Empty:
+            continue                                 # slow: the next one starts beside it, and the first picture counts
+        running -= 1
+        if raw is None:
+            errors.append(f"{ENGINES[e]['label']}: {why[:140]}")
+            again = re.search(r"every (\d+) sec|SERVICE_UNAVAILABLE", why)       # Pollinations: too soon, or busy this second
+            if again and asked.count(e) < 3:
+                later.append((time.monotonic() + int(again[1] or 6), e))
             continue
         return _save(raw, dict(extra or {}, prompt=prompt, final_prompt=final, engine=e,
                                engine_label=ENGINES[e]["label"],
                                model=f"{ENGINES[e]['provider']}/{ENGINES[e]['model']}",
-                               aspect=aspect, seed=seed, seconds=round(time.time() - t, 1),
-                               source=source))
+                               aspect=aspect, seed=seed, seconds=secs, source=source))
+    if running:
+        errors.append(f"no answer in {limit} s from the others")
     raise ImageError("no image engine could draw it (" + ("; ".join(errors[-3:]) or
                      "none is ready: add an NVIDIA key, or check the network") + ")")
+
+
+def _bench(engine, why):
+    """Leave an engine that failed alone for as long as what it said is likely to stay true."""
+    again = re.search(r"every (\d+) sec", why)
+    if again:                                        # Pollinations: one free picture every 45 seconds
+        secs = int(again[1])
+    elif "HTTP 410" in why:
+        secs = 86400                                 # switched off for good
+    elif re.search(r"HTTP (401|402|403|404)\b|space is in error", why):
+        secs = 3600
+    elif why.startswith("refused"):
+        secs = 600                                   # its filter: now and then it refuses everything
+    elif re.search(r"timed out|unreachable|HTTP (429|5\d\d)\b", why):
+        secs = 300
+    else:
+        return
+    providers.rest_model("img", engine, secs)
 
 
 def edit(raw, change, source="web", extra=None):

@@ -186,7 +186,7 @@ Once reloaded, the web application reads the new token into `HDR` and subsequent
 The repository provides quick command-line shortcuts in `agx.py`:
 
 ```bash
-agx up       # starts every enabled agent-* unit: dashboard, Pixel Agents, agent timers
+agx up       # starts every enabled agent-* unit: dashboard and agent timers
 agx down     # stops them all, and any agent that is mid-run
 agx restart  # restarts the services (new code, new keys) and keeps the timers on
 agx web    # Opens http://localhost:8765 in your default browser using xdg-open
@@ -513,7 +513,7 @@ AGX persists configuration, images, logs, and state files across specific direct
 | `state/opencode-chat/` | Directory | Ephemeral, sandboxed scratch directories used to execute OpenCode chat queries. |
 | `settings.json` | File | Persistent UI settings: selected agent models (`model_claude`, `model_agy`), session note (`session_note`), and opencode model preferences (`model_opencode`). |
 | `projects.conf` | File | Paths to registered git repositories managed by the autonomous agent team. |
-| `logs/` | Directory | Agent execution and meeting logs for Claude Code, Antigravity (`agy`), and pixel office. |
+| `logs/` | Directory | Agent execution and meeting logs for Claude Code and Antigravity (`agy`). |
 
 ### Web chats versus terminal chats
 
@@ -604,9 +604,4 @@ To update an existing AGX installation to the latest version:
    systemctl --user restart agent-dashboard.service
    ```
 
-4. If you use the pixel office service, restart it as well:
-   ```bash
-   systemctl --user restart agent-pixel.service
-   ```
-
-5. Perform a hard reload in any open dashboard browser tabs (`Ctrl+Shift+R` or `Cmd+Shift+R`) to load updated static assets (`app.js`, `app.css`).
+4. Perform a hard reload in any open dashboard browser tabs (`Ctrl+Shift+R` or `Cmd+Shift+R`) to load updated static assets (`app.js`, `app.css`).
