@@ -113,4 +113,5 @@ commit `ca483c6`. The code that was measured, by the title of its last commit:
 - second run, servers: "feat(models): free models that need no key (Kilo), for chat, tools and the CTF solver"
 
 Since then the solver learned nothing new about challenges. It finds out before it starts whether a sandbox is possible, tries the
-standard attacks when no model answers, and ends programs that print without end, which had cost it time in some of these runs.
+standard attacks when no model answers, and ends programs that print without end. On network-tools, two of the three models had each
+waited a full minute for one.

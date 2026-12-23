@@ -189,7 +189,8 @@ commit `{head['benchmark'].split()[-1]}`. The code that was measured, by the tit
 - second run, servers: "{MEASURED['servers']}"
 
 Since then the solver learned nothing new about challenges. It finds out before it starts whether a sandbox is possible, tries the
-standard attacks when no model answers, and ends programs that print without end, which had cost it time in some of these runs.
+standard attacks when no model answers, and ends programs that print without end. On network-tools, two of the three models had each
+waited a full minute for one.
 """
     return page, small
 
