@@ -188,8 +188,8 @@ commit `{head['benchmark'].split()[-1]}`. The code that was measured, by the tit
 - second run, files: "{MEASURED['files']}"
 - second run, servers: "{MEASURED['servers']}"
 
-Since then the solver changed only in how it starts: it finds out whether a sandbox is possible, and it tries the standard attacks when
-no model answers.
+Since then the solver learned nothing new about challenges. It finds out before it starts whether a sandbox is possible, tries the
+standard attacks when no model answers, and ends programs that print without end, which had cost it time in some of these runs.
 """
     return page, small
 
