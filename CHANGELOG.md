@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Tools from outside (MCP) are refused when the safety check itself fails.** They were let through. What a tool answers is held back too when it cannot be checked for keys.
 - **Two attachments with the same name** in a CTF challenge no longer overwrite each other.
+- **A challenge's program that prints without end** is always reported as such. Now and then the solver was given the cut-off output without a word of why it ended.
 - A spoken or typed text of many thousand words could keep the voice screen busy for seconds.
 
 ## [4.4.1] - 2026-12-24

@@ -26,6 +26,7 @@ FLOOD = b"\n[ended: it printed more than 64 MB]\n"
 LOGS = {}                    # the logs something may still write to -> whether that was ended
 TALKS = {}
 _LOCK = threading.Lock()
+_CUTTING = threading.Lock()   # the watcher and the command's own end look at the same log
 
 
 def say(**answer):
@@ -79,26 +80,29 @@ def writers(path):
 
 def cut(log):
     """Ends everything that writes to this log when there is too much in it. Whether it was too much."""
-    try:
-        if os.path.getsize(log) <= LOG_MAX:
+    with _CUTTING:                                     # half done it looks like a log that is just not too long
+        if LOGS.get(log) is not False:
+            return bool(LOGS.get(log))
+        try:
+            if os.path.getsize(log) <= LOG_MAX:
+                return False
+            for _ in range(5):
+                mine = writers(log)
+                for pid in mine:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:                    # it has just ended by itself
+                        pass
+                if not mine:
+                    break
+                time.sleep(0.02)
+            os.truncate(log, LOG_MAX)
+            with open(log, "ab") as fh:
+                fh.write(FLOOD)
+            LOGS[log] = True
+            return True
+        except OSError:
             return False
-        for _ in range(5):
-            mine = writers(log)
-            for pid in mine:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:                        # it has just ended by itself
-                    pass
-            if not mine:
-                break
-            time.sleep(0.02)
-        os.truncate(log, LOG_MAX)
-        with open(log, "ab") as fh:
-            fh.write(FLOOD)
-        LOGS[log] = True
-        return True
-    except OSError:
-        return False
 
 
 def watch():
@@ -126,7 +130,7 @@ def run(r):
     known = {s for s, _ in before.values()}               # a loop from earlier has new children all the time
     left = [] if rc is None else [f"{cmd[:120]} (pid {pid})" for pid, (s, cmd) in processes().items()
                                   if pid not in before and s not in known and cmd and not cmd.startswith("bash /work/.logs/")]
-    flood = LOGS[r["log"]] or cut(r["log"])
+    flood = cut(r["log"])
     if flood or not (left or r.get("detach")):
         LOGS.pop(r["log"], None)
     return {"rc": 128 - rc if rc is not None and rc < 0 else rc, "left": left[:6], "flood": flood}

@@ -148,6 +148,36 @@ class Escape(unittest.TestCase):
         s.task = "t"
         return run, s
 
+    def test_a_log_that_is_being_cut_counts_as_too_long(self):
+        """The watcher had cut it to the limit but not yet said so: the command's end saw a log of just the right size."""
+        import threading
+        from unittest import mock
+
+        from ctfkit import box
+        log, half, go, said = os.path.join(self.tmp, "flood.log"), threading.Event(), threading.Event(), []
+        with open(log, "wb") as f:
+            f.write(b"x" * 50)
+        real = os.truncate
+
+        def truncate(path, size):
+            real(path, size)
+            half.set()
+            go.wait(5)
+        with mock.patch.object(box, "LOG_MAX", 10), mock.patch.object(box, "writers", lambda p: []), \
+                mock.patch.dict(box.LOGS, {log: False}), mock.patch.object(box.os, "truncate", truncate):
+            watcher = threading.Thread(target=box.cut, args=(log,))
+            watcher.start()
+            self.assertTrue(half.wait(5))
+            ending = threading.Thread(target=lambda: said.append(box.cut(log)))
+            ending.start()
+            ending.join(0.3)
+            go.set()
+            watcher.join(5)
+            ending.join(5)
+        self.assertEqual(said, [True])
+        with open(log, "rb") as f:
+            self.assertEqual(f.read(), b"x" * 10 + box.FLOOD)
+
     def test_a_program_that_prints_without_end_does_not_fill_the_disk(self):
         """One menu whose input was over wrote 4 GB into its log, and it was in the background, where nobody looked."""
         b, logs = self.box(), os.path.join(self.tmp, "w", ".logs")
