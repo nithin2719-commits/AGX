@@ -558,7 +558,7 @@ bash ~/agx/stop.sh
 
 1. Scans `projects.conf` for all registered projects and checks each project's `.agent-team/status-*.json` files for workers in `"state": "working"`.
 2. Extracts the recorded worker PID, determines the process group ID (`pgid`), and issues `kill -TERM -"$pgid"`. This ensures child processes (such as Claude Code or `agy`) terminate with their parent worker.
-3. Uses `pgrep -f` to find and send `SIGTERM` to any running helper scripts (`run.sh`, `round.sh`, `team.sh`, `meet.sh`).
+3. Uses `pgrep -f` to find and send `SIGTERM` to any running helper scripts (`cycle.sh`, `run.sh`, `round.sh`, `team.sh`, `meet.sh`); with a project's name, only those that work on it.
 4. Waits a 3-second grace period. Any process still active or blocked in a file lock (`flock`) is escalated to `SIGKILL` (`kill -9`).
 
 #### Options
@@ -571,7 +571,7 @@ bash ~/agx/stop.sh
   ```bash
   bash ~/agx/stop.sh --timers
   ```
-  This terminates active workers and disables systemd user timers (`agent-claude.timer`, `agent-agy.timer`, `agent-planner.timer`), preventing future automated cycles from starting.
+  This terminates active workers and turns off the timers that are on (`agent-cycle.timer`, or the ones for each agent), preventing future automated cycles from starting.
 
 #### Stopping the dashboard
 

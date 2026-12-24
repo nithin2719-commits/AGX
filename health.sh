@@ -30,8 +30,10 @@ N=$(grep -cvE '^\s*(#|$)' "$DIR/projects.conf" 2>/dev/null || echo 0)
   || bad "no projects" "bash $DIR/add-project.sh /path/to/project"
 
 echo "  ---"
-for t in agent-dashboard.service \
-         agent-claude.timer agent-agy.timer; do
+# the crew's schedule is one timer for everything (agent-cycle), or one for each agent
+timers=agent-cycle.timer
+systemctl --user is-active -q agent-cycle.timer 2>/dev/null || ! systemctl --user is-enabled -q agent-claude.timer 2>/dev/null || timers="agent-claude.timer agent-agy.timer"
+for t in agent-dashboard.service $timers; do
   s=$(systemctl --user is-active "$t" 2>/dev/null)
   case "$s" in
     active|activating) ok "$t ($s)" ;;

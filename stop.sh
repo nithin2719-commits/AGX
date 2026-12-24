@@ -15,6 +15,12 @@ for a in "$@"; do
   esac
 done
 
+tree() {                  # a process and everything under it
+  local c
+  echo "$1"
+  for c in $(pgrep -P "$1" 2>/dev/null); do tree "$c"; done
+}
+
 killed=0
 # Workers record their PID in each project's status file.
 while IFS= read -r p; do
@@ -27,35 +33,54 @@ while IFS= read -r p; do
     pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$f")
     [ -z "$pid" ] && continue
     kill -0 "$pid" 2>/dev/null || continue
-    # Kill the whole process group so claude/agy children die with the worker.
+    # Kill the whole process group so claude/agy children die with the worker. In a cycle the group is the cycle's own:
+    # to stop one project there, only the worker and what it started, and the cycle goes on with the next project.
     pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
-    if [ -n "$pgid" ]; then kill -TERM -"$pgid" 2>/dev/null; else kill -TERM "$pid" 2>/dev/null; fi
+    if [ -n "$TARGET" ] && [ "$pgid" != "$pid" ]; then kill -TERM $(tree "$pid") 2>/dev/null
+    elif [ -n "$pgid" ]; then kill -TERM -"$pgid" 2>/dev/null; else kill -TERM "$pid" 2>/dev/null; fi
     echo "stopped $(basename "$p") / $(basename "$f" .json | sed 's/^status-//')  (pid $pid)"
     killed=$((killed+1))
   done
 done < "$DIR/projects.conf"
 
-# Anything launched by this system but not recorded (e.g. a round in progress).
-for pat in "$DIR/run.sh" "$DIR/round.sh" "$DIR/team.sh" "$DIR/meet.sh"; do
-  for pid in $(pgrep -f "$pat" 2>/dev/null); do
-    [ "$pid" = "$$" ] && continue
-    kill -TERM "$pid" 2>/dev/null && { echo "stopped $(basename "$pat") (pid $pid)"; killed=$((killed+1)); }
+# Anything launched by this system but not recorded (e.g. a round in progress). For one project: only what runs on it, the
+# others go on. For all: the cycle as well, or it would start on the next project.
+helpers() {
+  local s pid
+  for s in cycle.sh run.sh round.sh team.sh meet.sh; do
+    [ -n "$TARGET" ] && [ "$s" = cycle.sh ] && continue
+    for pid in $(pgrep -f "^([^ ]*/)?bash $DIR/$s( |\$)" 2>/dev/null); do
+      [ "$pid" = "$$" ] && continue
+      if [ -n "$TARGET" ]; then
+        tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | sed 's|/*$||;s|.*/||' | grep -qxF -- "$(basename "$TARGET")" || continue
+      fi
+      echo "$pid $s"
+    done
   done
-done
+}
+while read -r pid s; do
+  kill -TERM "$pid" 2>/dev/null && { echo "stopped $s (pid $pid)"; killed=$((killed+1)); }
+done < <(helpers)
 
 # A worker blocked in flock ignores SIGTERM, so escalate to SIGKILL on anything
 # still alive after a grace period.
 sleep 3
-for pat in "$DIR/run.sh" "$DIR/round.sh" "$DIR/team.sh" "$DIR/meet.sh"; do
-  for pid in $(pgrep -f "$pat" 2>/dev/null); do
-    [ "$pid" = "$$" ] && continue
-    kill -9 "$pid" 2>/dev/null && echo "force-killed $(basename "$pat") (pid $pid)"
-  done
-done
+while read -r pid s; do
+  kill -9 "$pid" 2>/dev/null && echo "force-killed $s (pid $pid)"
+done < <(helpers)
 
 [ "$killed" -eq 0 ] && echo "nothing was running."
 
 if [ "$TIMERS" -eq 1 ]; then
-  systemctl --user disable --now agent-claude.timer agent-agy.timer agent-planner.timer 2>&1 | tail -3
-  echo "timers disabled - re-enable with: systemctl --user enable --now agent-claude.timer agent-agy.timer agent-planner.timer"
+  on=()
+  for t in agent-cycle.timer agent-claude.timer agent-agy.timer agent-planner.timer agent-gemini.timer; do
+    if systemctl --user is-enabled -q "$t" 2>/dev/null || systemctl --user is-active -q "$t" 2>/dev/null; then on+=("$t"); fi
+  done
+  if [ "${#on[@]}" -eq 0 ]; then
+    echo "no timer was on."
+  elif systemctl --user disable --now "${on[@]}" >/dev/null 2>&1; then
+    echo "timers off: ${on[*]} - on again with: systemctl --user enable --now ${on[*]}"
+  else
+    echo "could not turn off: ${on[*]}"
+  fi
 fi
