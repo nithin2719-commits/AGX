@@ -224,7 +224,7 @@ $('.rail [data-nav="chat"]').addEventListener('click', e => {
   const sec = $('.side-sec[data-sec="chats"]'), folded = sec.classList.contains('folded'), here = VIEW === 'chat';
   const open = !here || folded || !sideIsOpen();
   if (folded) DO.fold(sec.querySelector('.fold'));
-  if (here) { e.preventDefault(); setSide(open); }
+  if (here) { e.preventDefault(); setSide(open); if (WIDE.matches) $('#wsq').focus({preventScroll: true}); }
   else addEventListener('hashchange', () => setSide(true), {once: true});           // after the page's own handler, which closes a drawer
 });
 
