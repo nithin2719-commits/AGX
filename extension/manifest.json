@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AGX Browser Control",
-  "version": "0.14.0",
-  "description": "Lets AGX see and control your active Chrome tabs with a live visual cursor.",
+  "version": "4.6.0",
+  "description": "Lets AGX on this computer work in a tab of its own in your Chrome.",
   "permissions": [
     "activeTab",
     "tabs",

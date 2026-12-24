@@ -1,6 +1,6 @@
 // AGX Browser Control — Manifest V3 service worker
-// Polls AGX dashboard (/ext/next) and drives the user's active Chrome tab with
-// visual cursor + numbered [ref] badges + safety checks + minimize/maximize sync.
+// Asks AGX on this computer what to do (/ext/next) and does it in one tab of its own, in the blue "AGX" group: the user can go
+// on using Chrome meanwhile. Pressing Cancel in Chrome's "is debugging this browser" bar stops it.
 
 let connected = false;
 let timer = null;
@@ -8,8 +8,7 @@ let pollBusy = false;
 let pollStartedAt = 0;
 let waitAbort = null;
 let kickPending = false;
-const sessionTabs = new Set();
-const winStates = new Map();
+let build;                                                // AGX says which version of this folder it has: a new one loads itself
 
 function withTimeout(promise, ms, fallback = null) {
   return Promise.race([
@@ -19,28 +18,12 @@ function withTimeout(promise, ms, fallback = null) {
 }
 
 async function getCfg() {
-  const d = await chrome.storage.local.get(['url', 'token', 'enabled', 'autoMode']);
+  const d = await chrome.storage.local.get(['url', 'token', 'enabled']);
   return {
     url: (d.url || 'http://127.0.0.1:8765').replace(/\/+$/, ''),
     token: (d.token || '').trim(),
     enabled: d.enabled !== false,
-    autoMode: d.autoMode !== false,
   };
-}
-
-async function loadSessionTabs() {
-  try {
-    if (!chrome.storage || !chrome.storage.session) return;
-    const d = await chrome.storage.session.get(['agxSessionTabs']);
-    for (const id of d.agxSessionTabs || []) sessionTabs.add(id);
-  } catch {}
-}
-
-async function saveSessionTabs() {
-  try {
-    if (!chrome.storage || !chrome.storage.session) return;
-    await chrome.storage.session.set({agxSessionTabs: [...sessionTabs]});
-  } catch {}
 }
 
 function updateBadge(ok, cfg) {
@@ -55,74 +38,12 @@ function updateBadge(ok, cfg) {
       chrome.action.setBadgeBackgroundColor({color: '#475569'}).catch(() => {});
       return;
     }
-    chrome.action.setBadgeText({text: cfg.autoMode ? 'AUTO' : 'ON'}).catch(() => {});
-    chrome.action.setBadgeBackgroundColor({color: cfg.autoMode ? '#2563eb' : '#0284c7'}).catch(() => {});
+    chrome.action.setBadgeText({text: 'ON'}).catch(() => {});
+    chrome.action.setBadgeBackgroundColor({color: '#2563eb'}).catch(() => {});
   } catch {}
 }
 
-function recordWinState(w) {
-  if (w && w.id != null && w.state && w.state !== 'minimized') {
-    winStates.set(w.id, w.state);
-  }
-}
-
-async function activeTab() {
-  const pickTab = w => (w && w.tabs && (w.tabs.find(t => t.active) || w.tabs[0])) || null;
-  try {
-    const wins = await chrome.windows.getAll({populate: true, windowTypes: ['normal']});
-    for (const w of wins) recordWinState(w);
-    const focused = wins.find(w => w.focused && w.state !== 'minimized');
-    if (focused && pickTab(focused)) return pickTab(focused);
-    const last = await chrome.windows.getLastFocused({populate: true, windowTypes: ['normal']}).catch(() => null);
-    if (last && last.state !== 'minimized' && pickTab(last)) {
-      recordWinState(last);
-      return pickTab(last);
-    }
-    const visSession = wins.find(w => w.state !== 'minimized' && (w.tabs || []).some(t => t.active && sessionTabs.has(t.id)));
-    if (visSession && pickTab(visSession)) return pickTab(visSession);
-    const anyVis = wins.find(w => w.state !== 'minimized' && pickTab(w));
-    if (anyVis) return pickTab(anyVis);
-    const minSession = wins.find(w => (w.tabs || []).some(t => t.active && sessionTabs.has(t.id)));
-    if (minSession && pickTab(minSession)) return pickTab(minSession);
-    if (last && pickTab(last)) return pickTab(last);
-    const anyWin = wins.find(w => pickTab(w));
-    if (anyWin) return pickTab(anyWin);
-  } catch {}
-  const tabs = await chrome.tabs.query({active: true, lastFocusedWindow: true}).catch(() => []);
-  if (tabs && tabs.length) return tabs[0];
-  const all = await chrome.tabs.query({}).catch(() => []);
-  return all[all.length - 1] || null;
-}
-
-async function ensureWindowVisible(tab, opts = {}) {
-  if (!tab || tab.windowId == null) return tab;
-  const focus = opts.focus !== false;
-  const restoreMinimized = opts.restoreMinimized !== false;
-  const w = await chrome.windows.get(tab.windowId).catch(() => null);
-  let settled = false;
-  if (w) {
-    if (w.state !== 'minimized') recordWinState(w);
-    if (w.state === 'minimized' && restoreMinimized) {
-      const targetState = winStates.get(w.id) || 'normal';
-      await chrome.windows.update(w.id, {state: targetState, focused: focus}).catch(() => {});
-      settled = true;
-    } else if (focus && !w.focused) {
-      await chrome.windows.update(w.id, {focused: true}).catch(() => {});
-      await new Promise(r => setTimeout(r, 60));
-    }
-  }
-  if (!tab.active) {
-    await chrome.tabs.update(tab.id, {active: true}).catch(() => {});
-    settled = true;
-  }
-  if (settled) {
-    lastPos.delete(tab.id);
-    await new Promise(r => setTimeout(r, 220));
-  }
-  return (await chrome.tabs.get(tab.id).catch(() => tab)) || tab;
-}
-
-function installAgxVisuals(autoMode, label = '', busy = false) {
+function installAgxVisuals(_auto, label = '', busy = false) {
   if (!document.documentElement) return null;
   const host = document.head || document.documentElement;
   if (!document.getElementById('__agx_style')) {
@@ -180,8 +101,7 @@ function installAgxVisuals(autoMode, label = '', busy = false) {
       + (working
         ? 'background:#38bdf8;box-shadow:0 0 8px #38bdf8;animation:__agx_pulse 0.85s ease-in-out infinite;'
         : 'background:#60a5fa;box-shadow:0 0 6px rgba(96,165,250,.7);');
-    const modeTag = auto ? 'AGX · AUTO' : 'AGX · MANUAL';
-    msg.textContent = txt ? `${modeTag} · ${txt}` : `${modeTag} · Active`;
+    msg.textContent = 'AGX · ' + (txt || 'working in this tab');
   };
 
   const moveCursor = (x, y, opts = {}) => {
@@ -257,7 +177,7 @@ function installAgxVisuals(autoMode, label = '', busy = false) {
   };
 
   window.__agxUI = {setBar, moveCursor, clear};
-  setBar(autoMode, label, busy);
+  setBar(true, label, busy);
 
   if (!window.__agxResizeHook) {
     window.__agxResizeHook = true;
@@ -286,28 +206,34 @@ function clearBarInPage() {
   }
 }
 
-async function pageSnapshot(maxN, autoMode = true) {
-  await new Promise(res => {
-    let settled = false;
-    const fin = () => { if (!settled) { settled = true; res(); } };
-    setTimeout(fin, 45);
-    if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(fin));
-    else fin();
-  });
-  const oldB = document.getElementById('__agx_badges');
-  if (oldB) oldB.remove();
+// ---- in the page ----------------------------------------------------------------------------------
+// Everything that can be used gets a number, and keeps it for as long as the page lives: a number the model read three
+// steps ago still means the same button. Numbers are never given twice in a tab.
+function pageSnapshot(o) {
+  const old = document.getElementById('__agx_badges');
+  if (old) old.remove();
   const sel = 'a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],'
-    + '[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],'
-    + '[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
-  document.querySelectorAll('[data-agx]').forEach(e => e.removeAttribute('data-agx'));
-  const vh = innerHeight, out = [], seen = new Set();
+    + '[role=tab],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=switch],[role=combobox],'
+    + '[role=textbox],[role=searchbox],[role=treeitem],[contenteditable=""],[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"])';
+  const R = window.__agxRefs || (window.__agxRefs = {of: new WeakMap(), el: new Map(), next: 1});
+  R.next = Math.max(R.next, o.start || 1);
   const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const tidy = t => (t || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
   const label = el => {
+    const root = el.getRootNode();
+    const by = el.getAttribute('aria-labelledby');
+    if (by && root.getElementById) { const t = by.split(/\s+/).map(i => root.getElementById(i)).filter(Boolean).map(e => e.innerText).join(' '); if (clean(t)) return t; }
     if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+    if (el.id && root.querySelector) { const l = root.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (l && clean(l.innerText)) return l.innerText; }
+    const wrap = el.closest('label'); if (wrap && clean(wrap.innerText) && el.tagName !== 'BUTTON') return wrap.innerText;
     const tag = el.tagName;
+    if (tag === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type)) return el.value || el.title || el.type;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return el.placeholder || el.title || el.name || '';
     if (tag === 'SELECT') return el.title || el.name || '';
-    return el.innerText || el.value || el.title || '';
+    if (el.isContentEditable) return el.getAttribute('data-placeholder') || el.title || '';
+    const t = el.innerText || el.value || el.title || '';
+    if (clean(t)) return t;
+    const img = el.querySelector('img[alt],svg title'); return img ? (img.alt || img.textContent) : (el.getAttribute('data-tooltip') || '');
   };
   const kind = el => {
     const r = el.getAttribute('role'); if (r) return r;
@@ -320,294 +246,327 @@ async function pageSnapshot(maxN, autoMode = true) {
       return ty === 'text' ? 'textbox' : ty;
     }
     if (t === 'textarea' || el.isContentEditable) return 'textbox';
-    return t === 'select' ? 'select' : (t === 'button' ? 'button' : 'clickable');
+    return t === 'select' ? 'select' : (t === 'button' || t === 'summary' ? 'button' : 'clickable');
   };
-  for (const el of document.querySelectorAll(sel)) {
-    if (out.length >= maxN * 3) break;
+  const all = [];
+  (function walk(root) {                                  // web components keep their buttons in shadow roots
+    for (const el of root.querySelectorAll('*')) {
+      if (el.matches(sel)) all.push(el);
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  })(document);
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+  const vh = innerHeight, out = [], seen = new Set();
+  for (const el of all) {
+    if (out.length >= 3000) break;
     if (el.closest('#__agx_session_bar,#__agx_badges,#__agx_cursor,#__agx_target_ring')) continue;
     if (seen.has(el) || el.closest('[aria-hidden=true]') || (el.disabled && el.tagName !== 'A')) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) continue;
     const st = getComputedStyle(el);
     if (st.visibility === 'hidden' || st.display === 'none' || +st.opacity === 0) continue;
-    seen.add(el);
-    const k = kind(el), name = clean(label(el)).slice(0, 90);
+    const k = kind(el);
+    if (k === 'clickable') { let p = el.parentElement, inside = false; while (p) { if (seen.has(p) && p.tagName !== 'FORM') { inside = true; break; } p = p.parentElement; } if (inside) continue; }
+    const name = clean(label(el)).slice(0, 90);
     if (!name && k === 'clickable') continue;
+    seen.add(el);
     const cx = r.left + Math.min(r.width / 2, 20), cy = r.top + r.height / 2;
-    let seenNow = false;
+    let now = false;
     if (cy >= 0 && cy < vh && cx >= 0 && cx < innerWidth) {
-      const hit = document.elementFromPoint(cx, cy);
-      seenNow = !!hit && (hit === el || el.contains(hit) || hit.contains(el));
+      const hit = el.getRootNode().elementFromPoint(cx, cy);
+      now = !!hit && (hit === el || el.contains(hit) || hit.contains(el));
     }
-    const item = {k, name, el, n: out.length, rect: r,
-      dist: seenNow ? 0 : r.bottom < 0 ? -r.bottom + 1 : r.top > vh ? r.top - vh + 1 : vh * 0.5};
+    const box = el.closest('[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true],[role=listbox],[role=menu]');
+    const item = {k, name, el, n: out.length, rect: r, front: !!box,
+      dist: now ? 0 : r.bottom < 0 ? -r.bottom + 1 : r.top > vh ? r.top - vh + 1 : vh * 0.5};
     if (k === 'link') { const h = el.getAttribute('href') || ''; item.href = h.startsWith('javascript') ? '' : h.slice(0, 80); }
     if (['checkbox', 'radio', 'switch'].includes(k)) item.on = !!(el.checked ?? (el.getAttribute('aria-checked') === 'true'));
     if (k === 'select' && el.options) {
       item.value = clean(el.options[el.selectedIndex]?.text || '').slice(0, 40);
-      item.options = [...el.options].slice(0, 12).map(o => clean(o.text).slice(0, 30));
+      item.options = [...el.options].slice(0, 12).map(x => clean(x.text).slice(0, 30));
     }
     if (['textbox', 'search', 'email', 'url', 'tel', 'number', 'password', 'date', 'combobox', 'searchbox'].includes(k)) {
-      const v = el.isContentEditable ? el.innerText : el.value;
-      item.value = clean(v).slice(0, 40);
       item.input = true;
       if (el.type === 'password') item.password = true;
+      else item.value = clean(el.isContentEditable ? el.innerText : el.value).slice(0, 60);
+      if (el === active) item.here = true;
     }
     out.push(item);
   }
-  const keep = new Set([...out].sort((a, b) => a.dist - b.dist || a.n - b.n).slice(0, maxN));
-  const list = out.filter(i => keep.has(i));
-  list.forEach((i, n) => i.el.setAttribute('data-agx', String(n + 1)));
-  const tidy = t => (t || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
-  const main = document.querySelector('main, [role=main], article');
-  const mainText = main ? tidy(main.innerText) : '';
-  const text = mainText.length > 400 ? mainText : tidy(document.body ? document.body.innerText : '');
-  if (document.documentElement) {
-    if (window.__agxUI) window.__agxUI.setBar(autoMode, '', false);
+  // What a person looks at comes first: an open dialog or menu, then what is on the screen, then the rest.
+  const rank = i => (i.dist === 0 ? (i.front || i.here ? 0 : 1) : 2);
+  const keep = new Set([...out].sort((a, b) => rank(a) - rank(b) || a.dist - b.dist || a.n - b.n).slice(0, o.max));
+  const list = out.filter(i => keep.has(i)).sort((a, b) => (rank(a) ? 1 : 0) - (rank(b) ? 1 : 0) || a.n - b.n);
+  for (const i of list) {
+    let n = R.of.get(i.el);
+    if (!n) { n = R.next++; R.of.set(i.el, n); }
+    R.el.set(n, new WeakRef(i.el));
+    i.ref = o.base + n;
+  }
+  const words = el => tidy(el ? el.innerText : '');
+  const main = words(document.querySelector('main,[role=main],article'));
+  const whole = words(document.body);
+  const front = [...document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open],[aria-modal=true],[role=alert],[aria-live=assertive]')]
+    .filter(e => e.offsetWidth > 1).map(words).filter(Boolean).join('\n').slice(0, 1500);
+  if (window.__agxUI) window.__agxUI.setBar(o.auto, '', false);
+  if (o.badges && document.documentElement) {
     const box = document.createElement('div');
     box.id = '__agx_badges';
     box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483645;';
-    list.forEach((i, n) => {
-      if (i.dist > 0) return;
+    for (const i of list) {
+      if (i.dist > 0) continue;
       const b = document.createElement('span');
-      b.textContent = String(n + 1);
+      b.textContent = String(i.ref);
       b.style.cssText = 'position:fixed;font:600 10px/1 monospace;padding:1px 4px;border-radius:3px;'
         + 'background:#0284c7;color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.5);'
         + 'left:' + Math.max(0, Math.round(i.rect.left)) + 'px;top:' + Math.max(0, Math.round(i.rect.top - 12)) + 'px;';
       box.appendChild(b);
-    });
+    }
     document.documentElement.appendChild(box);
   }
   return {
-    url: location.href, title: document.title,
+    url: location.href, title: document.title, next: R.next, more: out.length - list.length,
     scrollY: Math.round(scrollY), height: Math.round(document.documentElement.scrollHeight), vh,
-    elements: list.map((i, n) => ({
-      ref: n + 1, k: i.k, name: i.name, href: i.href, on: i.on, value: i.value,
-      options: i.options, input: i.input, password: i.password, off: i.dist > 0,
-    })),
-    text: text.slice(0, 3500),
+    elements: list.map(i => ({ref: i.ref, k: i.k, name: i.name, href: i.href, on: i.on, value: i.value, options: i.options,
+      input: i.input, password: i.password, here: i.here, off: i.dist > 0})),
+    front, text: (main.length > 400 ? main : whole).slice(0, 200000), whole: whole.slice(0, 400000),
   };
 }
 
-function pageAct(cmd) {
-  const showCursor = (x, y, doClick, label, rect) => {
-    if (window.__agxUI) window.__agxUI.moveCursor(x, y, {click: doClick, label, rect});
-  };
-  const screenPt = (cx, cy) => ({
-    screenX: Math.round((window.screenX || 0) + ((window.outerWidth - window.innerWidth) / 2) + cx),
-    screenY: Math.round((window.screenY || 0) + (window.outerHeight - window.innerHeight) + cy),
+function pageProbe() {
+  return {w: innerWidth, h: innerHeight, url: location.href,
+          n: document.querySelectorAll('a[href],button,input,textarea,select,[contenteditable],[role=button]').length};
+}
+
+function pageQuiet() {                                    // resolves once the page has stopped changing for 300 ms, at most 2.5 s
+  return new Promise(done => {
+    let t = 0, cap = 0;
+    const mo = new MutationObserver(ms => {
+      if (ms.every(m => (m.target.id || '').startsWith('__agx'))) return;
+      clearTimeout(t); t = setTimeout(end, 300);
+    });
+    const end = () => { mo.disconnect(); clearTimeout(t); clearTimeout(cap); done(true); };
+    mo.observe(document, {subtree: true, childList: true, characterData: true});
+    t = setTimeout(end, 300); cap = setTimeout(end, 2500);
   });
-
-  const act = cmd.action;
-  if (act === 'scroll') {
-    const d = cmd.direction || 'down', amt = cmd.amount || Math.round(innerHeight * 0.75);
-    showCursor(Math.round(innerWidth * 0.5), d === 'up' ? Math.round(innerHeight * 0.28) : Math.round(innerHeight * 0.72), false, 'Scroll ' + d);
-    if (d === 'top') scrollTo(0, 0);
-    else if (d === 'bottom') scrollTo(0, document.documentElement.scrollHeight);
-    else scrollBy(0, d === 'up' ? -amt : amt);
-    return {ok: true, note: 'scrolled ' + d};
-  }
-  if (act === 'click' || act === 'hover') {
-    let el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
-    let cx = cmd.x, cy = cmd.y, rect = null;
-    if (el) {
-      el.scrollIntoView({block: 'center', inline: 'center'});
-      const r = el.getBoundingClientRect();
-      rect = {left: r.left, top: r.top, width: r.width, height: r.height};
-      cx = r.left + r.width / 2; cy = r.top + r.height / 2;
-    } else if (cx != null && cy != null) {
-      el = document.elementFromPoint(cx, cy);
-    }
-    if (cx == null || cy == null) return {error: 'element not found'};
-    showCursor(cx, cy, act === 'click', act === 'click' ? 'Click' : 'Hover', rect);
-    if (el) {
-      for (const evName of (act === 'click' ? ['mouseover', 'mousemove', 'mousedown', 'mouseup'] : ['mouseover', 'mousemove'])) {
-        el.dispatchEvent(new MouseEvent(evName, {bubbles: true, cancelable: true, clientX: cx, clientY: cy, view: window}));
-      }
-      if (act === 'click') { el.focus && el.focus(); el.click(); }
-    }
-    return {ok: true, ...screenPt(cx, cy), note: (act === 'click' ? 'clicked ' : 'hovered ') + (cmd.ref ? '[' + cmd.ref + ']' : `(${cx},${cy})`)};
-  }
-  if (act === 'type') {
-    const el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : document.activeElement;
-    if (!el) return {error: 'element not found'};
-    if ((el.type || '').toLowerCase() === 'password') {
-      return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
-    }
-    el.scrollIntoView({block: 'center'});
-    const r = el.getBoundingClientRect();
-    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    showCursor(cx, cy, true, 'Type', {left: r.left, top: r.top, width: r.width, height: r.height});
-    el.focus();
-    const val = cmd.text || '';
-    if (el.isContentEditable) {
-      el.innerText = val;
-      el.dispatchEvent(new InputEvent('input', {bubbles: true, data: val, inputType: 'insertText'}));
-    } else {
-      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-      if (desc && desc.set) desc.set.call(el, val);
-      else el.value = val;
-      el.dispatchEvent(new InputEvent('input', {bubbles: true, data: val, inputType: 'insertText'}));
-      el.dispatchEvent(new Event('change', {bubbles: true}));
-    }
-    if (cmd.submit) {
-      const form = el.closest('form');
-      if (form && form.requestSubmit) form.requestSubmit();
-      else el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', bubbles: true}));
-    }
-    return {ok: true, ...screenPt(cx, cy), note: 'typed into [' + (cmd.ref || 'active') + ']'};
-  }
-  if (act === 'select' || act === 'check') {
-    const el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
-    if (!el) return {error: 'element not found'};
-    el.scrollIntoView({block: 'center'});
-    const r = el.getBoundingClientRect();
-    showCursor(r.left + r.width / 2, r.top + r.height / 2, true, act === 'select' ? 'Select' : 'Toggle',
-               {left: r.left, top: r.top, width: r.width, height: r.height});
-    if (act === 'select') {
-      if (el.tagName !== 'SELECT') return {error: 'element is not a <select>'};
-      const want = String(cmd.option || cmd.text || '').toLowerCase();
-      const opt = [...el.options].find(o => o.text.trim().toLowerCase() === want || o.value.toLowerCase() === want);
-      if (!opt) return {error: 'option not found: ' + (cmd.option || cmd.text)};
-      el.value = opt.value;
-      el.dispatchEvent(new Event('input', {bubbles: true}));
-      el.dispatchEvent(new Event('change', {bubbles: true}));
-      return {ok: true, note: 'selected ' + opt.text};
-    }
-    const want = cmd.on !== false;
-    if (el.type === 'checkbox' || el.type === 'radio') {
-      if (!!el.checked !== want) el.click();
-    } else {
-      el.click();
-    }
-    return {ok: true, note: (want ? 'checked' : 'unchecked') + ' [' + cmd.ref + ']'};
-  }
-  return {error: 'unsupported in-page action: ' + act};
 }
 
+// One step inside the page. o.do: at (where is it), press (click without the mouse), focus, typed (read it back), enter,
+// select, check, scroll, word (what is at a point).
+function pageDo(o) {
+  const R = window.__agxRefs;
+  const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+  const gone = {error: `there is no element [${o.ref}] on the page any more: use the numbers in the newest list`};
+  let el = null;
+  if (o.n) {
+    el = R && R.el.get(o.n) ? R.el.get(o.n).deref() : null;
+    if (!el || !el.isConnected) return gone;
+  }
+  const editable = e => !!e && (e.isContentEditable || e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT'
+    && !['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color', 'hidden'].includes(e.type)));
+  const secret = e => e && ((e.type || '').toLowerCase() === 'password' || /\b(cc-|one-time-code|(current|new)-password)/.test(e.autocomplete || ''));
+  const activeEl = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  const NO_SECRET = {error: 'AGX does not type passwords, card numbers or one-time codes: the user does that themselves in Chrome.'};
+  const value = e => (e.isContentEditable ? e.innerText : e.value) || '';
+  if (o.do === 'word') {
+    const e = document.elementFromPoint(o.x, o.y);
+    const b = e && (e.closest('a,button,input,select,textarea,[role],[onclick]') || e);
+    return {word: b ? clean(b.getAttribute('aria-label') || b.innerText || b.value || b.title).slice(0, 90) : ''};
+  }
+  if (o.do === 'at') {
+    if (o.typing && secret(el)) return NO_SECRET;
+    let x = o.x, y = o.y, rect = null, covered = '';
+    if (el) {
+      el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+      const rs = el.getClientRects(), r = rs.length && rs[0].width > 1 && rs[0].height > 1 ? rs[0] : el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) return {error: `[${o.ref}] cannot be used right now: it is hidden or inside a closed menu`};
+      rect = {left: r.left, top: r.top, width: r.width, height: r.height};
+      x = r.left + r.width / 2; y = r.top + r.height / 2;
+      const hit = el.getRootNode().elementFromPoint(x, y);
+      if (hit && hit !== el && !el.contains(hit) && !hit.contains(el) && !(hit.closest('label') && hit.closest('label').contains(el))) {
+        covered = clean(hit.innerText || hit.getAttribute('aria-label') || hit.tagName.toLowerCase()).slice(0, 60);
+      }
+    }
+    if (x == null || y == null) return {error: 'say which element by its number'};
+    if (o.show && window.__agxUI) window.__agxUI.moveCursor(x, y, {click: !o.hover, label: o.typing ? 'Type' : o.hover ? 'Hover' : 'Click', rect});
+    let ox = 0, oy = 0, w = window, reach = true;
+    try {
+      while (w !== w.top) {
+        const fe = w.frameElement, fr = fe.getBoundingClientRect();
+        ox += fr.left + fe.clientLeft; oy += fr.top + fe.clientTop; w = w.parent;
+      }
+    } catch { reach = false; }                            // a frame of another site: its place on the page is not known here
+    return {x: Math.round(x + ox), y: Math.round(y + oy), reach, covered};
+  }
+  if (o.do === 'press') {
+    if (!el) return {error: 'element not found'};
+    const r = el.getBoundingClientRect(), at = {bubbles: true, cancelable: true, composed: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2};
+    for (const [T, n] of [[PointerEvent, 'pointerdown'], [MouseEvent, 'mousedown'], [PointerEvent, 'pointerup'], [MouseEvent, 'mouseup']]) el.dispatchEvent(new T(n, at));
+    if (el.focus) el.focus();
+    el.click();
+    return {ok: true};
+  }
+  if (o.do === 'focus') {
+    let t = editable(el) ? el : null;
+    if (!t && el) t = [...el.querySelectorAll('input,textarea,[contenteditable=""],[contenteditable=true]')].find(editable) || null;
+    if (!t && editable(activeEl())) t = activeEl();       // a click on "To" opened the real box
+    if (!t) return {error: `[${o.ref}] is not something to type into; pick a text box from the list`};
+    if (secret(t)) return NO_SECRET;
+    t.focus();
+    if (t.isContentEditable) { const s = getSelection(), r = document.createRange(); r.selectNodeContents(t); s.removeAllRanges(); s.addRange(r); }
+    else { try { t.select(); } catch {} }
+    window.__agxBox = new WeakRef(t);
+    return {ok: true};
+  }
+  if (o.do === 'typed') {
+    const t = window.__agxBox && window.__agxBox.deref();
+    if (!t || !t.isConnected) return {value: '', left: true};
+    const want = clean(o.text), has = () => clean(value(t)).includes(want.slice(0, 200)) && (want || !clean(value(t)));
+    if (!has() || o.force) {
+      t.focus();
+      if (t.isContentEditable) { const s = getSelection(), r = document.createRange(); r.selectNodeContents(t); s.removeAllRanges(); s.addRange(r); }
+      else { try { t.select(); } catch {} }
+      if (!document.execCommand(o.text ? 'insertText' : 'delete', false, o.text) || !has()) {
+        if (!t.isContentEditable) {
+          const p = t.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          Object.getOwnPropertyDescriptor(p, 'value').set.call(t, o.text);
+        } else if (!has()) t.innerText = o.text;
+        t.dispatchEvent(new InputEvent('input', {bubbles: true, composed: true, data: o.text, inputType: 'insertText'}));
+        t.dispatchEvent(new Event('change', {bubbles: true}));
+      }
+    }
+    return {value: clean(value(t)).slice(0, 120), ok: has()};
+  }
+  if (o.do === 'enter') {
+    const t = activeEl() || document.body, k = {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true};
+    const go = t.dispatchEvent(new KeyboardEvent('keydown', k)) & t.dispatchEvent(new KeyboardEvent('keypress', k));
+    t.dispatchEvent(new KeyboardEvent('keyup', k));
+    if (go && t.form && t.tagName === 'INPUT') t.form.requestSubmit();
+    return {ok: true};
+  }
+  if (o.do === 'select') {
+    if (!el || el.tagName !== 'SELECT') return {error: `[${o.ref}] is not a list: click it and pick from what opens`};
+    const want = clean(o.option).toLowerCase(), opts = [...el.options];
+    const hit = opts.find(x => clean(x.text).toLowerCase() === want || x.value.toLowerCase() === want) || opts.find(x => want && clean(x.text).toLowerCase().includes(want));
+    if (!hit) return {error: `“${o.option}” is not in the list: ${opts.slice(0, 30).map(x => clean(x.text)).join(' | ')}`};
+    el.value = hit.value;
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    return {ok: true, said: clean(hit.text)};
+  }
+  if (o.do === 'state') return {on: !!(el.checked ?? (el.getAttribute('aria-checked') === 'true'))};
+  if (o.do === 'scroll') {
+    let box = document.scrollingElement || document.documentElement;
+    if (box.scrollHeight - innerHeight < 40) {            // mail and chat apps scroll a panel, not the page
+      const area = e => { const r = e.getBoundingClientRect(); return Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)); };
+      const inner = [...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 40 && e.clientHeight > 120 && /auto|scroll/.test(getComputedStyle(e).overflowY));
+      box = inner.sort((a, b) => area(b) - area(a))[0] || box;
+    }
+    const page = Math.min(box.clientHeight || innerHeight, innerHeight) * 0.85, before = box.scrollTop;
+    const to = {top: 0, bottom: box.scrollHeight, up: before - page * o.amount, down: before + page * o.amount}[o.direction];
+    box.scrollTo({top: to, behavior: 'instant'});
+    return {ok: true, moved: Math.round(box.scrollTop - before)};
+  }
+  return {error: 'unknown step ' + o.do};
+}
+
+// ---- the debugger: real mouse and keyboard input, also for a tab that is not in front ----------------
 const attachedTabs = new Set();
-chrome.debugger.onDetach.addListener(src => { if (src && src.tabId) attachedTabs.delete(src.tabId); });
+const dialogs = [];
+let quietTimer = 0;
+
+chrome.debugger.onDetach.addListener((src, why) => {
+  if (!src || !src.tabId) return;
+  attachedTabs.delete(src.tabId);
+  if (why === 'canceled_by_user') stoppedAt = Date.now();        // "Cancel" in Chrome's bar means stop
+});
+chrome.debugger.onEvent.addListener((src, method, p) => {
+  if (method !== 'Page.javascriptDialogOpening') return;
+  const fine = p.type === 'alert' || p.type === 'beforeunload';   // a question of the page is the user's to answer
+  dialogs.push(`the page ${p.type === 'alert' ? 'said' : 'asked'}: “${(p.message || '').slice(0, 200)}”` + (fine ? '' : ' (AGX answered no)'));
+  chrome.debugger.sendCommand({tabId: src.tabId}, 'Page.handleJavaScriptDialog', {accept: fine}).catch(() => {});
+});
+
+const cdp = (tabId, method, params = {}, ms = 4000) => {
+  let t;
+  return Promise.race([chrome.debugger.sendCommand({tabId}, method, params),
+    new Promise((_, no) => { t = setTimeout(() => no(new Error(method + ' took too long')), ms); })]).finally(() => clearTimeout(t));
+};
 
 async function ensureDebugger(tabId) {
-  if (attachedTabs.has(tabId)) return false;
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(() => {                                 // Chrome's "is debugging this browser" bar goes when AGX rests
+    for (const id of [...attachedTabs]) chrome.debugger.detach({tabId: id}).catch(() => {});
+    attachedTabs.clear();
+  }, 25000);
+  if (attachedTabs.has(tabId)) return true;
   try {
     await chrome.debugger.attach({tabId}, '1.3');
-    attachedTabs.add(tabId);
-    await new Promise(r => setTimeout(r, 120));
-    return true;
   } catch (e) {
-    if (/already attached/i.test(String(e))) {
-      try {
-        await chrome.debugger.sendCommand({tabId}, 'Page.enable');
-        attachedTabs.add(tabId);
-        return false;
-      } catch {}
-    }
-    throw e;
+    if (!/already attached/i.test(String(e))) return false;       // DevTools are open there, or a page Chrome protects
   }
-}
-
-async function cdpMouse(tabId, type, x, y, extra = {}) {
-  await chrome.debugger.sendCommand({tabId}, 'Input.dispatchMouseEvent', {type, x, y, ...extra});
+  try {
+    await cdp(tabId, 'Page.enable');
+    await cdp(tabId, 'Emulation.setFocusEmulationEnabled', {enabled: true});   // a tab in the background takes input like one in front
+  } catch { return false; }
+  attachedTabs.add(tabId);
+  return true;
 }
 
 const lastPos = new Map();
 
-async function cdpGlide(tabId, tx, ty) {
-  await ensureDebugger(tabId);
-  const prev = lastPos.get(tabId) || {x: Math.max(20, tx - 140), y: Math.max(20, ty - 90)};
-  const ax = prev.x, ay = prev.y;
-  const dx = tx - ax, dy = ty - ay, len = Math.max(Math.hypot(dx, dy), 1);
-  const px = -dy / len, py = dx / len;
-  const side = dx >= 0 ? -1 : 1, defl = Math.min(len * 0.14, 90) * side;
-  const c1x = ax + dx * 0.3 + px * defl * 0.75, c1y = ay + dy * 0.3 + py * defl * 0.75;
-  const c2x = tx - dx * 0.25 + px * defl * 0.75, c2y = ty - dy * 0.25 + py * defl * 0.75;
-  const steps = Math.min(18, Math.max(6, Math.round(len / 45)));
+async function cdpMove(tabId, tx, ty, seen) {
+  if (!seen) {                                            // at the back Chrome takes one movement a second: straight there, no waiting
+    cdp(tabId, 'Input.dispatchMouseEvent', {type: 'mouseMoved', x: tx, y: ty}).catch(() => {});
+    return;
+  }
+  const a = lastPos.get(tabId) || {x: Math.max(20, tx - 140), y: Math.max(20, ty - 90)};
+  const steps = 5;
   for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const u = 1 - (1 - t) * (1 - t) * (1 - t);
-    const v = 1 - u;
-    const x = Math.round(v*v*v*ax + 3*v*v*u*c1x + 3*v*u*u*c2x + u*u*u*tx);
-    const y = Math.round(v*v*v*ay + 3*v*v*u*c1y + 3*v*u*u*c2y + u*u*u*ty);
-    await cdpMouse(tabId, 'mouseMoved', x, y);
-    await new Promise(r => setTimeout(r, 12));
+    const t = 1 - (1 - i / steps) ** 3;
+    await cdp(tabId, 'Input.dispatchMouseEvent', {type: 'mouseMoved', x: Math.round(a.x + (tx - a.x) * t), y: Math.round(a.y + (ty - a.y) * t)});
   }
   lastPos.set(tabId, {x: tx, y: ty});
 }
 
-async function cdpClick(tabId, x, y) {
-  await cdpGlide(tabId, x, y);
-  await cdpMouse(tabId, 'mousePressed', x, y, {button: 'left', clickCount: 1});
+async function cdpClick(tabId, x, y, seen) {
+  await cdpMove(tabId, x, y, seen);
+  const b = {x, y, button: 'left', clickCount: 1};
+  await cdp(tabId, 'Input.dispatchMouseEvent', {...b, type: 'mousePressed', buttons: 1});
   await new Promise(r => setTimeout(r, 35));
-  await cdpMouse(tabId, 'mouseReleased', x, y, {button: 'left', clickCount: 1});
+  await cdp(tabId, 'Input.dispatchMouseEvent', {...b, type: 'mouseReleased'});
 }
 
-async function cdpHover(tabId, x, y) {
-  await cdpGlide(tabId, x, y);
-}
+const KEYS = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, Space: 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+              ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40};
+const KEY_WORDS = {ctrl: 'Control', control: 'Control', cmd: 'Meta', meta: 'Meta', shift: 'Shift', alt: 'Alt', esc: 'Escape', return: 'Enter',
+                   del: 'Delete', up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', pgup: 'PageUp', pgdn: 'PageDown'};
 
-async function cdpType(tabId, x, y, text, submit) {
-  await cdpClick(tabId, x, y);
-  await new Promise(r => setTimeout(r, 80));
-  if (text) {
-    await chrome.debugger.sendCommand({tabId}, 'Input.insertText', {text});
+function keyEvent(said) {
+  const parts = String(said || 'Enter').trim().split('+').map(p => p.trim()).filter(Boolean)
+    .map(p => KEY_WORDS[p.toLowerCase()] || Object.keys(KEYS).find(k => k.toLowerCase() === p.toLowerCase()) || p);
+  const main = parts.pop(), bits = {Alt: 1, Control: 2, Meta: 4, Shift: 8};
+  let modifiers = 0;
+  for (const m of parts) { if (!bits[m]) return null; modifiers |= bits[m]; }
+  const plain = !(modifiers & 7);
+  if (KEYS[main]) {
+    const text = !plain ? '' : {Enter: '\r', Space: ' '}[main] || '';
+    return {key: main === 'Space' ? ' ' : main, code: main, windowsVirtualKeyCode: KEYS[main], modifiers, ...(text ? {text} : {})};
   }
-  if (submit) {
-    await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
-      type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
-    });
-    await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
-      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
-    });
-  }
+  if (!/^[A-Za-z0-9]$/.test(main || '')) return null;
+  const up = main.toUpperCase();
+  return {key: modifiers & 8 ? up : main, code: (/\d/.test(main) ? 'Digit' : 'Key') + up, windowsVirtualKeyCode: up.charCodeAt(0), modifiers,
+          ...(plain ? {text: modifiers & 8 ? up : main} : {}), ...(modifiers === 2 && up === 'A' ? {commands: ['selectAll']} : {})};
 }
 
-async function pageLocate(cmd) {
-  let el = cmd.ref ? document.querySelector(`[data-agx="${cmd.ref}"]`) : null;
-  let cx = cmd.x, cy = cmd.y, rect = null;
-  if (el) {
-    if (cmd.action === 'type' && (el.type || '').toLowerCase() === 'password') {
-      return {error: 'AGX does not type passwords: sign in yourself in Chrome.'};
-    }
-    el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
-    await new Promise(res => {
-      let settled = false;
-      const fin = () => { if (!settled) { settled = true; res(); } };
-      setTimeout(fin, 45);
-      if (!document.hidden) requestAnimationFrame(() => requestAnimationFrame(fin));
-      else fin();
-    });
-    const rects = el.getClientRects ? el.getClientRects() : null;
-    const r = (rects && rects.length && rects[0].width > 1 && rects[0].height > 1)
-      ? rects[0] : el.getBoundingClientRect();
-    rect = {left: r.left, top: r.top, width: r.width, height: r.height};
-    cx = Math.round(r.left + r.width / 2);
-    cy = Math.round(r.top + r.height / 2);
-  }
-  if (cx == null || cy == null) return {error: 'element not found'};
-  const lbl = cmd.action === 'type' ? 'Type' : (cmd.action === 'hover' ? 'Hover' : 'Click');
-  if (window.__agxUI) window.__agxUI.moveCursor(cx, cy, {click: cmd.action !== 'hover', label: lbl, rect});
-  return {
-    cx, cy,
-    screenX: Math.round((window.screenX || 0) + ((window.outerWidth - window.innerWidth) / 2) + cx),
-    screenY: Math.round((window.screenY || 0) + (window.outerHeight - window.innerHeight) + cy),
-  };
-}
-
-const KEY_CODES = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, Space: 32,
-                   ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35};
-
-async function cdpPress(tabId, key) {
-  await ensureDebugger(tabId);
-  const k = key || 'Enter';
-  const code = KEY_CODES[k] || (k.length === 1 ? k.toUpperCase().charCodeAt(0) : 0);
-  await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
-    type: 'rawKeyDown', key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code,
-  });
-  await chrome.debugger.sendCommand({tabId}, 'Input.dispatchKeyEvent', {
-    type: 'keyUp', key: k, code: k, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code,
-  });
+async function cdpKey(tabId, said) {
+  const k = keyEvent(said);
+  if (!k) return {error: 'press takes one key like Enter, Escape, Tab, ArrowDown, PageDown or Control+Enter'};
+  await cdp(tabId, 'Input.dispatchKeyEvent', {...k, type: k.text ? 'keyDown' : 'rawKeyDown'});
+  const {text, commands, ...up} = k;
+  await cdp(tabId, 'Input.dispatchKeyEvent', {...up, type: 'keyUp'});
+  return {ok: true};
 }
 
 async function waitForTab(tabId, maxMs = 8000) {
@@ -617,7 +576,7 @@ async function waitForTab(tabId, maxMs = 8000) {
       const t = await chrome.tabs.get(tabId);
       if (t && t.status === 'complete') return t;
     } catch { break; }
-    await new Promise(r => setTimeout(r, 150));
+    await new Promise(r => setTimeout(r, 120));
   }
   return await chrome.tabs.get(tabId).catch(() => null);
 }
@@ -633,267 +592,296 @@ function fmtElement(e) {
   } else if (e.input) {
     s += e.password ? ' (password)' : (e.value ? ` = "${e.value}"` : ' (empty)');
   }
+  if (e.here) s += ' (the cursor is here)';
   if (e.off) s += ' ·';
   return s;
 }
 
-const isInternalUrl = u => /^(chrome|chrome-extension|devtools|about|edge):/i.test(u || '');
+const isInternalUrl = u => /^(chrome|chrome-extension|chrome-search|devtools|about|edge|view-source):/i.test(u || '');
+
+// Pages of this computer and the home network are not AGX's business, its own dashboard least of all. (AGX checks the names
+// that need looking up; this is for what can be told from the address.)
+function staysOff(url, cmd, cfg) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  if (u.origin === new URL(cfg.url).origin || (u.port === new URL(cfg.url).port && /^(127\.|localhost$|\[::1\])/.test(u.hostname))) return true;
+  if (cmd.local) return false;
+  return /^(localhost|.*\.(localhost|local|lan|internal|home|ts\.net)|0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[.*)/i.test(u.hostname);
+}
+const OFF = 'this tab is on your own computer or network; AGX does not read or use pages there. Open a public site instead.';
+
+// ---- the tab AGX works in ----------------------------------------------------------------------------
+// AGX has one tab, in the blue "AGX" group, and stays in it whatever the user looks at meanwhile. It opens its own; one of
+// the user's becomes it when they point at it ("this page", or a tab by number), and is never navigated away from.
+const REST_MS = 15 * 60 * 1000;
+const FRAME = 10000;                                      // [30012] is number 12 in the third frame
+let work = null;                                          // {id, own, at, next, frames}
+let stoppedAt = 0;
 const windowGroups = new Map();
 
-async function ensureTabGroup(tab, cfg) {
-  if (!tab || tab.id == null || !chrome.tabs.group || !chrome.tabGroups) return;
+async function loadWork() {
+  try { work = (await chrome.storage.session.get(['agxWork'])).agxWork || null; } catch {}
+}
+
+async function saveWork() {
+  try { await chrome.storage.session.set({agxWork: work}); } catch {}
+}
+
+async function workTab() {
+  if (!work) return null;
+  const tab = await chrome.tabs.get(work.id).catch(() => null);
+  if (!tab || Date.now() - work.at > REST_MS) { await release(); return null; }
+  return tab;
+}
+
+async function takeTab(tab, own) {
+  if (work && work.id === tab.id) return;
+  if (work) await release();
+  work = {id: tab.id, own, at: Date.now(), next: {}, frames: [0]};
+  await saveWork();
+}
+
+async function release() {
+  const id = work && work.id;
+  work = null;
+  await saveWork();
+  if (id == null) return;
+  if (attachedTabs.has(id)) chrome.debugger.detach({tabId: id}).catch(() => {});
+  attachedTabs.delete(id);
+  lastPos.delete(id);
+  await chrome.scripting.executeScript({target: {tabId: id}, func: clearBarInPage}).catch(() => {});
+  if (chrome.tabs.ungroup) await chrome.tabs.ungroup([id]).catch(() => {});
+}
+
+async function frontTab() {                               // the tab the user is looking at, in a normal window
+  const wins = await chrome.windows.getAll({populate: true, windowTypes: ['normal']}).catch(() => []);
+  const last = await chrome.windows.getLastFocused({windowTypes: ['normal']}).catch(() => null);
+  const win = wins.find(w => w.focused) || wins.find(w => last && w.id === last.id) || wins[0];
+  return win ? win.tabs.find(t => t.active) || null : null;
+}
+
+async function groupTab(tab) {
+  if (!tab || !chrome.tabs.group || !chrome.tabGroups) return;
   try {
-    const winId = tab.windowId;
-    let gid = windowGroups.get(winId);
-    if (gid != null) {
-      const g = await chrome.tabGroups.get(gid).catch(() => null);
-      if (!g || g.windowId !== winId) gid = null;
-    }
-    if (gid == null) {
-      const existing = await chrome.tabGroups.query({windowId: winId}).catch(() => []);
-      const match = existing.find(g => (g.title || '').startsWith('AGX'));
-      if (match) gid = match.id;
-    }
     const none = chrome.tabGroups.TAB_GROUP_ID_NONE ?? -1;
-    if (gid == null) {
-      if (tab.groupId != null && tab.groupId !== none) {
-        const cur = await chrome.tabGroups.get(tab.groupId).catch(() => null);
-        if (cur && !(cur.title || '').startsWith('AGX')) return;
-      }
-      gid = await chrome.tabs.group({tabIds: [tab.id]});
-    } else if (tab.groupId !== gid) {
-      await chrome.tabs.group({groupId: gid, tabIds: [tab.id]});
-    }
-    windowGroups.set(winId, gid);
-    // Keep only the current working tab inside the AGX group
-    const grpTabs = await chrome.tabs.query({groupId: gid}).catch(() => []);
-    const staleIds = grpTabs.filter(t => t.id !== tab.id).map(t => t.id);
-    if (staleIds.length && chrome.tabs.ungroup) {
-      await chrome.tabs.ungroup(staleIds).catch(() => {});
-    }
-    await chrome.tabGroups.update(gid, {
-      title: 'AGX',
-      color: 'blue',
-      collapsed: false,
-    }).catch(() => {});
+    if (tab.pinned) return;
+    if (tab.groupId != null && tab.groupId !== none) return;       // in AGX's group already, or in one of the user's: left there
+    const mine = (await chrome.tabGroups.query({windowId: tab.windowId}).catch(() => [])).find(g => g.title === 'AGX');
+    const gid = await chrome.tabs.group(mine ? {groupId: mine.id, tabIds: [tab.id]} : {tabIds: [tab.id], createProperties: {windowId: tab.windowId}});
+    windowGroups.set(tab.windowId, gid);
+    await chrome.tabGroups.update(gid, {title: 'AGX', color: 'blue', collapsed: false}).catch(() => {});
   } catch {}
 }
 
-async function markSessionTab(tab, cfg) {
-  if (!tab || tab.id == null) return;
-  const stale = [...sessionTabs].filter(tid => tid !== tab.id);
-  for (const tid of stale) {
-    sessionTabs.delete(tid);
-    await chrome.scripting.executeScript({target: {tabId: tid}, func: clearBarInPage}).catch(() => {});
-  }
-  sessionTabs.add(tab.id);
-  await saveSessionTabs();
-  if (!isInternalUrl(tab.url)) await ensureTabGroup(tab, cfg);
-}
-
-async function ensurePageVisuals(tabId, cfg, label = '', busy = false) {
-  if (tabId == null) return;
-  await chrome.scripting.executeScript({
-    target: {tabId},
-    func: installAgxVisuals,
-    args: [!!(cfg && cfg.autoMode), label, !!busy],
-  }).catch(() => {});
-}
-
-async function syncSessionBar(tabId, clearBadgesFirst = false) {
-  if (!sessionTabs.has(tabId)) return;
-  const cfg = await getCfg();
-  if (!cfg.enabled || !connected) return;
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab || isInternalUrl(tab.url)) return;
-  await ensureTabGroup(tab, cfg);
-  const w = await chrome.windows.get(tab.windowId).catch(() => null);
-  if (w && w.state === 'minimized') return;
-  if (clearBadgesFirst) {
-    await chrome.scripting.executeScript({
-      target: {tabId},
-      func: () => { const b = document.getElementById('__agx_badges'); if (b) b.remove(); },
-    }).catch(() => {});
-  }
-  await ensurePageVisuals(tabId, cfg, '', false);
-}
-
-async function clearAllSessionBars() {
-  const tids = [...sessionTabs];
-  for (const tid of tids) {
-    await chrome.scripting.executeScript({target: {tabId: tid}, func: clearBarInPage}).catch(() => {});
-  }
-  if (tids.length && chrome.tabs.ungroup) {
-    await chrome.tabs.ungroup(tids).catch(() => {});
-  }
-  windowGroups.clear();
-  sessionTabs.clear();
-  await saveSessionTabs();
+async function visuals(tabId, label = '', busy = false) {       // only for eyes that are there: Chrome slows the page's clock in a tab at the back
+  if (!((await chrome.tabs.get(tabId).catch(() => null)) || {}).active) return;
+  await withTimeout(chrome.scripting.executeScript({target: {tabId}, func: installAgxVisuals, args: [true, label, !!busy]}).catch(() => {}), 1500);
 }
 
 function stepLabel(cmd) {
-  const a = cmd && cmd.action;
-  if (a === 'read') return 'Reading page';
-  if (a === 'find') return 'Searching text';
-  if (a === 'click') return 'Clicking' + (cmd.ref ? ' [' + cmd.ref + ']' : '');
-  if (a === 'hover') return 'Hovering' + (cmd.ref ? ' [' + cmd.ref + ']' : '');
-  if (a === 'type') return 'Typing' + (cmd.ref ? ' [' + cmd.ref + ']' : '');
-  if (a === 'scroll') return 'Scrolling ' + (cmd.direction || 'down');
-  if (a === 'open') return 'Opening page';
-  if (a === 'press') return 'Key ' + (cmd.key || cmd.text || 'Enter');
-  if (a === 'select') return 'Selecting option';
-  if (a === 'check') return 'Toggling control';
-  if (a === 'screenshot') return 'Capturing view';
-  if (a === 'back' || a === 'forward' || a === 'reload') return 'Navigating';
-  return 'Working';
+  return {read: 'Reading', find: 'Searching', click: 'Clicking', hover: 'Pointing', type: 'Typing', scroll: 'Scrolling', open: 'Opening',
+          press: 'Key ' + (cmd.key || cmd.text || 'Enter'), select: 'Choosing', check: 'Ticking', screenshot: 'Taking a picture',
+          back: 'Going back', forward: 'Going forward', reload: 'Loading again'}[cmd.action] || 'Working';
+}
+
+const inFrame = async (tabId, frameId, func, args = [], ms = 6000) => {
+  const r = await withTimeout(chrome.scripting.executeScript({target: {tabId, frameIds: [frameId]}, func, args}), ms, null);
+  return r && r[0] ? r[0].result : null;
+};
+
+function place(ref) {                                     // a number from the list: which frame, and which number there
+  const n = parseInt(String(ref).replace(/[^\d]/g, ''), 10);
+  if (!n) return null;
+  const frameId = (work.frames || [0])[Math.floor(n / FRAME)];
+  return frameId == null ? null : {ref: n, n: n % FRAME, frameId};
+}
+
+async function look(tab, cmd, cfg, chars) {
+  const probes = await withTimeout(chrome.scripting.executeScript({target: {tabId: tab.id, allFrames: true}, func: pageProbe}).catch(() => null), 4000, null) || [];
+  const others = probes.filter(p => p.frameId && p.result && p.result.w > 80 && p.result.h > 40 && (p.result.n || 0) && !staysOff(p.result.url, cmd, cfg)).slice(0, 5);
+  for (const p of others) if (!work.frames.includes(p.frameId)) work.frames.push(p.frameId);
+  const snap = async (frameId, max) => {
+    const s = await inFrame(tab.id, frameId, pageSnapshot, [{max, auto: true, badges: tab.active, base: work.frames.indexOf(frameId) * FRAME, start: work.next[frameId] || 1}]);
+    if (s) work.next[frameId] = s.next;
+    return s;
+  };
+  const s = await snap(0, 150) || {};
+  const parts = await Promise.all(others.map(p => snap(p.frameId, 50)));
+  await saveWork();
+  const els = [...(s.elements || []), ...parts.flatMap(p => (p ? p.elements : []))];
+  const inner = parts.filter(p => p && p.text).map(p => `\n(in a frame of ${new URL(p.url).hostname || 'the page'}:)\n${p.text.slice(0, 4000)}`).join('');
+  const text = (s.front ? `(in front:)\n${s.front}\n(the page:)\n` : '') + (s.text || '') + inner, from = Math.max(0, cmd.offset || 0);
+  const left = text.length - from - chars;
+  return {s, whole: (s.whole || '') + inner, out: {
+    url: s.url || tab.url, title: s.title || tab.title,
+    scroll: `${s.scrollY || 0} of ${Math.max((s.height || 0) - (s.vh || 0), 0)} px`,
+    elements: (els.map(fmtElement).join('\n') || '(nothing to click or type into)') + (s.more > 0 ? `\n(+${s.more} more: scroll to reach them)` : '')
+      + (els.some(e => e.off) ? '\n(· = not visible right now)' : ''),
+    refs_meta: els.map(e => ({ref: e.ref, k: e.k, name: e.name})),
+    text: text.slice(from, from + chars) + (left > 0 ? ` … (${left} more characters: read with offset ${from + chars})` : ''),
+    via: 'chrome-extension',
+  }};
+}
+
+async function openPage(cmd, tab) {
+  if (tab && work.own && !cmd.new_tab) return await chrome.tabs.update(tab.id, {url: cmd.url});
+  const wins = await chrome.windows.getAll({windowTypes: ['normal']}).catch(() => []);
+  const last = await chrome.windows.getLastFocused({windowTypes: ['normal']}).catch(() => null);
+  const win = wins.find(w => w.focused) || wins.find(w => last && w.id === last.id) || wins[0];
+  let made;
+  if (win) made = await chrome.tabs.create({url: cmd.url, windowId: win.id, active: false});
+  else made = (await chrome.windows.create({url: cmd.url, focused: false})).tabs[0];
+  await takeTab(made, true);
+  return made;
 }
 
 async function runCmd(cmd, cfg) {
   const act = cmd.action;
-  const lbl = stepLabel(cmd);
-  let tab = await activeTab();
-  if (tab && !isInternalUrl(tab.url) && !['tabs', 'close_tab', 'wait', 'tab'].includes(act) && !(act === 'open' && cmd.new_tab)) {
-    await markSessionTab(tab, cfg);
-    await ensurePageVisuals(tab.id, cfg, lbl, true);
+  if (Date.now() - stoppedAt < 30000) return {error: 'The user pressed Cancel in Chrome: stop here and tell them so.'};
+  if (act === 'tabs') {
+    let all = await chrome.tabs.query({windowType: 'normal'}).catch(() => []);
+    const mine = await workTab(), front = await frontTab();
+    return {tabs: all.map((t, i) => ({tab: i + 1, title: t.title, url: t.url, current: !!mine && t.id === mine.id, in_front: !!front && t.id === front.id}))};
   }
-  if (act === 'show' && tab) {
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
-  } else if (act === 'open') {
-    const u = cmd.url || 'about:blank';
-    if (cmd.new_tab || !tab) {
-      const createOpts = {url: u};
-      if (tab && tab.windowId != null) createOpts.windowId = tab.windowId;
-      tab = await chrome.tabs.create(createOpts);
-    } else {
-      await chrome.tabs.update(tab.id, {url: u});
-    }
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
+  let tab = await workTab(), note = '';
+  if (act === 'open') {
+    if (staysOff(cmd.url, cmd, cfg)) return {error: OFF};
+    tab = await openPage(cmd, tab);
     await new Promise(r => setTimeout(r, 250));
-    tab = (await waitForTab(tab.id)) || tab;
-  } else if (act === 'back' && tab) {
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
-    await chrome.tabs.goBack(tab.id);
-    await new Promise(r => setTimeout(r, 200));
-    tab = (await waitForTab(tab.id)) || tab;
-  } else if (act === 'forward' && tab) {
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
-    await chrome.tabs.goForward(tab.id);
-    await new Promise(r => setTimeout(r, 200));
-    tab = (await waitForTab(tab.id)) || tab;
-  } else if (act === 'reload' && tab) {
-    tab = await ensureWindowVisible(tab, {focus: false, restoreMinimized: true});
-    await chrome.tabs.reload(tab.id);
-    await new Promise(r => setTimeout(r, 200));
-    tab = (await waitForTab(tab.id)) || tab;
-  } else if (act === 'tabs') {
-    let all = await chrome.tabs.query({windowType: 'normal'}).catch(() => []);
-    if (!all || !all.length) all = await chrome.tabs.query({});
-    return {tabs: all.map((t, i) => ({tab: i + 1, title: t.title, url: t.url, active: t.active}))};
   } else if (act === 'tab') {
-    let all = await chrome.tabs.query({windowType: 'normal'}).catch(() => []);
-    if (!all || !all.length) all = await chrome.tabs.query({});
-    const target = all[(cmd.tab || 1) - 1];
-    if (!target) return {error: 'no such tab'};
-    await chrome.tabs.update(target.id, {active: true});
-    tab = await ensureWindowVisible(target, {focus: true, restoreMinimized: true});
-  } else if (act === 'close_tab' && tab) {
-    const oldId = tab.id;
-    sessionTabs.delete(oldId);
-    attachedTabs.delete(oldId);
-    lastPos.delete(oldId);
-    await saveSessionTabs();
-    await chrome.tabs.remove(oldId);
-    tab = await activeTab();
-  } else if (act === 'press' && tab) {
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
-    await cdpPress(tab.id, cmd.key || cmd.text || 'Enter');
-    await new Promise(r => setTimeout(r, 300));
-    tab = (await waitForTab(tab.id, 4000)) || tab;
-  } else if (act === 'wait') {
-    const ms = Math.min(Math.max((cmd.seconds || 2) * 1000, 200), 15000);
-    await new Promise(r => setTimeout(r, ms));
-  } else if (act === 'screenshot' && tab) {
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
-    await markSessionTab(tab, cfg);
-    await syncSessionBar(tab.id, true);
-    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {format: 'png'});
-    return {image_data_url: dataUrl, url: tab.url, title: tab.title, via: 'chrome-extension'};
+    const all = await chrome.tabs.query({windowType: 'normal'}).catch(() => []);
+    tab = all[(cmd.tab || 0) - 1];
+    if (!tab) return {error: `there are ${all.length} tabs; say which one by its number in tabs`};
+    if (staysOff(tab.url, cmd, cfg)) return {error: OFF};
+    await takeTab(tab, false);
+  } else if (!tab) {                                      // nothing of its own yet: the page the user is looking at
+    tab = await frontTab();
+    if (!tab || isInternalUrl(tab.url) || staysOff(tab.url, cmd, cfg)) return {error: 'AGX has no page yet: open one, or pick one of the user\'s tabs with tabs and tab'};
+    await takeTab(tab, false);
   }
-  let extra = {};
-  if (['click', 'hover', 'type'].includes(act) && tab) {
-    if (isInternalUrl(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
-    await markSessionTab(tab, cfg);
-    await ensurePageVisuals(tab.id, cfg, lbl, true);
-    try { await ensureDebugger(tab.id); } catch {}
-    const locRes = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageLocate, args: [cmd]});
-    const loc = locRes && locRes[0] && locRes[0].result;
-    if (loc && loc.error) return loc;
-    if (loc && loc.cx != null && loc.cy != null) {
-      extra = {screenX: loc.screenX, screenY: loc.screenY};
-      try {
-        if (act === 'click') await cdpClick(tab.id, loc.cx, loc.cy);
-        else if (act === 'hover') await cdpHover(tab.id, loc.cx, loc.cy);
-        else if (act === 'type') await cdpType(tab.id, loc.cx, loc.cy, cmd.text || '', !!cmd.submit);
-      } catch (dbgErr) {
-        extra.fallback = String(dbgErr);
-        const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
-        const r0 = res && res[0] && res[0].result;
-        if (r0 && r0.error) return r0;
+  work.at = Date.now();
+  const id = tab.id;
+  if (act === 'close_tab') {
+    await chrome.tabs.remove(id);
+    work = null;
+    await saveWork();
+    return {note: 'closed the tab', title: tab.title};
+  }
+  tab = (await waitForTab(id, act === 'open' ? 12000 : 8000)) || tab;
+  if (staysOff(tab.url, cmd, cfg)) return {error: OFF};
+  if (isInternalUrl(tab.url) && !['open', 'back', 'forward', 'wait', 'show'].includes(act)) return {error: 'this is a page of the browser itself; open a website first'};
+  if (cmd.on_host && ['click', 'type', 'select', 'check', 'press', 'hover'].includes(act) && new URL(tab.url).hostname !== cmd.on_host) {
+    return {error: `the tab is on ${new URL(tab.url).hostname} now, not on ${cmd.on_host} any more: read it before you act on it`};
+  }
+  await groupTab(tab);
+  dialogs.length = 0;
+  work.popup = null;
+  work.acting = act === 'click' || act === 'press' || !!cmd.submit;
+  const live = isInternalUrl(tab.url) ? false : await ensureDebugger(id);
+  if (!isInternalUrl(tab.url)) await visuals(id, stepLabel(cmd), true);
+
+  if (act === 'show') {
+    const w = await chrome.windows.get(tab.windowId).catch(() => null);
+    await chrome.windows.update(tab.windowId, {focused: true, ...(w && w.state === 'minimized' ? {state: 'normal'} : {})}).catch(() => {});
+    await chrome.tabs.update(id, {active: true}).catch(() => {});
+  } else if (act === 'back' || act === 'forward' || act === 'reload') {
+    try { await {back: chrome.tabs.goBack, forward: chrome.tabs.goForward, reload: chrome.tabs.reload}[act](id); } catch { note = 'there is no page to go ' + act + ' to'; }
+    await new Promise(r => setTimeout(r, 250));
+  } else if (act === 'wait') {
+    const end = Date.now() + Math.min(Math.max((cmd.seconds || (cmd.text ? 10 : 2)) * 1000, 200), 12000);
+    const want = (cmd.text || '').toLowerCase();
+    let there = false;
+    while (Date.now() < end && !there) {
+      await new Promise(r => setTimeout(r, 250));
+      if (want) there = !!await inFrame(id, 0, w => document.body.innerText.toLowerCase().includes(w), [want], 2000);
+    }
+    if (want) note = there ? `“${cmd.text}” is there` : `“${cmd.text}” did not appear`;
+  } else if (act === 'screenshot') {
+    await inFrame(id, 0, clearBarInPage, [], 1500);
+    let data = null;
+    if (live) data = await cdp(id, 'Page.captureScreenshot', {format: 'png', captureBeyondViewport: !!cmd.full}, 6000).catch(() => null);
+    const shot = data ? 'data:image/png;base64,' + data.data : tab.active ? await chrome.tabs.captureVisibleTab(tab.windowId, {format: 'png'}).catch(() => null) : null;
+    await visuals(id);
+    return shot ? {image_data_url: shot, url: tab.url, title: tab.title, via: 'chrome-extension'} : {error: 'Chrome gave no picture of this tab; call show, then try again'};
+  } else if (act === 'press') {
+    if (!live) return {error: 'the keyboard cannot be used on this tab (are its DevTools open?)'};
+    const r = await cdpKey(id, cmd.key || cmd.text);
+    if (r.error) return r;
+    note = `pressed ${cmd.key || cmd.text || 'Enter'}`;
+  } else if (act === 'scroll') {
+    const direction = ['up', 'down', 'top', 'bottom'].includes(cmd.direction) ? cmd.direction : 'down';
+    const r = await inFrame(id, 0, pageDo, [{do: 'scroll', direction, amount: Math.min(Math.max(cmd.amount || 1, 1), 10)}]);
+    note = r && r.moved === 0 ? `cannot scroll ${direction} any further` : `scrolled ${direction}`;
+  } else if (['click', 'hover', 'type', 'select', 'check'].includes(act)) {
+    const at = cmd.ref != null ? place(cmd.ref) : cmd.x != null && cmd.y != null && ['click', 'hover'].includes(act) ? {frameId: 0} : null;
+    if (!at) return {error: cmd.ref != null ? `there is no element [${cmd.ref}]: use the numbers in the newest list` : 'say which element by its number, e.g. ref 7'};
+    const step = (what, more = {}) => inFrame(id, at.frameId, pageDo, [{do: what, ref: at.ref, n: at.n, show: tab.active, ...more}]);
+    if (act === 'select') {
+      const r = await step('select', {option: cmd.option || cmd.text || ''});
+      if (!r || r.error) return r || {error: 'the page did not answer'};
+      note = `chose “${r.said}”`;
+    } else {
+      if (act === 'check') {
+        const is = await step('state');
+        if (!is || is.error) return is || {error: 'the page did not answer'};
+        if (is.on === (cmd.on !== false)) note = `[${at.ref}] was ${is.on ? 'ticked' : 'unticked'} already`;
       }
-      await new Promise(r => setTimeout(r, 500));
-      if (act === 'click' || (act === 'type' && cmd.submit)) {
-        tab = (await waitForTab(tab.id, 6000)) || tab;
+      if (!note) {
+        const loc = await step('at', {x: cmd.x, y: cmd.y, hover: act === 'hover', typing: act === 'type'});
+        if (!loc || loc.error) return loc || {error: 'the page did not answer'};
+        const {x, y} = loc, byMouse = live && loc.reach && !(loc.covered && at.n);
+        if (act === 'hover') { if (byMouse) await cdpMove(id, x, y, tab.active); }
+        else if (byMouse) await cdpClick(id, x, y, tab.active);
+        else { const r = await step('press'); if (!r || r.error) return r || {error: 'the page did not answer'}; }
+        const said = at.ref ? `[${at.ref}]` : `(${cmd.x}, ${cmd.y})`;
+        note = {click: 'clicked ', hover: 'pointed at ', check: cmd.on === false ? 'unticked ' : 'ticked '}[act] + said;
+        if (loc.covered && at.n) note += ` (it lies behind “${loc.covered}”)`;
+        if (act === 'type') {
+          const text = String(cmd.text || ''), box = await step('focus');
+          if (!box || box.error) return box || {error: 'the page did not answer'};
+          const keys = live && at.frameId === 0;
+          if (keys && text) await cdp(id, 'Input.insertText', {text}).catch(() => {});
+          const got = await step('typed', {text}) || {};
+          note = `typed into ${said}` + (got.value ? `; it now says “${got.value}”` : '');
+          if (cmd.submit) {
+            const r = keys ? await cdpKey(id, 'Enter') : await step('enter');
+            if (r && r.error) return r;
+            note += ' and pressed Enter';
+          }
+        }
       }
     }
-  } else if (['scroll', 'select', 'check'].includes(act) && tab) {
-    if (isInternalUrl(tab.url)) return {error: 'cannot automate browser internal page: ' + tab.url};
-    tab = await ensureWindowVisible(tab, {focus: true, restoreMinimized: true});
-    await markSessionTab(tab, cfg);
-    await ensurePageVisuals(tab.id, cfg, lbl, true);
-    const res = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: pageAct, args: [cmd]});
-    const r0 = res && res[0] && res[0].result;
-    if (r0 && r0.error) return r0;
-    await new Promise(r => setTimeout(r, 350));
-  } else if (['read', 'find'].includes(act) && tab) {
-    tab = await ensureWindowVisible(tab, {focus: false, restoreMinimized: true});
   }
-  if (!tab) return {error: 'no active tab'};
-  await markSessionTab(tab, cfg);
-  if (isInternalUrl(tab.url)) {
-    return {
-      url: tab.url,
-      title: tab.title,
-      scroll: '0 of 0 px',
-      elements: '(browser internal page — open a website with open)',
-      text: '',
-      via: 'chrome-extension',
-      ...extra,
-    };
+  // Let the page react, follow a tab the click opened, then look.
+  await new Promise(r => setTimeout(r, 150));
+  if (work) work.acting = false;
+  if (work && work.popup) {
+    const t = await waitForTab(work.popup);
+    if (t && !staysOff(t.url || t.pendingUrl, cmd, cfg)) { await takeTab(t, true); note += '; it opened a new tab, which this is'; await groupTab(t); }
   }
-  await ensurePageVisuals(tab.id, cfg, lbl, true);
-  const snapRes = await withTimeout(chrome.scripting.executeScript({
-    target: {tabId: tab.id},
-    func: pageSnapshot,
-    args: [120, !!(cfg && cfg.autoMode)],
-  }), 6000, []);
-  await ensurePageVisuals(tab.id, cfg, '', false);
-  const s = (snapRes && snapRes[0] && snapRes[0].result) || {};
+  tab = (await waitForTab(work ? work.id : id)) || tab;
+  if (staysOff(tab.url, cmd, cfg)) return {error: OFF};
+  if (isInternalUrl(tab.url)) return {url: tab.url, title: tab.title, elements: '(an empty page: open a website)', text: '', note, via: 'chrome-extension'};
+  await inFrame(tab.id, 0, pageQuiet, [], 3000);
+  await visuals(tab.id);
+  const {out, whole} = await look(tab, cmd, cfg, act === 'read' ? 12000 : 3500);
   if (act === 'find') {
-    const q = (cmd.text || '').toLowerCase();
-    const lines = (s.text || '').split('\n').filter(l => l.toLowerCase().includes(q));
-    return {url: s.url || tab.url, matches: lines.slice(0, 20), via: 'chrome-extension'};
+    const q = (cmd.text || '').toLowerCase(), low = whole.toLowerCase(), hits = [];
+    let count = 0;
+    for (let i = q ? low.indexOf(q) : -1; i >= 0; i = low.indexOf(q, i + q.length)) {
+      if (count++ < 8) hits.push(whole.slice(Math.max(0, i - 160), i + 220).replace(/\n/g, ' '));
+    }
+    return {url: out.url, title: out.title, count, matches: hits, via: 'chrome-extension'};
   }
-  return {
-    url: s.url || tab.url,
-    title: s.title || tab.title,
-    scroll: `${s.scrollY || 0} of ${Math.max((s.height || 0) - (s.vh || 0), 0)} px`,
-    elements: (s.elements || []).map(fmtElement).join('\n') || '(none)',
-    refs_meta: (s.elements || []).map(e => ({ref: e.ref, k: e.k, name: e.name})),
-    text: s.text || '',
-    via: 'chrome-extension',
-    ...extra,
-  };
+  if (note) out.note = note.replace(/^; /, '');
+  if (dialogs.length) out.dialogs = dialogs.splice(0);
+  return out;
+}
+
+async function pointWord(cmd) {                           // what is at (x, y), so that AGX can name it when it asks
+  const tab = await workTab();
+  return tab ? await inFrame(tab.id, 0, pageDo, [{do: 'word', x: cmd.x, y: cmd.y}], 2000) || {} : {};
 }
 
 async function tryAutoToken(url) {
@@ -911,7 +899,7 @@ async function tryAutoToken(url) {
 
 function kick(force = false) {
   if (pollBusy) {
-    if (Date.now() - pollStartedAt > 25000) {
+    if (Date.now() - pollStartedAt > 32000) {
       pollBusy = false;
       if (waitAbort) {
         try { waitAbort.abort(); } catch {}
@@ -978,10 +966,14 @@ async function poll() {
     connected = true;
     updateBadge(true, cfg);
     const cmd = await r.json();
+    if (cmd && cmd.build) {
+      if (build && build !== cmd.build && !cmd.id) { chrome.runtime.reload(); return; }
+      build = build || cmd.build;
+    }
     if (cmd && cmd.id) {
       let out;
       try {
-        out = await withTimeout(runCmd(cmd, cfg), 18000, {error: 'Chrome extension command timed out'});
+        out = await withTimeout(cmd.action === 'word' ? pointWord(cmd) : runCmd(cmd, cfg), 24000, {error: 'the page took too long; read it again'});
       } catch (e) {
         out = {error: String(e)};
       }
@@ -1017,15 +1009,8 @@ async function poll() {
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'agx_status') {
     (async () => {
-      const cfg = await getCfg();
-      const tab = await activeTab();
-      const w = tab && tab.windowId != null ? await chrome.windows.get(tab.windowId).catch(() => null) : null;
-      sendResponse({
-        connected,
-        autoMode: cfg.autoMode,
-        tab: tab ? {title: tab.title, url: tab.url} : null,
-        windowState: w ? w.state : '',
-      });
+      const tab = await workTab();
+      sendResponse({connected, tab: tab ? {title: tab.title, url: tab.url} : null});
     })();
     return true;
   }
@@ -1035,52 +1020,22 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg && msg.type === 'agx_clear_session') {
-    clearAllSessionBars().then(() => sendResponse({ok: true}));
+    release().then(() => sendResponse({ok: true}));
     return true;
   }
   return false;
 });
 
 try {
-  chrome.windows.onFocusChanged.addListener(async winId => {
-    if (winId && winId > 0) {
-      const w = await chrome.windows.get(winId, {populate: true}).catch(() => null);
-      if (w) {
-        recordWinState(w);
-        const t = (w.tabs || []).find(x => x.active);
-        if (t && sessionTabs.has(t.id)) syncSessionBar(t.id, true);
-      }
-    }
-    kick();
-  });
-  if (chrome.windows.onBoundsChanged) {
-    chrome.windows.onBoundsChanged.addListener(async w => {
-      recordWinState(w);
-      lastPos.clear();
-      if (w && w.id != null && w.state !== 'minimized') {
-        const tabs = await chrome.tabs.query({windowId: w.id, active: true}).catch(() => []);
-        if (tabs[0] && sessionTabs.has(tabs[0].id)) syncSessionBar(tabs[0].id, true);
-      }
-      kick();
-    });
-  }
-  chrome.tabs.onActivated.addListener(info => {
-    if (info && info.tabId != null && sessionTabs.has(info.tabId)) syncSessionBar(info.tabId, false);
-    kick();
-  });
-  chrome.tabs.onUpdated.addListener((tabId, info) => {
-    if (info && info.status === 'complete' && sessionTabs.has(tabId)) syncSessionBar(tabId, true);
-    if (info && info.status === 'complete') kick();
-  });
-  chrome.tabs.onRemoved.addListener(tabId => {
-    sessionTabs.delete(tabId);
-    attachedTabs.delete(tabId);
-    lastPos.delete(tabId);
-    saveSessionTabs();
+  chrome.tabs.onCreated.addListener(t => { if (work && (t.openerTabId === work.id || (work.acting && !isInternalUrl(t.pendingUrl || t.url)))) work.popup = t.id; });
+  chrome.tabs.onRemoved.addListener(id => {
+    if (work && work.id === id) { work = null; saveWork(); }
+    attachedTabs.delete(id);
+    lastPos.delete(id);
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local') {
-      if (changes.enabled && changes.enabled.newValue === false) clearAllSessionBars();
+      if (changes.enabled && changes.enabled.newValue === false) release();
       kick(true);
     }
   });
@@ -1091,4 +1046,4 @@ try {
   chrome.alarms.onAlarm.addListener(a => { if (a && a.name === 'agx_keepalive') kick(); });
 } catch {}
 
-loadSessionTabs().then(() => poll());
+loadWork().then(() => poll());

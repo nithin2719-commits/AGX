@@ -1640,7 +1640,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif u.path == "/ext/token":
             origin = (self.headers.get("Origin") or "").strip()
-            ext_origin = bool(re.match(r"^(?:chrome-extension|moz-extension)://[A-Za-z0-9_{}-]{8,64}$", origin))
+            import browser
+            ext_origin = origin in {f"chrome-extension://{i}" for i in browser.ext_ids()}      # AGX's own extension and no other
             if not self.local or not (self._signed_in() or self._token_ok() or ext_origin):
                 self._deny(403, "authentication or extension origin required for /ext/token")
                 return
@@ -1654,7 +1655,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self._json({"ok": True, "connected": browser.ext_connected_local()})
             else:
                 wait = (parse_qs(u.query).get("wait") or ["0"])[0]
-                self._json(browser.ext_next(wait=wait))
+                self._json(dict(browser.ext_next(wait=wait), build=browser.ext_build()))
         elif u.path.startswith("/v1/"):
             self._api_get(u.path)
         elif u.path == "/file":

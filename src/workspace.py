@@ -239,7 +239,9 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
     to the browser and resume via ws_answer, with cancellation & voice policy parity."""
     import agent
     import security
+    import browser
     q, stop, mine, sites = queue.Queue(), threading.Event(), [], set(map(str, sites))
+    words = browser.last_words(convo)
 
     def _is_cancelled():
         if stop.is_set():
@@ -255,7 +257,7 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
                 else f"mcp:{args.get('server')}:{args.get('tool')}" if kind == "mcp"
                 else f"{kind}:{(args or {}).get('path') or (args or {}).get('command', '')[:60]}")
         _no_cache = ("computer", "write_file", "edit_file", "make_dir", "run_code", "run_command")
-        if site in sites and kind not in _no_cache:
+        if site in sites and kind not in _no_cache and (kind != "browser" or browser.goes_ahead(args, words)):
             return True
         aid = secrets.token_hex(6)
         box = ASKS[aid] = {"ev": threading.Event(), "ans": ""}
@@ -320,7 +322,7 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
             return bool(auto)
         if kind not in ("browser", "mcp", "computer"):
             return False
-        if auto and kind == "browser":
+        if auto and kind == "browser" and browser.goes_ahead(args, words):
             return True
         if auto and kind == "computer" and not security.is_sensitive_computer_action(args.get("action")):
             return True

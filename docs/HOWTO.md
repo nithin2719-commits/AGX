@@ -44,6 +44,7 @@ Inside a chat:
 | `!command` | run a command yourself, with your own rights |
 | `/undo` | take back AGX's last change to a file |
 | `/model code` | pick a kind of work, a size or an exact model |
+| `/colour green` | the terminal's colour: a name, `#ff8800`, or `wall` for your wallpaper's |
 | Esc | stop an answer |
 | Ctrl+O | show everything a folded card holds |
 

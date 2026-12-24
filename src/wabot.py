@@ -28,11 +28,12 @@ your routines, /new starts a fresh chat, /stop stops the reply in progress.
 """
 import glob, json, os, queue, re, secrets, shutil, subprocess, sys, tempfile, threading, time
 
+import browser
 import phone
 import providers
 import tgbot  # single source of truth for the dangerous-command list and shell markers
 from agx_env.platforms.session import clock, screen_locked, session_env
-from phone import browser_question, routines_text
+from phone import routines_text
 
 # ------------------------------------------------------------------ paths & config
 BASE = providers.BASE
@@ -45,7 +46,7 @@ PHONE_TOOLS = ("web_search", "read_url", "browser", "remember", "remind", "use_s
                "todo", "run_code", "computer", "draw")
 ASK_MINUTES = 10                 # how long a yes/always/no question waits for a reply
 PAIR_MINUTES = 10
-STEPS = 16
+STEPS = 40                       # a job in the browser takes many small ones
 CONFIG_VAR = "WHATSAPP_COMMANDS"
 AUTORUN_VAR = "WHATSAPP_AUTORUN"  # run commands with no yes/no confirmation (opt-in, needs commands on)
 ALERTS_VAR = "WHATSAPP_ALERTS"    # proactive alerts (battery/disk); on unless turned off
@@ -777,6 +778,7 @@ class Chat:
         self.jid, self.inbox, self.stop = jid, queue.Queue(), threading.Event()
         self.busy = False
         self.sites = set()                       # sites "always" was replied for
+        self.said = ""                           # the request being worked on, in the owner's words
         self.cmds = set()                        # programs "always" was replied for
         self.awaiting = None                     # {"ev", "text"} while a yes/no is pending
         self.alock = threading.Lock()
@@ -836,13 +838,12 @@ class Chat:
             return ok
         if kind != "browser":
             return False
-        site = args.get("site", "")
-        if site in self.sites:
-            return True
-        ans = self.ask(browser_question(args) + "\nreply: *yes* / *always* / *no*")
-        if ans == "a":
-            self.sites.add(site)
-        return ans in ("y", "a")
+        ok = phone.browser_ok(args, self.said, self.sites, auto=autorun_on(),
+                              ask=lambda q: self.ask(q + "\nreply: *yes* / " + ("" if args.get("weighty") else "*always* / ") + "*no*"))
+        if args.get("weighty") or not ok:
+            log_activity(f"{args.get('action')} {args.get('element') or 'the page'} on {args.get('site')}", ok,
+                         "you asked for it" if ok else "you said no", "browser")
+        return ok
 
     def _allow(self, kind, args):
         """(allowed, why) for a command or a power action."""
@@ -1070,6 +1071,7 @@ class Chat:
                          "at": time.strftime("%H:%M")})
         msgs = [{"role": m["role"], "content": m["content"]} for m in c["log"][-16:]
                 if m.get("kind", "text") == "text" and m.get("content") and not m.get("err")]
+        self.said = browser.last_words(msgs)
         ctx = {"todo": c.get("todo") or [], "chat_id": c["id"],
                "trace": [t for m in c["log"] if m.get("tools") for t in m["tools"] if isinstance(t, str)][-30:]}
         done = threading.Event()

@@ -29,9 +29,10 @@ next message; /detach talks to the phone assistant again and /rc switches.
 """
 import json, os, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request, uuid
 
+import browser
 import phone
 import providers
-from phone import browser_question, routines_text
+from phone import browser_question, routines_text  # noqa: F401 (routines asks with it)
 
 STATE = os.path.join(providers.STATE, "telegram")
 API = "https://api.telegram.org"
@@ -45,7 +46,7 @@ ASK_EVERY_TIME = {"sh", "bash", "zsh", "fish", "sudo", "doas", "su", "pkexec", "
                   "shutdown", "poweroff"}
 SHELL_JOIN = re.compile(r"[;&|`<>\n]|\$\(")
 PAIR_MINUTES = 10
-STEPS = 16
+STEPS = 40                   # a job in the browser takes many small ones
 COMMANDS = [("new", "start a fresh chat"), ("img", "draw a picture: /img a fox in snow"),
             ("shot", "a picture of what AGX's browser shows"),
             ("rc", "remote control: follow and steer an agx terminal session"),
@@ -266,6 +267,7 @@ class Chat:
         self.chat_id, self.inbox, self.stop = chat_id, queue.Queue(), threading.Event()
         self.busy = False
         self.sites = set()                       # sites "Always" was tapped for
+        self.said = ""                           # the request being worked on, in the owner's words
         self.cmds = set()                        # programs "Always" was tapped for
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -299,13 +301,7 @@ class Chat:
             return True
         if kind != "browser":
             return False
-        site = args.get("site", "")
-        if site in self.sites:
-            return True
-        ans = ask(self.chat_id, browser_question(args), stop=self.stop)
-        if ans == "a":
-            self.sites.add(site)
-        return ans in ("y", "a")
+        return phone.browser_ok(args, self.said, self.sites, ask=lambda q: ask(self.chat_id, q, stop=self.stop))
 
     def _record(self):
         import agent
@@ -402,6 +398,7 @@ class Chat:
                          "at": time.strftime("%H:%M")})
         msgs = [{"role": m["role"], "content": m["content"]} for m in c["log"][-16:]
                 if m.get("kind", "text") == "text" and m.get("content") and not m.get("err")]
+        self.said = browser.last_words(msgs)
         ctx = {"todo": c.get("todo") or [], "chat_id": c["id"],
                "trace": [t for m in c["log"] if m.get("tools") for t in m["tools"] if isinstance(t, str)][-30:]}
         done = threading.Event()

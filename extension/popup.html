@@ -12,9 +12,6 @@
     .badge.auto { background: rgba(37, 99, 235, 0.25); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); }
     .card { padding: 9px 11px; border-radius: 9px; border: 1px solid #1e293b; background: #0d1522; margin: 8px 0 10px; font-size: 12px; }
     .tabline { color: #93c5fd; font-size: 11px; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .mode-box { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 8px; background: #0f172a; border: 1px solid #1e293b; margin-top: 8px; }
-    .mbtn { background: transparent; color: #94a3b8; border: 0; border-radius: 6px; padding: 6px 8px; font: 600 11.5px/1.2 system-ui, sans-serif; cursor: pointer; }
-    .mbtn.on { background: rgba(37, 99, 235, 0.28); color: #bae6fd; box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.5); }
     label.lbl { display: block; font-size: 11px; color: #94a3b8; margin: 10px 0 4px; }
     input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid #1e293b; background: #0f172a; color: #f8fafc; font-family: monospace; font-size: 12px; }
     .chk { display: flex; align-items: center; gap: 7px; color: #e2e8f0; font-size: 12.5px; cursor: pointer; margin-top: 10px; }
@@ -31,26 +28,21 @@
   <h1>
     <span class="dot" id="dot"></span>
     <span>AGX Browser Control</span>
-    <span class="badge auto" id="modebadge">AUTO</span>
   </h1>
   <div class="card">
     <div id="status">Checking connection…</div>
-    <div class="tabline" id="tabinfo">Detecting working tab…</div>
+    <div class="tabline" id="tabinfo"></div>
   </div>
-  <div class="mode-box" role="radiogroup" aria-label="AGX execution mode">
-    <button type="button" class="mbtn on" id="m-auto">Auto · Active Tab</button>
-    <button type="button" class="mbtn" id="m-manual">Manual · Ask First</button>
-  </div>
-  <label class="chk"><input id="en" type="checkbox" checked><span>Browser control enabled</span><small>tab only</small></label>
+  <label class="chk"><input id="en" type="checkbox" checked><span>Browser control enabled</span></label>
   <label class="lbl" for="url">AGX Dashboard URL</label>
   <input id="url" type="text" value="http://127.0.0.1:8765">
   <label class="lbl" for="tok">AGX Token (from <code>agx api --show</code>)</label>
   <input id="tok" type="password" placeholder="paste X-AGX-Token">
   <div class="row">
-    <button class="ghost" id="clear">Clear Tab UI</button>
+    <button class="ghost" id="clear">Leave this tab</button>
     <button class="pri" id="save">Save &amp; Connect</button>
   </div>
-  <div class="hint">Reload in <code>chrome://extensions</code> after updates.</div>
+  <div class="hint">AGX works in one tab, in the blue AGX group. Cancel in Chrome's bar stops it.</div>
   <script src="popup.js"></script>
 </body>
 </html>

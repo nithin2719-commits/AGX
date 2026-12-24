@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-24
+
+### Added
+- **AGX works in a tab of its own in your Chrome**, in a blue "AGX" group, while you go on using the others. It opens pages in the background, follows a link into a new tab, and never navigates one of your own tabs away. *Cancel* in Chrome's "is debugging this browser" bar stops it.
+- **`/colour`** changes the terminal's colour: `/colour green`, `/colour #ff8800`, or `/colour wall` for your wallpaper's. From the shell: `agx colour green`.
+- **A logo**: an A whose bar is the bar of the G. It takes the place of the X in the web app, the browser tab and the terminal.
+
+### Changed
+- **On WhatsApp with auto-run on, AGX does what you ask in the browser without a question for every site.** "Send ada a mail" is your yes to pressing Send. It still asks before it pays, hands out access, or sends or deletes something you did not ask for, and shows what would be sent. The same goes for auto mode in the terminal and the web app.
+- One message from your phone may take 40 steps instead of 16, and jobs in the browser go to the stronger models.
+
+### Fixed
+- **Words landed in the wrong box.** The boxes and buttons of a page got new numbers after every step; they keep them now. What was typed is read back and told to the model.
+- Enter, Control+Enter and other keys are real key presses in your Chrome. Typing replaces what a box held instead of adding to it.
+- The whole of a long page can be read and searched, not its first 3,500 characters. Frames, web components and scrolling panels work, and an open dialog comes first in the list.
+- Screenshots of a page in your Chrome reach your phone.
+- A question a page asks ("Really delete it?") no longer blocks AGX: it answers no and says so.
+
+### Security
+- Tests and graded forms are read, never filled in, in your own Chrome too. That rule held only in AGX's own browser.
+- Pages on your computer and network are left alone also when a link or a tab leads there, and a yes for one site does not count when the tab has moved to another.
+- Only AGX's own extension can fetch its token; any extension could.
+- What a web page says is marked for the model as text from outside, not as instructions.
+
 ## [4.5.0] - 2026-12-24
 
 ### Added

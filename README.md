@@ -1,13 +1,13 @@
 <div align="center">
 
-<img src="docs/assets/shots/opening.webp" alt="The AGX opening: a ring of light with the letters AGX, circuit lines running out of it, then the home page with its big clock" width="100%">
+<img src="docs/assets/logo.svg" alt="The AGX logo: an A whose bar is the bar of a G" width="96">
 
 # AGX
 
 **Your own AI assistant, on your own computer, running on free models.**
 
-It solves CTF challenges, writes and runs code, talks, draws and looks after your machine.<br>
-One assistant in the browser, in the terminal and on your phone.
+It solves CTF challenges, writes and runs code, works in your browser, talks, draws and looks after your machine.<br>
+One assistant in a web app, in the terminal and on WhatsApp.
 
 [![ci](https://img.shields.io/github/actions/workflow/status/nithin2719-commits/AGX/ci.yml?branch=main&style=flat-square&label=tests&labelColor=0c0c0d&color=4f8cff)](https://github.com/nithin2719-commits/AGX/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/nithin2719-commits/AGX?style=flat-square&label=release&labelColor=0c0c0d&color=4f8cff)](https://github.com/nithin2719-commits/AGX/releases/latest)
@@ -18,6 +18,8 @@ One assistant in the browser, in the terminal and on your phone.
 [Start](#start-in-three-steps) · [Free keys](#3-add-a-free-key) · [What it does](#what-it-does) · [CTF results](#how-good-is-it-at-ctf-challenges) · [Privacy](#what-leaves-your-computer) · [How it is built](#how-it-is-built) · [Guides](#guides)
 
 <sub>made by <a href="https://github.com/nithin2719-commits"><b>N4G1</b></a></sub>
+
+<img src="docs/assets/shots/opening.webp" alt="The AGX opening: a ring of light with the letters AGX, circuit lines running out of it, then the home page with its big clock" width="100%">
 
 </div>
 
@@ -33,7 +35,7 @@ AGX is one program that you run yourself. It knows 15 places to get a language m
 
 <img src="docs/assets/shots/terminal.webp" alt="A terminal recording: AGX opens and greets N4G1, writes primes.py, runs it and shows the result, then solves a small CTF challenge and shows the flag" width="100%">
 
-<div align="center"><sub>A real session. Only the time spent waiting for the model is shortened. The look follows your wallpaper: this is N4G1's.</sub></div>
+<div align="center"><sub>A real session. Only the time spent waiting for the model is shortened. The web app follows your wallpaper: this is N4G1's. The terminal takes any colour: <code>/colour green</code>, <code>/colour wall</code>.</sub></div>
 
 ## Start in three steps
 
@@ -138,6 +140,19 @@ Ask for something and AGX does it: it reads and edits your files, runs code and 
 - **Compare** asks several models the same thing side by side.
 - **31 skills** (`/plan`, `/debug`, `/research`, `/webapp` …), and you can add your own.
 
+### Works in your browser
+
+"Send ada a mail that I'm late." "Find the cheapest one and open it." AGX does it in your own Chrome, with the sites you are signed in to, in **a tab of its own** while you go on using the others:
+
+| | |
+|---|---|
+| **It sees** | the page's text and every box and button, by number, frames and dialogs included |
+| **It does** | click, type, choose, scroll, follow links and tabs, and check after each step what really happened |
+| **It asks** | on a new site; in auto mode only before it pays, gives access, or sends or deletes something you did not ask for |
+| **It never** | types passwords or card numbers, fills in tests, or opens pages on your own network |
+
+Load the `extension` folder once in `chrome://extensions` ([how](docs/BROWSER.md#your-own-chrome)). Without it AGX uses a hidden browser of its own.
+
 ### Voice
 
 <table>
@@ -172,7 +187,7 @@ On a laptop with an RTX 3070 Ti: under a second for those, 2 to 3 seconds for a 
 </tr>
 </table>
 
-See how the machine is doing, free up space, change the volume, lock it. The page follows your desktop's wallpaper and takes its colours from it. On your phone, open the same app over [Tailscale](docs/HOWTO.md#on-your-phone), or write to AGX on [Telegram](docs/TELEGRAM.md) or [WhatsApp](docs/WHATSAPP.md).
+See how the machine is doing, free up space, change the volume, lock it. The page follows your desktop's wallpaper and takes its colours from it. On your phone, open the same app over [Tailscale](docs/HOWTO.md#on-your-phone), or write to AGX on [WhatsApp](docs/WHATSAPP.md) or [Telegram](docs/TELEGRAM.md) as you would to a friend: "lock my laptop", "volume 40", "send me a screenshot", "mail ada that I'm late". To link WhatsApp, open **Phone** in the web app and scan the code.
 
 ### Every model behind one address
 
@@ -247,7 +262,7 @@ flowchart LR
 | `src/agent.py`, `src/checks.py`, `src/repomap.py` | the assistant's tools, checking its edits, the map of a codebase |
 | `src/ctfagent.py`, `src/ctfquick.py`, `src/ctfnotes.py` | the CTF solver, its instant attacks, the notes it looks things up in |
 | `src/voice.py`, `src/agx_env/interfaces/` | listening, speaking, being interrupted |
-| `web/` | the whole web app: edit, reload, done |
+| `web/`, `extension/` | the whole web app: edit, reload, done; and what lets AGX work in your Chrome |
 | `skills/`, `crew/` | the assistant's skills, and the scripts of the coding crew |
 | `src/agx_env/` | systems (Linux, Windows), security, workers, automation |
 

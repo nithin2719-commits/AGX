@@ -70,7 +70,10 @@ The assistant gets its safe tools: web search and reading pages, memory, skills,
 searching your past chats, helper agents for multi-part research, its checklist,
 saving new skills, and AGX's [browser](BROWSER.md) on your computer. It reads
 pages freely; before it clicks or types on a site it asks you — reply *yes* /
-*always* / *no* (*always*: that site, for this chat). The WhatsApp assistant does
+*always* / *no* (*always*: that site, for this chat). With auto-run on (below) it
+does not ask: "send ada@example.com a mail that I'm late" is your yes to pressing
+Send. Only paying, handing out access, and sending or deleting something you did
+not ask for still wait for your *yes*. The WhatsApp assistant does
 **not** write or edit files; for that, start the work in `agx` and follow it with
 [remote control](REMOTE.md).
 

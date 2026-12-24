@@ -552,7 +552,7 @@ def approver(rec):
             return False
         if kind != "browser":
             return True
-        if args.get("site") in sites:
+        if args.get("site") in sites and not args.get("weighty"):
             return True
         try:
             import tgbot

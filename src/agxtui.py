@@ -7,8 +7,8 @@ behind.
     ┌──────────────────────────────────────────────────────────┐
     │ welcome card · messages · replies · tool steps · output  │  scrolls: wheel, PgUp/PgDn
     │                                                          │
-    │ ✕ Writing…  model · 3s · esc to stop                     │  status
-    │ ╭─ ✕ auto ───────────────────────────────────────────╮   │
+    │ Λ Writing…  model · 3s · esc to stop                     │  status
+    │ ╭─ Λ auto ───────────────────────────────────────────╮   │
     │ │ › message                                          │   │  input
     │ ╰────────────────────────────────────────────────────╯   │
     │  agx  2 messages · local          enter send · / cmds    │  hints
@@ -35,7 +35,7 @@ from prompt_toolkit.layout.processors import AfterInput, ConditionalProcessor
 from prompt_toolkit.layout.utils import explode_text_fragments
 from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from prompt_toolkit.utils import get_cwidth
-from prompt_toolkit.styles import Style
+from prompt_toolkit.styles import DynamicStyle, Style
 from prompt_toolkit.widgets import TextArea
 from rich.color import ColorType
 from rich.console import Console, Group
@@ -303,7 +303,7 @@ class User(Item):
         t = Text.assemble(("› ", f"bold {BLUE}"), ("\n".join(rows[:FOLD - 2]) if cut else text, FG), (cut or "", DIM))
         if self.attach:
             t.append(f"  📎 {os.path.basename(self.attach)}", style=MUTE)
-        return ui.render(Padding(t, (0, 1), style="on #141b27", expand=True), width)
+        return ui.render(Padding(t, (0, 1), style=f"on {agxui.TINT}", expand=True), width)
 
 
 class Ansi(Item):
@@ -562,7 +562,8 @@ class Capture(io.TextIOBase):
 
 # ------------------------------------------------------------------ the view
 PLACEHOLDER = "\U0010eeee"                     # a cell of a kitty picture
-SELECTED = " bg:#2b4f8a"
+def selected():
+    return f" bg:{agxui._mix(BLUE, '#0c1017', .5)}"
 
 
 def cells(line):
@@ -597,7 +598,7 @@ class ChatView(UIControl):
 
     def _mark(self, n, line):
         lo, hi = self._range()
-        return [(st + SELECTED if lo <= (n, col) <= hi else st, ch) for st, ch, col, w in cells(line)]
+        return [(st + selected() if lo <= (n, col) <= hi else st, ch) for st, ch, col, w in cells(line)]
 
     def selected_text(self):
         lo, hi = self._range()
@@ -911,6 +912,14 @@ class TUI:
     # -- voice: the conversation by voice, with a big sphere in the middle of the terminal
     VOICE_WORDS = {"connecting": "Starting", "listening": "Listening", "transcribing": "Catching that", "thinking": "Thinking",
                    "speaking": "Speaking", "muted": "Microphone off", "error": "Voice stopped", "off": "Voice off"}
+
+    def recolour(self):
+        """The accent has changed: whatever was drawn is drawn again."""
+        self.rcon.push_theme(Theme(self.agx.THEME))
+        for it in self.items:
+            if hasattr(it, "cache"):
+                it.cache.clear()
+        self.refresh()
 
     def asking(self):
         return self.ask_state is not None
@@ -1614,7 +1623,7 @@ class TUI:
             return []
 
         def label():
-            g = agxui.GLYPHS[int(time.time() / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
+            g = agxui.GLYPHS[int(time.time() / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else agxui.MARK
             att = f" · 📎 {os.path.basename(s['attach'])}" if s.get("attach") else ""
             mode = s.get("mode") or "auto"
             cols = get_app().output.get_size().columns
@@ -1753,10 +1762,10 @@ class TUI:
         self.view = ChatView(self)
 
         def header():
-            # ✕ AGX at the top left once the big logo has scrolled away; the
-            # X morphs while a reply is coming, like the spinner
+            # Λ AGX at the top left once the big logo has scrolled away; the
+            # mark moves while a reply is coming, like the spinner
             t = time.time()
-            g = agxui.GLYPHS[int(t / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else "✕"
+            g = agxui.GLYPHS[int(t / 0.09) % len(agxui.GLYPHS)] if self.busy and agxui.animate() else agxui.MARK
             out = [("", " " * (MARGIN + 1)), ("class:glyph", g + " "), ("class:brand", "AG"), ("class:brandx", "X")]
             if s.get("project"):
                 out += [("class:hint", "  ·  "), ("class:brandx", "◆ "), ("class:label", project_name())]
@@ -1820,13 +1829,16 @@ class TUI:
                 Window(FormattedTextControl(menu), wrap_lines=False), filter=Condition(lambda: menu_state() is not None))),
             Float(top=1, right=MARGIN + 1, content=ConditionalContainer(Window(FormattedTextControl(deck), dont_extend_width=True, dont_extend_height=True),
                                                                         filter=Condition(lambda: bool(deck_room()[0])) & ~voicing))])
-        style = Style.from_dict({
+        style = DynamicStyle(lambda: painted(BLUE))
+
+        @functools.lru_cache(maxsize=2)
+        def painted(_accent): return Style.from_dict({
             "border": LINE, "glyph": f"bold {BLUE}", "label": FG2, "fg": FG,
             "brand": f"bold {FG}", "brandx": f"bold {BLUE}",
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
             "warn": "#fbbf24 bold", "ok": "#4ade80", "auto-suggestion": DIM,
-            "mode-auto": "#fbbf24 bold", "mode-plan": "#6cc6ff bold",
-            "menu": "bg:#0c1017", "menu-on": "bg:#182238", "menu-mark": f"bold {BLUE}", "menu-hit": f"bold {agxui.BLUE_HI}",
+            "mode-auto": "#fbbf24 bold", "mode-plan": f"{agxui.BLUE_HI} bold",
+            "menu": "bg:#0c1017", "menu-on": f"bg:{agxui.PICKED}", "menu-mark": f"bold {BLUE}", "menu-hit": f"bold {agxui.BLUE_HI}",
             "menu-name": FG, "menu-meta": MUTE,
         })
         from prompt_toolkit.output.defaults import create_output

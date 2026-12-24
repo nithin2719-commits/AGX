@@ -45,7 +45,9 @@ from rich import box as rbox
 
 # The palette, shared with the web dashboard.
 FG, FG2, MUTE, DIM, LINE = "#edf1f7", "#b9c3d2", "#8392a6", "#586676", "#334257"
+# The one accent, light and deep. /colour repaints it (paint(), below); the names stay BLUE.
 BLUE, BLUE_HI, BLUE_LO = "#4f8cff", "#8ab6ff", "#3d74e6"
+SHADE, PICKED, TINT, PALE = "#2b4c8f", "#1b2a45", "#141b27", "#9ecbff"      # the logo's shadow, a chosen row, your words' ground, code
 
 # "ANSI Shadow" letters. Solid blocks take the colour, the box-drawing
 # strokes are the shadow.
@@ -68,8 +70,9 @@ VERBS = ["Thinking", "Routing", "Reasoning", "Weaving", "Distilling", "Untanglin
          "Cross-checking", "Composing", "Decoding", "Synthesizing", "Mulling", "Calibrating",
          "Sketching", "Wiring it up", "Connecting dots", "Brewing"]
 DRAW_VERBS = ["Drawing", "Sketching", "Painting", "Lighting the scene", "Mixing colours", "Framing"]
-# The spinner: a dot that grows into the X of the logo and back.
-GLYPHS = ["·", "∙", "×", "✕", "✖", "✕", "×", "∙"]
+# AGX in one character, and the spinner: a dot that opens into it and closes again.
+MARK = "Λ"
+GLYPHS = ["·", "˄", "∧", "Λ", "A", "Λ", "∧", "˄"]
 # Slows the intro for recording it (AGX_ANIM_SPEED=0.25 plays it at quarter speed).
 SPEED = max(0.05, float(os.environ.get("AGX_ANIM_SPEED", "1") or 1))
 
@@ -109,6 +112,47 @@ def _mix(a, b, t):
 EDGE = (BLUE_HI, BLUE_LO)
 GLITCH = "▓▒░▚▞▟▙╳/\\<>#=+01"
 
+# ------------------------------------------------------------------ the colour (/colour)
+COLOURS = {"blue": "#4f8cff", "cyan": "#22c7e8", "teal": "#2dd4bf", "green": "#4ade80", "lime": "#a3e635", "yellow": "#facc15",
+           "orange": "#fb923c", "red": "#f8716f", "pink": "#f472b6", "purple": "#a78bfa", "white": "#dfe5ee"}
+
+
+def colour_of(said):
+    """The accent for a name, a #hex or "wall" (the wallpaper's own colour); None when it is none of these. One that would not
+    show on a dark terminal is made lighter."""
+    said = str(said or "").strip().lower()
+    if said == "wall":
+        try:
+            import workspace
+            said = "#" + (workspace.wall_state().get("palette") or {})["accent"]
+        except Exception:
+            return None
+    c = COLOURS.get(said, said if said.startswith("#") else "#" + said)
+    if re.fullmatch(r"#[0-9a-fA-F]{3}", c):
+        c = "#" + "".join(x * 2 for x in c[1:])
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}", c):
+        return None
+    light = lambda x: sum(w * v for w, v in zip((.3, .59, .11), _hex(x)))
+    while light(c) < 105:
+        c = _mix(c, "#ffffff", .12)
+    return c.lower()
+
+
+def paint(accent):
+    """Everything blue takes this accent, here and in the modules that draw with it."""
+    import sys
+    if accent == COLOURS["blue"]:
+        new = {"BLUE": accent, "BLUE_HI": "#8ab6ff", "BLUE_LO": "#3d74e6", "SHADE": "#2b4c8f", "PICKED": "#1b2a45", "TINT": "#141b27", "PALE": "#9ecbff"}
+    else:
+        new = {"BLUE": accent, "BLUE_HI": _mix(accent, "#ffffff", .36), "BLUE_LO": _mix(accent, "#000000", .16), "SHADE": _mix(accent, "#0b0f16", .56),
+               "PICKED": _mix(accent, "#0c1017", .78), "TINT": _mix(accent, "#10151e", .91), "PALE": _mix(accent, "#ffffff", .5)}
+    new["EDGE"] = (new["BLUE_HI"], new["BLUE_LO"])
+    here = sys.modules[__name__]
+    for m in [here] + [m for m in list(sys.modules.values()) if getattr(m, "agxui", None) is here]:
+        for k, v in new.items():
+            if hasattr(m, k):
+                setattr(m, k, v)
+
 
 def edge(x, width, lit=1.0):
     """The colour of column x of a box this wide; lit 0 is a plain line, 1 fully lit."""
@@ -143,7 +187,7 @@ def _colour(ch, letter, row, glow, rows=6):
         return None
     solid = ch in SOLID
     if letter == "X":
-        base = _mix(BLUE_HI, BLUE_LO, row / (rows - 1)) if solid else "#2b4c8f"
+        base = _mix(BLUE_HI, BLUE_LO, row / (rows - 1)) if solid else SHADE
     else:
         base = FG if solid else "#3a4658"
     return _mix(base, "#ffffff", glow * (0.85 if solid else 0.6)) if glow else base
@@ -299,7 +343,7 @@ class Shimmer:
         band = (t * 16) % (len(word) + 10) - 4
         for i, ch in enumerate(word):
             d = abs(i - band)
-            out.append(ch, style=_mix("#5d7fc4", "#e4eeff", max(0.0, 1 - d / 3)))
+            out.append(ch, style=_mix(_mix(BLUE, MUTE, .4), "#eef3ff", max(0.0, 1 - d / 3)))
         bits = [f"{int(t)}s"]
         d = self.detail() if callable(self.detail) else self.detail
         if d:
@@ -701,7 +745,7 @@ def welcome_card(con, info, t=None, width=None):
         right.add_row(Text(""))
         right.add_row(head("Your chats"))
         right.add_row(chat_list(recent, rows=12))
-    title = Text.assemble((" ✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
+    title = Text.assemble((f" {MARK} ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
                           (f" {info['version']} " if info.get("version") else " ", MUTE))
     if width >= 84:
         # one vertical rule between the columns, as tall as the taller one
@@ -873,7 +917,7 @@ def home(info, t=None, idle=None, width=100, height=None, light=None):
         rows = inner - 1 if wide else inner - left_rows - 2
     right = [head("Your chats"), chat_list(recent, rows=rows, hint=rows >= 5, brief=cw < 84)] if recent else \
         [head("Your chats"), Text("Nothing yet." if rows < 4 else "Nothing yet. What you ask here and in the web app shows up here.", style=DIM)]
-    title = Text.assemble(("✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
+    title = Text.assemble((f"{MARK} ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
                           (f" {info['version']}" if info.get("version") else "", MUTE))
     if wide:
         body = Table(box=DIVIDER, show_header=False, show_edge=False, padding=(0, 1), expand=True, border_style=LINE)
@@ -1403,8 +1447,8 @@ class InputBox:
             return out
 
         def label():
-            # ╭─ ✕ model ──╮ with the X breathing while the box waits
-            g = GLYPHS[int(time.time() / 0.16) % len(GLYPHS)] if animate() else "✕"
+            # ╭─ Λ model ──╮ with the mark breathing while the box waits
+            g = GLYPHS[int(time.time() / 0.16) % len(GLYPHS)] if animate() else MARK
             return [("class:border", "╭─"), ("class:glyph", f" {g}"), ("class:label", f" {self.title()} ")]
 
         line = lambda ch, **k: Window(char=ch, height=1, style="class:border", **k)
@@ -1434,9 +1478,9 @@ class InputBox:
             "arrow": f"bold {BLUE}", "input": FG, "placeholder": DIM, "bar": MUTE, "hint": DIM, "key": FG2,
             "warn": "#fbbf24", "auto-suggestion": DIM,
             "completion-menu": "bg:#0e1219", "completion-menu.completion": f"bg:#0e1219 {FG2}",
-            "completion-menu.completion.current": "bg:#1b2a45 #ffffff bold",
+            "completion-menu.completion.current": f"bg:{PICKED} #ffffff bold",
             "completion-menu.meta.completion": f"bg:#0e1219 {DIM}",
-            "completion-menu.meta.completion.current": f"bg:#1b2a45 {FG2}",
+            "completion-menu.meta.completion.current": f"bg:{PICKED} {FG2}",
             "scrollbar.background": "bg:#141922", "scrollbar.button": "bg:#334257",
         })
         self.app = _ReflowApp(layout=layout, key_bindings=kb, style=style, full_screen=False,

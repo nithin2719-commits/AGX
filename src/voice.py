@@ -2511,7 +2511,7 @@ def _voice_approve(kind, args, ask_fn=None, perm_mode="auto"):
         return False
 
     if kind == "browser":
-        if mode == "auto":
+        if mode == "auto" and not (args or {}).get("weighty"):          # heard wrong is quickly said: sending and paying are asked
             return True
         return bool(ask_fn(kind, args)) if callable(ask_fn) else False
 

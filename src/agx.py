@@ -97,7 +97,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
-VERSION = "4.5.0"
+VERSION = "4.6.0"
 CODE = os.path.dirname(os.path.realpath(__file__))                                   # the modules
 HOME = os.path.dirname(CODE) if os.path.basename(CODE) == "src" else CODE            # state/, config.env, web/, skills/
 if CODE not in sys.path:
@@ -139,6 +139,22 @@ THEME = {"accent": "#4f8cff", "acc": "bold #4f8cff", "fg": "#edf1f7", "fg2": "#b
          "markdown.item.bullet": "#4f8cff", "markdown.item.number": "#4f8cff",
          "markdown.block_quote": "#8392a6", "markdown.table.border": "#334257",
          "markdown.table.header": "bold #b9c3d2"}
+
+
+def recolour(said):
+    """Take this accent (a name, a #hex, "wall"). False when there is no such colour."""
+    accent = agxui.colour_of(said) if RICH else None
+    if not accent:
+        return False
+    agxui.paint(accent)
+    bold = f"bold {accent}"
+    THEME.update({"accent": accent, "acc": bold, "markdown.code": agxui.PALE, "markdown.link": accent, "markdown.link_url": accent,
+                  "markdown.h1": f"bold {agxui.BLUE_HI}", "markdown.item.bullet": accent, "markdown.item.number": accent})
+    for c in (con, err):
+        c.push_theme(Theme(THEME))
+    if TUI:
+        TUI.recolour()
+    return True
 
 
 class Plain:
@@ -1079,11 +1095,10 @@ def approver(s):
                 return _ask_tui(preview, question, lambda: tools.append(switch))
             return _ask_inline(preview, question, lambda: tools.append(switch))
         if switch.startswith("site:"):                  # the browser: "a" allows that site for this chat
-            if mode == "auto":
-                return True
+            import browser
             sites = s.setdefault("allow_sites", [])
-            if switch[5:] in sites:
-                return True
+            if (mode == "auto" or switch[5:] in sites) and browser.goes_ahead(args, browser.last_words(s.get("log"))):
+                return True                             # paying, and sending or deleting what nobody asked for, is asked all the same
             if TUI:
                 return _ask_tui(preview, question, lambda: sites.append(switch[5:]))
             return _ask_inline(preview, question, lambda: sites.append(switch[5:]))
@@ -1956,6 +1971,28 @@ def cmd_name(sub):
     con.print(f"[ok]✓[/ok] hello, {chosen_name()}" if chosen_name() else "[ok]✓[/ok] back to your account's name", highlight=False)
 
 
+def cmd_colour(said):
+    """/colour: the colours there are; /colour green, #ff8800 or wall: take it, and keep it."""
+    from agx_env.core.config import read_config_env, set_config_env_value
+    if not RICH:
+        die("colours need the rich package")
+    said = str(said or "").strip().lower()
+    said = {"reset": "blue", "default": "blue", "wallpaper": "wall", "violet": "purple", "grey": "white", "gray": "white"}.get(said, said)
+    if said:
+        if not recolour(said):
+            con.print(Text(f"no colour called {said}: one of these, a #hex such as #ff8800, or wall for your wallpaper's", style="warn"))
+        else:
+            set_config_env_value("AGX_COLOUR", said)
+            con.print(Text.assemble(("● ", "accent"), (said, "fg"), ("  is AGX's colour now, here and in every new terminal", "mute")))
+            return
+    now = (read_config_env().get("AGX_COLOUR") or "blue").lower()
+    row = Text()
+    for name, c in agxui.COLOURS.items():
+        row.append("●\u00a0", style=c).append(name + ("\u00a0←\u00a0now" if name == now else "") + "   ", style="fg" if name == now else "mute")
+    con.print(row)
+    con.print(Text(f"/colour green · /colour #ff8800 · /colour wall (your wallpaper's)" + (f"   now: {now}" if now not in agxui.COLOURS else ""), style="dim"))
+
+
 def cmd_key(sub):
     """agx key: which keys there are; agx key nvidia: paste one (hidden), save it, try it."""
     if sub and sub[0].lower() in SEARCH_KEYS:
@@ -2038,6 +2075,7 @@ COMMANDS = {
     "/retry": "ask the last question again",
     "/copy": "copy the last answer (or /copy img for the last picture's path)",
     "/name": "what AGX calls you, here and in the web app: /name Ada · /name --clear",
+    "/colour": "the terminal's colour: /colour green · #ff8800 · wall (your wallpaper's)",
     "/save": "save this chat as Markdown: /save [file.md]",
     "/history": "your recent chats, from here and the web app",
     "/load": "reopen a chat from /history: /load 2",
@@ -2116,6 +2154,12 @@ def make_completer(be):
                     if word.lower() in x.lower():
                         yield Completion(x, -len(word))
                 return
+            m = re.match(r"^/(?:colou?r|theme)\s+(\S*)$", text)
+            if m:
+                for x in [*agxui.COLOURS, "wall"]:
+                    if x.startswith(m.group(1).lower()):
+                        yield Completion(x, -len(m.group(1)))
+                return
             m = re.match(r"^/(see|attach|remix|edit)\s+(\S*)$", text)
             if m:
                 yield from paths.get_completions(Document(m.group(2)), ev)
@@ -2175,12 +2219,12 @@ def make_session(be, s):
         e.current_buffer.insert_text("\n")
 
     style = Style.from_dict({
-        "bottom-toolbar": "noreverse bg:#0e1219 #8392a6", "bt.acc": "bold #4f8cff",
-        "bt.fg": "#edf1f7", "bt.dim": "#586676", "prompt": "bold #4f8cff",
+        "bottom-toolbar": "noreverse bg:#0e1219 #8392a6", "bt.acc": THEME["acc"],
+        "bt.fg": "#edf1f7", "bt.dim": "#586676", "prompt": THEME["acc"],
         "completion-menu.completion": "bg:#141922 #b9c3d2",
-        "completion-menu.completion.current": "bg:#4f8cff #ffffff",
+        "completion-menu.completion.current": f"bg:{agxui.PICKED} #ffffff",
         "completion-menu.meta.completion": "bg:#141922 #586676",
-        "completion-menu.meta.completion.current": "bg:#3b6fe0 #ffffff",
+        "completion-menu.meta.completion.current": f"bg:{agxui.PICKED} #ffffff",
         "auto-suggestion": "#586676",
     })
 
@@ -2638,6 +2682,8 @@ def handle(be, s, line):
             routine_cmd(be, s, [word] + rest.split())
     elif cmd == "/name":
         cmd_name(arg.split())
+    elif cmd in ("/colour", "/color", "/theme"):
+        cmd_colour(arg)
     elif cmd == "/mode":
         want = arg.strip().lower()
         if want and want not in MODES:
@@ -3715,6 +3761,9 @@ def main(argv=None):
     g.add_argument("--token")
     g.add_argument("-h", "--help", action="store_true")
     args, rest = g.parse_known_args(argv)
+    if RICH:
+        from agx_env.core.config import read_config_env
+        recolour(os.environ.get("AGX_COLOUR") or read_config_env().get("AGX_COLOUR") or "blue")
     if args.help or rest[:1] in (["help"], ["--help"]):
         print(__doc__.strip())
         return
@@ -3789,6 +3838,9 @@ def main(argv=None):
         return
     if cmd == "name":
         cmd_name(sub)
+        return
+    if cmd in ("colour", "color"):
+        cmd_colour(" ".join(sub))
         return
     if cmd == "sandbox":
         if not sub or not os.path.isfile(sub[0]):

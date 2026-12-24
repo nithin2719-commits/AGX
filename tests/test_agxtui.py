@@ -421,7 +421,7 @@ class TestSelection(unittest.TestCase):
     def test_mark_highlights_only_the_selected_cells(self):
         v = self.view([[("", "abcdef")]], [(0, 2), (0, 3)])
         marked = v._mark(0, v.lines[0])
-        self.assertEqual([ch for st, ch in marked if agxtui.SELECTED in st], ["c", "d"])
+        self.assertEqual([ch for st, ch in marked if agxtui.selected() in st], ["c", "d"])
 
     def test_double_click_selects_a_word(self):
         v = self.view([[("", " "), ("", "  run agx --inline now")]], None)

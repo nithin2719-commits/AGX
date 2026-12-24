@@ -268,11 +268,26 @@ def desktop_question(args):
     return f"{desktop_guard.question(args)}\n```{args['shown']}```"
 
 
+def browser_ok(args, said, sites, ask, auto=False):
+    """May AGX take this step in the browser? `said` is what they wrote, `sites` the ones they said always for. With auto-run on
+    nothing is asked but what they did not ask for: a payment, or sending or deleting on its own account."""
+    import browser
+    ahead = browser.goes_ahead(args, said)
+    if ahead and (auto or args.get("site", "") in sites):
+        return True
+    ans = ask(browser_question(args))
+    if ans == "a" and not args.get("weighty"):
+        sites.add(args.get("site", ""))
+    return ans in ("y", "a")
+
+
 def browser_question(args):
     verb = {"click": "click", "type": "type into", "select": "choose in", "check": "tick", "press": "press a key on",
             "hover": "point at"}.get(args.get("action"), args.get("action", "use"))
     q = f"🌐 May I {verb} {args.get('element') or 'the page'} on {args.get('site') or 'this site'}?"
     said = args.get("text") if args.get("action") == "type" else args.get("option") or args.get("key")
+    if args.get("typed"):
+        q += "\n" + "\n".join("• " + t for t in args["typed"])
     return q + (f"\n\n“{said}”" + (" ⏎" if args.get("submit") else "") if said else "")
 
 

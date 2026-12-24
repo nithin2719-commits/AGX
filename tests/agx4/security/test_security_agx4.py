@@ -296,8 +296,14 @@ class TestSecurityAndAutomationAGX4(unittest.TestCase):
                 urllib.request.urlopen(urllib.request.Request(url, headers={"Origin": "https://evil.example"}), timeout=3)
             self.assertEqual(ctx_evil.exception.code, 403)
 
-            # Chrome extension Origin on localhost succeeds with Cache-Control: no-store
-            req_ext = urllib.request.Request(url, headers={"Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"})
+            # Somebody else's extension must be rejected too
+            with self.assertRaises(urllib.error.HTTPError) as ctx_other:
+                urllib.request.urlopen(urllib.request.Request(url, headers={"Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop"}), timeout=3)
+            self.assertEqual(ctx_other.exception.code, 403)
+
+            # AGX's own extension succeeds, with Cache-Control: no-store
+            import browser
+            req_ext = urllib.request.Request(url, headers={"Origin": f"chrome-extension://{sorted(browser.ext_ids())[0]}"})
             with urllib.request.urlopen(req_ext, timeout=3) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(data["ok"])

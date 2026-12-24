@@ -28,12 +28,13 @@ refused. It stays off pages on this machine, your LAN and your tailnet
 (AGX_BROWSER_LOCAL=1 allows them, to test a web app you are building) and
 never opens AGX's own dashboard.
 """
-import atexit, ipaddress, json, os, queue, re, shutil, signal, socket, subprocess, sys, threading, time
+import atexit, hashlib, ipaddress, json, os, queue, re, shutil, signal, socket, subprocess, sys, threading, time
 import urllib.parse, urllib.request
 
 import providers
 
 HOME = os.path.expanduser(os.environ.get("AGX_BROWSER_HOME", "~/.agx/browser"))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROFILE = os.path.join(HOME, "profile")
 RUN = os.path.join(HOME, "run.json")              # the shared Chromium: pid, port, shown or not
 SHOTS = os.path.join(providers.STATE, "images")   # screenshots are served like pictures (/media/<name>)
@@ -1204,15 +1205,6 @@ def ext_next(wait=0):
 def ext_result(cid, result):
     global _EXT_SEEN
     _EXT_SEEN = time.time()
-    if isinstance(result, dict):
-        sx = result.pop("screenX", None)
-        sy = result.pop("screenY", None)
-        if sx is not None and sy is not None and shutil.which("hyprctl"):
-            try:
-                subprocess.run(["hyprctl", "dispatch", "movecursor", str(int(sx)), str(int(sy))],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1, env=session_env())
-            except Exception:
-                pass
     with _EXT_LOCK:
         box = _EXT_WAIT.pop(cid, None)
     if box:
@@ -1235,7 +1227,7 @@ def ext_act(action, **kwargs):
                 headers={"Content-Type": "application/json", "X-AGX-Token": tok},
             )
             try:
-                with urllib.request.urlopen(req, timeout=28) as r:
+                with urllib.request.urlopen(req, timeout=36) as r:
                     return json.loads(r.read().decode())
             except Exception as e:
                 return {"error": f"Chrome extension bridge error: {e}"}
@@ -1250,11 +1242,159 @@ def ext_act(action, **kwargs):
         cmd.update({k: v for k, v in kwargs.items() if v is not None})
         _EXT_QUEUE.put(cmd)
         _EXT_COND.notify_all()
-    if not ev.wait(25):
+    if not ev.wait(30):
         with _EXT_LOCK:
             _EXT_WAIT.pop(cid, None)
         return {"error": "Chrome extension did not respond in time"}
     return box["result"] or {"error": "empty response from Chrome extension"}
+
+
+def ext_build():
+    """Which version of the extension this copy of AGX has. Chrome's loads itself again when it changes."""
+    import zlib
+    n, folder = 0, os.path.join(ROOT, "extension")
+    for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        with open(os.path.join(folder, f), "rb") as fh:
+            n = zlib.crc32(fh.read(), n)
+    return f"{n:08x}"
+
+
+def ext_ids():
+    """The ids Chrome gives AGX's own extension: they come from the folder it was loaded from."""
+    folder = os.path.join(ROOT, "extension")
+    return {"".join(chr(97 + int(c, 16)) for c in hashlib.sha256(p.encode()).hexdigest()[:32])
+            for p in (os.path.abspath(folder), os.path.realpath(folder))}
+
+
+GRADED_NOTE = "This is a test, quiz or graded form: AGX reads it but does not fill it in or submit it."
+
+
+def _ext_do(action, **kw):
+    """One action in the user's own Chrome, under the same rules as in AGX's browser."""
+    if action == "hide":
+        return {"note": "AGX works in the user's own Chrome, in a tab of its own; there is nothing to hide"}
+    if action == "open":
+        _TYPED.clear()
+        try:
+            kw["url"] = _url(kw["url"])
+        except BrowserError as e:
+            return {"error": str(e)}
+        why = off_limits(kw["url"])
+        if why:
+            return {"error": f"AGX stays off {why} ({kw['url']})"}
+    if action in ACT_ACTIONS:
+        if graded(_EXT_URL):
+            return {"error": "this is a test, quiz or graded form: AGX reads it but does not click or type in it"}
+        kw["on_host"] = urllib.parse.urlsplit(_EXT_URL).hostname      # the user said yes for this site, and for no other
+    if os.environ.get("AGX_BROWSER_LOCAL") == "1":
+        kw["local"] = True
+    res = ext_act(action, **kw)
+    if not isinstance(res, dict) or res.get("error"):
+        return res
+    for t in res.get("tabs") or []:
+        if off_limits(t.get("url")):
+            t.update(title="(a page AGX does not use)", url="")
+    if res.get("url") and off_limits(res["url"]):                      # a link or a redirect led there: nothing of it is handed on
+        _ext_cache({"url": res["url"], "refs_meta": []})
+        return {"error": f"this tab is on {off_limits(res['url'])}; AGX does not read or use pages there. Open a public site instead."}
+    _ext_cache(res)
+    if res.get("image_data_url"):
+        import base64
+        os.makedirs(SHOTS, exist_ok=True)
+        name = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(3).hex() + ".png"
+        with open(os.path.join(SHOTS, name), "wb") as f:
+            f.write(base64.b64decode(res.pop("image_data_url").split(",", 1)[-1]))
+        res.update(screenshot=os.path.join(SHOTS, name), media=f"/media/{name}")
+    if graded(res.get("url")):
+        res["graded"] = GRADED_NOTE
+    return res
+
+
+# What a click or a key would do that cannot be taken back, told from the button's name.
+_WEIGHTY = [
+    ("money", r"\b(pay|buy|purchase|order now|place (the |your )?order|check ?out|subscribe|donate|transfer|top ?up|recharge|book now|"
+              r"confirm (booking|payment|order|purchase)|start (free )?trial|upgrade)\b"),
+    ("delete", r"\b(delete|remove|erase|trash|discard|clear (all|history|data)|empty|unsubscribe|unfriend|block|deactivate|close account)\b"),
+    ("access", r"\b(authori[sz]e|allow access|grant|make public|install|add extension|change password|disable (2|two)|sign out of all|log ?out|sign out)\b"),
+    ("send", r"\b(send|post|publish|tweet|repost|retweet|reply|forward|share|comment|invite|apply now|submit)\b"),
+]
+_TALK = re.compile(r"\b(message|comment|reply|post|tweet|compose|chat|caption|status)\b", re.I)
+
+
+def weighty(args):
+    """'money', 'delete', 'access' or 'send' when this step would spend, remove, grant or send something; '' otherwise."""
+    action, name = args.get("action"), args.get("name") or ""
+    if action in ("click", "check"):
+        return next((k for k, pat in _WEIGHTY if re.search(pat, name, re.I)), "")
+    key = str(args.get("key") or (args.get("text") if action == "press" else "") or "").lower()
+    enter = "enter" in key or "return" in key
+    if action == "press" and enter and ("+" in key or _TALK.search(_LAST_BOX)):       # Control+Enter sends, in mail and in chats
+        return "send"
+    if action == "type" and args.get("submit") and _TALK.search(name):
+        return "send"
+    return ""
+
+
+_ASKS_FOR = {
+    "send": re.compile(r"\b(send|sent|mail|e-?mail|message|msg|text|dm|reply|respond|answer|post|publish|tweet|share|forward|comment|invite|"
+                       r"tell|wish|submit|apply|anup+u\w*|sol+u\w*|podu|bhejo?|bhej)\b", re.I),
+    "delete": re.compile(r"\b(delete|remove|clear|clean|erase|trash|discard|empty|unsubscribe|unfriend|block|get rid)\b", re.I),
+}
+_CARRY_ON = re.compile(r"^\W*(go on|carry on|continue|keep going|next|yes|yeah|yep|ok(ay)?|sure|do it|go( ahead)?|again|retry|try again|proceed)\b", re.I)
+
+
+def last_words(messages):
+    """What the user asked for just now; "go on" and the like stand for the message before."""
+    out = []
+    for m in reversed(messages or []):
+        if m.get("role") != "user":
+            continue
+        c = m.get("content")
+        out.append((" ".join(p.get("text", "") for p in c if isinstance(p, dict)) if isinstance(c, list) else str(c or "")).strip())
+        if len(out[-1].split()) > 4 or not _CARRY_ON.match(out[-1]):
+            break
+    return " ".join(out)
+
+
+def goes_ahead(args, said):
+    """True when a step in the browser needs no question of its own, once AGX may work there: it changes nothing that matters, or the
+    user's own words asked for just that. Paying and handing out access are always asked."""
+    kind = args.get("weighty")
+    return not kind or bool(kind in _ASKS_FOR and _ASKS_FOR[kind].search(said or ""))
+
+
+_LAST_BOX = ""
+_TYPED = []                      # what was typed since the last page was opened: shown when AGX asks before sending it
+
+
+def step_words(args):
+    """What a step is about to use: {element: 'the button “Send”', name: 'Send'}. A place given as x, y is looked up."""
+    global _LAST_BOX
+    ref, e = args.get("ref"), None
+    try:
+        idx = int(str(ref).strip("[] "))
+        e = (W.refs.get(idx) if W and not ext_connected() else None) or _EXT_REFS.get(idx)
+    except (TypeError, ValueError):
+        pass
+    name = (e or {}).get("name") or ""
+    if e is None and args.get("x") is not None and args.get("y") is not None:
+        try:
+            got = (ext_act("word", x=args["x"], y=args["y"]) if ext_connected() else
+                   {"word": W.call(lambda w: w.cur().evaluate(WORD_JS, [args["x"], args["y"]]), timeout=10)} if W else {})
+            name = str((got or {}).get("word") or "")
+        except BrowserError:
+            pass
+        return {"element": f"“{name}”" if name else f"the spot at {args['x']}, {args['y']}", "name": name}
+    if args.get("action") == "type":
+        _LAST_BOX = name
+        _TYPED[:] = [t for t in _TYPED if t[0] != name][-4:] + [(name, " ".join(str(args.get("text") or "").split()))]
+    return {"element": element(ref), "name": name}
+
+
+WORD_JS = r"""([x, y]) => {
+  const e = document.elementFromPoint(x, y), b = e && (e.closest('a,button,input,select,textarea,[role],[onclick]') || e);
+  return b ? (b.getAttribute('aria-label') || b.innerText || b.value || b.title || '').replace(/\s+/g, ' ').trim().slice(0, 90) : '';
+}"""
 
 
 def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=None, option=None, submit=None,
@@ -1264,31 +1404,10 @@ def act(action, ref=None, url=None, text=None, key=None, direction=None, amount=
     action = (action or "").strip().lower()
     if action not in ACTIONS:
         return {"error": f"unknown browser action '{action}'; use one of: {', '.join(ACTIONS)}"}
-    if ext_connected() and action in ("show", "open", "read", "scroll", "back", "forward", "reload",
-                                      "tabs", "tab", "close_tab", "click", "type", "hover",
-                                      "select", "check", "press", "wait", "find", "screenshot"):
-        if action == "open":
-            u = _url(url or text)
-            why_off = off_limits(u)
-            if why_off:
-                return {"error": f"AGX stays off {why_off} ({u})"}
-            url = u
-        if action == "show":
-            return ext_act("read")
-        res = _ext_cache(ext_act(action, ref=ref, url=url, text=text, key=key, option=option, on=on,
-                                 seconds=seconds, direction=direction, amount=amount,
-                                 submit=submit, new_tab=new_tab, tab=tab, x=x, y=y))
-        if isinstance(res, dict) and res.get("image_data_url"):
-            import base64
-            os.makedirs(SHOTS, exist_ok=True)
-            name = f"browser-ext-{int(time.time())}.png"
-            raw = base64.b64decode(res.pop("image_data_url").split(",", 1)[-1])
-            with open(os.path.join(SHOTS, name), "wb") as f:
-                f.write(raw)
-            res["image"] = f"/media/{name}"
-        if isinstance(res, dict) and res.get("url") and graded(res["url"]):
-            res["graded"] = ("This is a test, quiz or graded form: AGX reads it but does not fill it in or submit it.")
-        return res
+    if ext_connected():
+        return _ext_do(action, ref=ref, url=url or (text if action == "open" else None), text=text, key=key, option=option, on=on,
+                       seconds=seconds, direction=direction, amount=amount, submit=submit, new_tab=new_tab, tab=tab, x=x, y=y,
+                       offset=offset, full=full)
     why = available()
     if why:
         return {"error": why}
@@ -1408,6 +1527,8 @@ def describe(args, result):
         return f"opened {where}" if where else "opened a page"
     if a == "screenshot":
         return f"took a screenshot of {where}"
+    if a == "close_tab":
+        return "closed the tab"
     if a == "tabs":
         return f"listed {len(result.get('tabs') or [])} tabs"
     if a == "find":

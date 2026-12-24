@@ -552,6 +552,7 @@ All slash commands can be typed directly into the input box. Typing `/` at the s
 | `/routines` | *(none)* | Lists routines: schedule, next run, last result. |
 | `/routine add name \| when \| what` | *(none)* | Adds a routine; `/routine run`, `log`, `on`, `off`, `delete name` manage it ([ROUTINES.md](ROUTINES.md)). |
 | `/mode [ask\|auto\|plan]` | *(none)* | Shows or sets the mode; with no name it moves to the next one, like Shift+Tab. |
+| `/colour [name]` | `/color`, `/theme` | Changes the terminal's colour and keeps it: `blue`, `cyan`, `teal`, `green`, `lime`, `yellow`, `orange`, `red`, `pink`, `purple`, `white`, any `#hex`, or `wall` for your wallpaper's. With no name it shows them. |
 | `/todo [clear]` | *(none)* | Shows the assistant's checklist for this chat, or clears it. |
 | `/map [part of a path]` | *(none)* | Shows the map of the code in the working folder: each source file with its classes and functions. |
 | `/goal [text]` | *(none)* | Sets or shows the open project's goal. |
