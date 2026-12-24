@@ -1,6 +1,6 @@
 """AGX 4.0 Cross-Platform AI Operating Environment core package."""
 
-VERSION = "4.4.0"
+VERSION = "4.4.1"
 
 __all__ = ["VERSION"]
 

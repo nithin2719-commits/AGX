@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.4.1] - 2026-12-24
+
 ### Changed
 - **A glitch wears your palette**: the time, the battery, the song and the letters of the opening split into the two colours of the accent you chose (or of the wallpaper), not into a fixed red and blue.
 
@@ -15,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The opening keeps to the middle when the window changes size while it plays**, as every new window does on a tiling desktop. The pixels of the word flew to the top left corner and built the time there.
 - **Very small windows**: the opening's ring is not cut off any more, and the time stands over the box instead of behind it.
 - **The Computer page**: a long song title no longer pushes the sound, screen and power controls off the right edge.
+- **The terminal's home fits its window at every size.** In a tiled window the card ran under the input box, without a lower edge and with your chats out of sight. Now it always closes above the box, and from 70 columns on how to start and your chats stand side by side. Below 40 columns the commands are listed too, not only the name.
+- **Making the terminal's window bigger or smaller keeps the place you were reading** when you had scrolled up.
+- **The web app's home after a resize**: it no longer slides up a few pixels, and the readings stand in even rows instead of leaving one alone on a line.
+- **A chat in a very short window** shows a few lines of the answer. The bar, the chat box and an empty row of buttons took all of it.
+- **"Stop every agent and turn off the timers" left the crew's timer on**, so three hours later the agents started again. It is turned off now, and a running cycle stops as well instead of going on with the next project.
+- **Stopping one project's agents** no longer stops the agents of the others.
+- **A reply full of `<think>` marks without an end** could keep AGX busy for seconds to minutes.
 
 ## [4.4.0] - 2026-12-23
 
