@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The chat panel of the web app can be made wider or narrower**: drag its edge, double-click to put it back.
 
 ### Changed
-- **A new logo**: the pixel AGX of the terminal, now in the web app, the browser tab and the README too.
+- **A new logo**: AGX in pixel letters with a blue X, like the terminal's, in the web app and the README; a pixel A in the browser tab.
 - **Long work keeps its thread.** Older steps are summed up by a model when room runs out, instead of being cut to 500 characters, and a chat of more than 16 messages remembers how it began.
 - What AGX says next to a tool call stays in its memory; it used to forget its own words from one step to the next.
 - When a model breaks off in the middle of a reply, the next one finishes the sentence.

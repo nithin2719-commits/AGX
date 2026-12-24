@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="AGX in pixel letters, as the terminal draws it" width="300">
+<img src="docs/assets/logo.svg" alt="AGX in pixel letters, the X in blue" width="260">
 
 # AGX
 
