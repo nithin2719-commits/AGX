@@ -22,6 +22,14 @@ def current_user() -> str:
         return "agx"
 
 
+def chosen_name() -> str:
+    """The name you want AGX to call you (`agx name ...`, AGX_NAME in config.env), or "". Read every time, so a change
+    shows without a restart."""
+    from agx_env.core.config import read_config_env
+    raw = read_config_env().get("AGX_NAME") or os.environ.get("AGX_NAME") or ""
+    return " ".join("".join(c if c.isprintable() else " " for c in raw).split())[:32]
+
+
 def hostname() -> str:
     try:
         return socket.gethostname() or "localhost"

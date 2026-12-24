@@ -2,6 +2,19 @@
 
 This document outlines how to set up AGX, run the test suite, follow repository conventions, and extend models or image engines.
 
+## Where things are
+
+| Folder | What is in it |
+|---|---|
+| `src/` | all the Python: the assistant, the providers, the CTF solver, the terminal, the dashboard's server |
+| `web/` | the web app: plain HTML, CSS and JavaScript |
+| `skills/` | the assistant's skills, one folder each |
+| `crew/` | the two agents that work on your repositories |
+| `tests/`, `scripts/` | the tests, and the tools for releases, pictures and benchmarks |
+| `docs/`, `examples/` | the guides, and small programs that use the API |
+
+The files are named without their folder below: `providers.py` is `src/providers.py`.
+
 ## Setup
 
 AGX requires Python 3.10 or newer (tested on Python 3.10, 3.12, and 3.13).
@@ -68,7 +81,7 @@ The workflow executes five checks:
 1. **Dependency installation:** Installs `rich`, `prompt_toolkit`, and `pillow` via pip.
 2. **Byte compilation:** Verifies that all Python modules compile without syntax errors:
    ```bash
-   python -m py_compile *.py
+   python -m py_compile src/*.py src/agx_env/*/*.py
    ```
 3. **Tests:** Runs `python scripts/run_tests.py`.
 4. **Web syntax check:** Validates JavaScript syntax in the frontend without requiring a build step:
@@ -77,7 +90,7 @@ The workflow executes five checks:
    ```
 5. **Shell script check:** Runs syntax validation across all shell scripts and the CLI wrapper:
    ```bash
-   for f in *.sh agx; do bash -n "$f"; done
+   for f in *.sh crew/*.sh scripts/*.sh agx; do bash -n "$f"; done
    ```
 
 ## Code style

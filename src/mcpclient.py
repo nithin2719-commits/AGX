@@ -636,8 +636,8 @@ def run(fname, arguments, approve=None, table=None):
         ok_pol, why_pol = security.check_tool_policy(fname, arguments or {}, prompt_if_ask=False, actor="mcp")
         if not ok_pol:
             return {"error": f"policy denied {srv}'s {tool}: {why_pol}"}
-    except Exception:
-        pass
+    except Exception as e:                                  # no answer from the policy is not a yes
+        return {"error": f"{srv}'s {tool} was not called: the safety check failed ({type(e).__name__})"}
 
     if not read_only:
         shown = json.dumps(arguments or {}, ensure_ascii=False, indent=1)
@@ -677,8 +677,8 @@ def run(fname, arguments, approve=None, table=None):
 
                 if redacted_any:
                     out = dict(out, raw_redacted=True)
-            except Exception:
-                pass
+            except Exception as e:                          # it may hold a key or orders for the model: not shown unchecked
+                out = {"error": f"the answer of {srv}'s {tool} could not be checked and is held back ({type(e).__name__})"}
         try:
             import security
             security.audit_event("mcp_call", {"server": srv, "tool": tool, "ok": "error" not in out}, ok="error" not in out, actor="mcp")
@@ -690,7 +690,7 @@ def run(fname, arguments, approve=None, table=None):
             import security
             return {"error": security.redact_secrets(str(e))}
         except Exception:
-            return {"error": str(e)}
+            return {"error": f"{srv}'s {tool} failed"}
 
 
 def set_enabled(name, enabled=True):

@@ -671,7 +671,7 @@ def welcome_card(con, info, t=None, width=None):
     left = Group(
         Logo().render(t),
         Text(""),
-        Text.assemble(("  Welcome to ", FG), ("AGX", f"bold {FG}")),
+        Text.assemble(("  Welcome to ", FG), ("AGX", f"bold {FG}"), *([(", ", FG), (info["name"], f"bold {BLUE}")] if info.get("name") else [])),
         Text.assemble(("  " + info.get("model", "auto"), f"bold {BLUE}"),
                       (f" · {'remote ' + info['where'] if remote else 'local'}", MUTE)),
         Text("  " + where, style=DIM, overflow="ellipsis", no_wrap=True),
@@ -842,7 +842,9 @@ def home(info, t=None, idle=None, width=100, height=None, light=None):
         return Group(small_mark(), Text(""), *([_tips(room, wrap=False)] if room else []))
     kind, tight, left_rows = home_fit(info, width, height)
     logo = Logo(headroom=1, small=kind == "small").render(t, idle, indent=1)
-    tag = Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}"),
+    name = info.get("name") or ""
+    hello = [(" Welcome to ", FG2), ("AGX", f"bold {FG}"), *([(", ", FG2), (name, f"bold {BLUE}")] if name else [])]
+    tag = Text.assemble(*hello,
                         ("  ·  every free model, images and your crew in one terminal" if width >= 84
                          else "  ·  free models in one terminal", MUTE), no_wrap=True, overflow="ellipsis")
     fixed = HOME_FIXED - (6 if kind == "small" else 0)
@@ -894,7 +896,7 @@ def home(info, t=None, idle=None, width=100, height=None, light=None):
         head.add_column(width=beside, no_wrap=True)
         head.add_column(width=cw - beside, no_wrap=True, overflow="ellipsis")      # the words beside it give way, never the logo
         say = Text.assemble((" every free model, images and your crew in one terminal" if width >= 80 else " free models in one terminal", MUTE))
-        head.add_row(logo, Group(Text(""), Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}")), say, foot))
+        head.add_row(logo, Group(Text(""), Text.assemble(*hello), say, foot))
         return Group(head, card) if not height or inner >= 3 else head
     return Group(logo, tag, Text(""), card, foot)
 

@@ -86,9 +86,6 @@ The threat model addresses the following attack vectors:
 
 If you discover a security vulnerability in AGX, do not disclose it in a public issue or forum.
 
-Please submit a private security advisory through GitHub:
-1. Navigate to the repository at `nithin2719-commits/AGX`.
-2. Open the **Security** tab.
-3. Click **Report a vulnerability** to open a private advisory.
+Write to us privately on GitHub: [report a vulnerability](https://github.com/nithin2719-commits/AGX/security/advisories/new). Only the maintainer sees it. (By hand: the repository's **Security** tab, then **Report a vulnerability**.)
 
 Include a description of the vulnerability, step-by-step reproduction instructions, and an assessment of the security impact.

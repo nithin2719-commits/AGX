@@ -57,6 +57,7 @@ Every skill is a command too: /plan, /research, /debug, /diagram, /webapp ...
   agx mcp add <name> <command> [args] · agx mcp remove <name>
   agx sandbox prog.c [input]   compile and run a file in the sandbox
   agx key [nvidia|groq|…]      your model keys: which are set, and pasting a new one
+  agx name <yours>             what AGX calls you, here and in the web app
   agx key tavily|brave <key>   set up a web search key (or: searxng <url>)
   agx memory · agx skills      what AGX remembers, and the skills it has
   agx pc [lock | vol 40 | shutdown 30m | cancel | …]   this computer: how it is doing, and its controls
@@ -1940,6 +1941,21 @@ print(c.chat.completions.create(model="agx/code", messages=[{{"role":"user","con
 SEARCH_KEYS = ("tavily", "brave", "searxng")
 
 
+def chosen_name():
+    from agx_env.platforms.system import chosen_name as got
+    return got()
+
+
+def cmd_name(sub):
+    """agx name: what AGX calls you; agx name Ada: change it; agx name --clear: your account's name again."""
+    from agx_env.core.config import set_config_env_value
+    if not sub:
+        con.print(chosen_name() or "[mute]no name chosen: the web app greets you by your account's name[/mute]  [acc]agx name <yours>[/acc]")
+        return
+    set_config_env_value("AGX_NAME", "" if sub == ["--clear"] else " ".join(sub)[:32])
+    con.print(f"[ok]✓[/ok] hello, {chosen_name()}" if chosen_name() else "[ok]✓[/ok] back to your account's name", highlight=False)
+
+
 def cmd_key(sub):
     """agx key: which keys there are; agx key nvidia: paste one (hidden), save it, try it."""
     if sub and sub[0].lower() in SEARCH_KEYS:
@@ -2204,13 +2220,13 @@ def recent_chats(s, n=LOAD_N):
 def banner(be, s):
     if TUI:
         recent = recent_chats(s)
-        TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION,
+        TUI.add_card({"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION, "name": chosen_name(),
                       "recent": recent, "projects": project_names()},
                      lambda: {"providers": be.ready(), "engines": be.engines(), "phone": phone_brief()})
         return
     if RICH and con.is_terminal:
         recent = recent_chats(s)
-        info = {"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION, "recent": recent,
+        info = {"model": s["model"], "where": be.where, "cwd": os.getcwd(), "version": VERSION, "name": chosen_name(), "recent": recent,
                 "projects": project_names()}
 
         def fetch():
@@ -3767,6 +3783,9 @@ def main(argv=None):
         return
     if cmd == "key":
         cmd_key(sub)
+        return
+    if cmd == "name":
+        cmd_name(sub)
         return
     if cmd == "sandbox":
         if not sub or not os.path.isfile(sub[0]):

@@ -109,7 +109,7 @@ class TestNativePythonLifecycle(_LifecycleBase):
     """LIVE: the Windows lifecycle code (`_python_dashboard_cmd`), exercised on this host."""
 
     def agx(self, cmd: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-c", f"import agx; agx._python_dashboard_cmd({cmd!r})"],
+        return subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, 'src'); import agx; agx._python_dashboard_cmd({cmd!r})"],
                               cwd=REPO, env=self.env, capture_output=True, text=True, timeout=60)
 
     def test_up_status_restart_down(self):

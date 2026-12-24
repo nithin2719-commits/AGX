@@ -2022,7 +2022,7 @@ def _safe_run_dir(run_id: str) -> Optional[str]:
         return None
     root = os.path.realpath(RUNS_ROOT)
     cand = os.path.realpath(os.path.join(root, run_id))
-    if os.path.commonpath([root, cand]) != root or not os.path.isdir(cand):
+    if cand == root or os.path.commonpath([root, cand]) != root or not os.path.isdir(cand):      # "." is not a run, it is all of them
         return None
     return cand
 

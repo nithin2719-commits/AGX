@@ -68,7 +68,7 @@ agx routines
 agx watchers
 ```
 
-More in [docs/ROUTINES.md](docs/ROUTINES.md).
+More in [ROUTINES.md](ROUTINES.md).
 
 ## On your phone
 
@@ -77,20 +77,20 @@ over HTTPS and nowhere else:
 
 ```bash
 sudo tailscale up              # once, if Tailscale is not connected yet
-bash scripts/tailnet.sh on             # in the AGX folder: serve https://<computer>.<tailnet>.ts.net
-bash scripts/tailnet.sh link           # the address, the token, and a link that signs you in with one tap
+bash scripts/tailnet.sh on     # in the AGX folder: serve https://<computer>.<tailnet>.ts.net
+bash scripts/tailnet.sh link   # the address, the token, and a link that signs you in with one tap
 bash scripts/tailnet.sh off
 ```
 
 The sign-in link contains the token, so open it only on your own devices. If `tailnet.sh on` says access denied, run
 `sudo tailscale set --operator=$USER` once. To sign out every device, delete `state/token` and restart AGX.
 
-**Telegram or WhatsApp.** Write to AGX like to a friend: [Telegram](docs/TELEGRAM.md) takes two minutes,
-[WhatsApp](docs/WHATSAPP.md) links like WhatsApp Web. Only chats you have paired get an answer. Running commands on your
+**Telegram or WhatsApp.** Write to AGX like to a friend: [Telegram](TELEGRAM.md) takes two minutes,
+[WhatsApp](WHATSAPP.md) links like WhatsApp Web. Only chats you have paired get an answer. Running commands on your
 computer from there is off until you turn it on, and then every command waits for your yes.
 
 **Carry on a terminal session.** `/rc` in a running `agx` lets you follow it and answer its questions from the phone:
-[docs/REMOTE.md](docs/REMOTE.md).
+[REMOTE.md](REMOTE.md).
 
 ## Workers
 
@@ -114,7 +114,7 @@ The crew is for repositories you want to move forward while you do something els
 `agy` command-line tools, with your own subscriptions) meet to plan, share a task list, and commit small pieces of work.
 
 ```bash
-bash crew/add-project.sh ~/code/shop      # it has to be a git repository
+bash crew/add-project.sh ~/code/shop # it has to be a git repository
 nano ~/code/shop/.agent-team/PLAN.md # what you want from them
 ```
 
@@ -123,7 +123,7 @@ does both. Put the repository on a branch of its own first (`git checkout -b age
 
 What they may do:
 
-- **Claude** runs with a fixed list of allowed tools ([`permissions.sh`](permissions.sh)): read and edit files in the
+- **Claude** runs with a fixed list of allowed tools ([`crew/permissions.sh`](../crew/permissions.sh)): read and edit files in the
   project, `git status`, `diff`, `add`, `commit` and `log`, and the project's test command. Everything else is refused.
 - **agy** has no such list and runs without permission checks. Point it only at a branch you can throw away.
 - The test command is guessed from the project. To set it, write one line into `.agent-team/test-command`.
@@ -132,7 +132,7 @@ To let them work on a schedule, install the timers (from the AGX folder):
 
 ```bash
 mkdir -p ~/.config/systemd/user
-for u in systemd/agent-{claude,agy,cycle}.*; do sed "s|%h/agent-team|$PWD|" "$u" > ~/.config/systemd/user/"${u##*/}"; done
+for u in crew/systemd/agent-{claude,agy,cycle}.*; do sed "s|%h/agent-team|$PWD|" "$u" > ~/.config/systemd/user/"${u##*/}"; done
 systemctl --user daemon-reload
 systemctl --user enable --now agent-cycle.timer
 ```
@@ -142,10 +142,10 @@ systemctl --user enable --now agent-cycle.timer
 ```bash
 agx upgrade            # the newest version, then a restart; --check only looks
 agx diagnose           # what works here and what is missing
-bash crew/health.sh         # what is running
+bash crew/health.sh    # what is running
 ```
 
 - **No model answers**: `agx key` shows which keys are set, `agx status` what is ready. Free tiers have limits; another
   key helps most.
 - **The page does not open**: `agx restart`, then `journalctl --user -u agent-dashboard -n 30`.
-- More in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+- More in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).

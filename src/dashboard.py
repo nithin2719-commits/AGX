@@ -143,8 +143,10 @@ def settings():
 
 
 def who():
-    """The first name to greet: the account's full name if set, else its login."""
-    from agx_env.platforms.system import current_user
+    """The name to greet: the one chosen with `agx name`, else the account's first name, else its login."""
+    from agx_env.platforms.system import chosen_name, current_user
+    if chosen_name():
+        return chosen_name()
     if os.name != "nt":
         try:
             import pwd
@@ -804,7 +806,9 @@ def _save_ctf_uploads(run_id, uploads):
         if not isinstance(item, dict):
             continue
         raw_name = os.path.basename(str(item.get("name") or "file.bin"))
-        clean_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_name)[:80] or "file.bin"
+        clean_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_name)[-80:]
+        if not clean_name.strip("."):                     # "", "." and ".." are no names for a file
+            clean_name = "file.bin"
         data_b64 = str(item.get("data_b64") or "")
         if not data_b64:
             continue
@@ -816,7 +820,10 @@ def _save_ctf_uploads(run_id, uploads):
             blob = _b64.b64decode(data_b64)
         except Exception:
             continue
-        dst = os.path.join(up_dir, clean_name)
+        dst, n = os.path.join(up_dir, clean_name), 1
+        while dst in saved:                               # two files with one name: both are part of the challenge
+            n += 1
+            dst = os.path.join(up_dir, f"{n}-{clean_name}")
         with open(dst, "wb") as fh:
             fh.write(blob)
         saved.append(dst)

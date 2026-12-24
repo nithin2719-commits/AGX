@@ -1,7 +1,7 @@
 # Threat model
 
 What AGX protects, from whom, how, and which test shows it. What it does **not** protect is at the end, and is as
-important as the rest. [SECURITY.md](../SECURITY.md) describes each protection in detail and says how to report a hole.
+important as the rest. [SECURITY.md](../.github/SECURITY.md) describes each protection in detail and says how to report a hole.
 
 Run the tests named here yourself:
 

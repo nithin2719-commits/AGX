@@ -74,7 +74,7 @@ def cmd_backup() -> int:
     dest = os.path.join(state_dir(), "backups", "neo4j-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
     _private_dir(dest)
     kept = []
-    for src in (os.path.join(ROOT, "graph", "docker-compose.yml"), credentials.password_path()):
+    for src in (os.path.join(ROOT, "crew", "graph", "docker-compose.yml"), credentials.password_path()):
         if os.path.isfile(src):
             to = os.path.join(dest, os.path.basename(src))
             shutil.copy2(src, to)

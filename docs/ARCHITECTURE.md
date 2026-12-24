@@ -11,6 +11,8 @@ AGX is an operations system and unified interface for coding agents and free AI 
 
 ### Module map
 
+The Python code is in `src/`, the web app in `web/`, the crew's shell scripts in `crew/`. Your chats, keys and settings stay in the AGX folder itself (`state/`, `config.env`, `settings.json`).
+
 | File | Primary responsibility |
 |---|---|
 | `providers.py` | Model registry, capability tracking, health checks, cooldown timers, latency recording, and streaming chat calls. |
@@ -22,8 +24,8 @@ AGX is an operations system and unified interface for coding agents and free AI 
 | `agxui.py` | Terminal UI rendering components: text-based wordmark, shimmer status indicator, and Markdown output layout. |
 | `web/app.js` | Single-page browser application: state management, real-time polling, NDJSON stream parsing, and project views. |
 | `router.py` | Task classification and lightweight execution script for backlog maintenance using free-tier models. |
-| `run.sh` | Execution harness for an individual agent run on a single project backlog task. |
-| `meet.sh` | Three-round planning meeting script between Claude and Antigravity. |
+| `crew/run.sh` | Execution harness for an individual agent run on a single project backlog task. |
+| `crew/meet.sh` | Three-round planning meeting script between Claude and Antigravity. |
 
 ---
 
@@ -380,7 +382,7 @@ Every registered project contains an isolated `.agent-team/` directory within it
 3. **Context assembly**: Builds a unified prompt containing:
    - Project-specific rule files (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`).
    - The owner's plan from `PLAN.md`.
-   - Structural facts from the Neo4j graph memory (`graph/memory.py context`).
+   - Structural facts from the Neo4j graph memory (`crew/graph/memory.py context`).
    - Standard execution instructions: read `PROJECT.md` and `PROGRESS.md`, claim task by setting `- [~]`, edit code, execute tests, mark `- [x]`, append to `PROGRESS.md`, and commit.
 4. **Safety enforcement**: System prompts and wrapper tools enforce strict rules:
    - Deletion commands (`rm`, `rm -rf`, `rmdir`, `shutil.rmtree`) are forbidden.
@@ -580,7 +582,7 @@ Browser (app.js)         dashboard.py          workspace.py            images.py
 
 ## AGX Modular Layer Architecture (`agx_env/`)
 
-AGX introduces clean cross-platform architectural layers under `agx_env/` while keeping root `.py` entrypoints 100% compatible as thin facades/delegates:
+AGX introduces clean cross-platform architectural layers under `agx_env/` beside the modules in `src/`:
 
 ```
 +-----------------------------------------------------------------------+

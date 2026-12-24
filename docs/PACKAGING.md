@@ -6,16 +6,16 @@ AGX ships as a wheel (`agx-<version>-py3-none-any.whl`) and a source distributio
 
 | Part | Configured by | Installed as |
 |---|---|---|
-| Root modules (`agx.py`, `dashboard.py`, `providers.py`, …) | `[tool.setuptools] py-modules` | top-level modules in `site-packages` |
+| The modules in `src/` (`agx.py`, `dashboard.py`, `providers.py`, …) | `[tool.setuptools] py-modules` | top-level modules in `site-packages` |
 | `agx_env` and its subpackages | `[tool.setuptools] packages` (explicit list) | `site-packages/agx_env/…` |
 | Dashboard UI: `web/index.html`, `web/login.html`, `web/app.css`, `web/app.js` | `packages` entry `agx_env.web`, `[tool.setuptools.package-dir] "agx_env.web" = "web"`, `[tool.setuptools.package-data] "agx_env.web" = ["*.html", "*.css", "*.js"]` | `site-packages/agx_env/web/` |
 | `agx` command | `[project.scripts] agx = "agx:main"` | venv `bin/agx` (`Scripts\agx.exe`) |
 
 The UI files stay in `web/` in the source tree: a checkout serves them in place, and the build copies them into `agx_env/web/`. The sdist includes `web/`, so building from it produces the same wheel.
 
-Not packaged (these come with a checkout or the OS installers): the bash launcher `agx`, the crew shell scripts (`stop.sh`, `add-project.sh`, `build-graph.sh`, …), `graph/`, systemd units, the installers and the tests.
+Not packaged (these come with a checkout or the OS installers): the bash launcher `agx`, the crew shell scripts (`stop.sh`, `add-project.sh`, `build-graph.sh`, …), the graph memory, systemd units, the installers and the tests.
 
-**When you add a subpackage under `agx_env/`**, add it to `packages`. **When you add a UI file**, make sure a `package-data` pattern matches it. `test_h5_packaging_ships_every_agx_env_package_and_ui_file` fails if either is missed.
+**When you add a subpackage under `src/agx_env/`**, add it to `packages`. **When you add a UI file**, make sure a `package-data` pattern matches it. `test_h5_packaging_ships_every_agx_env_package_and_ui_file` fails if either is missed.
 
 ## Optional pieces (decided for 4.1)
 
@@ -34,12 +34,12 @@ Only `rich`, `prompt-toolkit` and (below Python 3.11) `tomli` are required. Ever
 In this order, it uses the first folder that holds all four files:
 
 1. `AGX_WEB_DIR`, if set;
-2. `web/` next to `dashboard.py` (a source checkout);
+2. `web/` in the AGX folder (a source checkout);
 3. `agx_env/web/` inside the installed package (a wheel or sdist install).
 
 If none does, the dashboard still starts (the API works). It logs the folders it searched and the fix, and answers the UI routes with HTTP 503 and the same explanation. `agx up` checks for that 503 and exits with an error.
 
-Writable files never go into `site-packages`. A checkout keeps `settings.json`, `logs/`, `projects.conf` and `state/` next to the code. An installed package uses the user data directory (`~/.local/share/agx`, `%LOCALAPPDATA%\AGX` on Windows); `AGX_DATA_DIR` and `AGX_STATE_DIR` override.
+Writable files never go into `site-packages`. A checkout keeps `settings.json`, `logs/`, `projects.conf` and `state/` in the AGX folder. An installed package uses the user data directory (`~/.local/share/agx`, `%LOCALAPPDATA%\AGX` on Windows); `AGX_DATA_DIR` and `AGX_STATE_DIR` override.
 
 ## Building
 
@@ -69,4 +69,4 @@ Options: `--wheel-python` and `--sdist-python` pick the interpreters; `--dist DI
 
 ## Releasing (needs approval)
 
-The version appears in three places, which must agree: `pyproject.toml` (`version`), `agx.py` (`VERSION`) and `agx_env/__init__.py` (`VERSION`). `scripts/diagnostics/verify_os_containers.sh` also asserts the version. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [<version>] - <date>`. CI's `scripts/release_notes.py` check fails if the section is missing.
+The version appears in three places, which must agree: `pyproject.toml` (`version`), `src/agx.py` (`VERSION`) and `src/agx_env/__init__.py` (`VERSION`). `scripts/diagnostics/verify_os_containers.sh` also asserts the version. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [<version>] - <date>`. CI's `scripts/release_notes.py` check fails if the section is missing.

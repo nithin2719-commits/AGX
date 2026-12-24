@@ -14,8 +14,8 @@ sleep 47 &
 wait
 """
 CYCLE = """#!/usr/bin/env bash
-D="$(cd "$(dirname "$0")" && pwd)"
-while read -r p; do bash "$D/run.sh" claude "$p"; done < "$D/projects.conf"
+D="$(cd "$(dirname "$0")/.." && pwd)"
+while read -r p; do bash "$D/crew/run.sh" claude "$p"; done < "$D/projects.conf"
 """
 SYSTEMCTL = """#!/usr/bin/env bash
 echo "$*" >> "$CALLS"

@@ -122,6 +122,8 @@ def match_fast_path(text: str) -> dict[str, Any] | None:
     goes to the model."""
     import time
 
+    if len(str(text or "")) > 300:                          # nobody says a control in that many words, and the patterns below
+        return None                                         # need seconds for a very long text
     low = re.sub(r"[^a-z0-9%\s]+", " ", re.sub(r"['\u2019]", "", str(text or "").lower()))
     low = re.sub(r"\s+", " ", low).strip()
     whole = _TAIL.sub("", low).strip()

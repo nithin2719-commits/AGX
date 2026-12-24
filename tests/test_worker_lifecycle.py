@@ -267,7 +267,7 @@ class LeftBehind(Base):
         marker = os.path.join(self.tmp.name, "pid.txt")
         parent = textwrap.dedent(f"""
             import os, sys
-            sys.path.insert(0, {os.path.dirname(HERE)!r})
+            sys.path.insert(0, {os.path.join(os.path.dirname(HERE), "src")!r})
             from agx_env.agents import worktrees as W
             def step(s):
                 if s.startswith("pid="):
