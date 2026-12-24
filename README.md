@@ -1,7 +1,5 @@
 <div align="center">
 
-<img src="docs/assets/logo.svg" alt="AGX in pixel letters, the X in blue" width="260">
-
 # AGX
 
 **Your own AI assistant, on your own computer, running on free models.**
