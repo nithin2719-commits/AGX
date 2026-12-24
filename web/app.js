@@ -217,6 +217,17 @@ function sideIsOpen() {
   return WIDE.matches ? !document.body.classList.contains('side-closed') : document.body.classList.contains('side-open');
 }
 
+// The chat icon shows your chats. With the panel folded it opens it, and a chat you are in stays open; with the list there
+// already it is the way home, as before.
+$('.rail [data-nav="chat"]').addEventListener('click', e => {
+  if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const sec = $('.side-sec[data-sec="chats"]'), folded = sec.classList.contains('folded');
+  if (sideIsOpen() && !folded) return;
+  if (folded) DO.fold(sec.querySelector('.fold'));
+  if (VIEW === 'chat') { e.preventDefault(); setSide(true); }
+  else addEventListener('hashchange', () => setSide(true), {once: true});           // after the page's own handler, which closes a drawer
+});
+
 // ---------------------------------------------------------------- words
 function working(p) {
   return AGENTS.filter(a => p.agents[a] && p.agents[a].state === 'working' && p.agents[a].running);

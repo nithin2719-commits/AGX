@@ -415,6 +415,24 @@ class WebChat(DashboardCase):
         with urllib.request.urlopen(self.url, timeout=10) as r:
             self.assertIn(f'name="agx-build" content="{build}"', r.read().decode())
 
+    def test_the_chat_icon_shows_the_chats(self):
+        for width in (1440, 820):
+            pg = self.chat_page(width=width)
+            shown = lambda: pg.wait_for_function("(() => { const r = document.querySelector('#sidechats').getBoundingClientRect(); return sideIsOpen() && r.width > 100 && r.left >= 0; })()", timeout=5000)
+            icon = pg.locator('.rail [data-nav="chat"]')
+            pg.evaluate("setSide(false); document.body.classList.add('side-closed')")          # folded: the icons stay, also in half a screen
+            where = pg.evaluate("location.hash")
+            icon.click()
+            shown()
+            self.assertEqual(pg.evaluate("location.hash"), where, "the chat you are in stays")
+            pg.evaluate("setSide(false); location.hash = '#/images'")
+            pg.wait_for_function("VIEW === 'images'")
+            pg.evaluate("if (WIDE.matches) DO.fold(document.querySelector('[data-sec=chats] .fold'))")
+            icon.click()
+            pg.wait_for_function("VIEW === 'chat'")
+            shown()
+            self.assertFalse(pg.evaluate("document.querySelector('[data-sec=chats]').classList.contains('folded')"))
+
     def test_the_chat_panel_is_as_wide_as_you_drag_it(self):
         pg = self.chat_page()
         width = lambda: round(pg.evaluate("document.querySelector('#side').getBoundingClientRect().width"))
