@@ -1657,9 +1657,6 @@ body.side-closed .side{margin-left:calc(-1 * var(--sidew) - var(--gap))}
 body.side-closed .side{margin-left:0;width:calc(var(--railw) + 2px)}
 body.side-closed .panel{visibility:hidden}
 body.side-closed .menu{display:none}
-/* folded on a wide screen the panel's own button goes with it: the rail keeps a way back */
-.rail .nav.rail-unfold{display:none}
-@media (min-width:961px){body.side-closed .rail .nav.rail-unfold{display:grid}}
 
 .rail{--rg:2px;--nb:clamp(22px,(100dvh - 100px) / 18,40px);      /* a button's side: the 13 pages, the three below and two agents fill the window exactly */
   flex:none;width:var(--railw);display:flex;flex-direction:column;align-items:center;gap:2px;padding:12px 0 10px;

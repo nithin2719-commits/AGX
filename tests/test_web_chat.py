@@ -425,6 +425,10 @@ class WebChat(DashboardCase):
             icon.click()
             shown()
             self.assertEqual(pg.evaluate("location.hash"), where, "the chat you are in stays")
+            if width == 1440:                                  # in half a window the open bar is a drawer over the page
+                icon.click()
+                self.assertFalse(pg.evaluate("sideIsOpen()"), "a second click hides them")
+                self.assertEqual(pg.evaluate("location.hash"), where)
             pg.evaluate("setSide(false); location.hash = '#/images'")
             pg.wait_for_function("VIEW === 'images'")
             pg.evaluate("if (WIDE.matches) DO.fold(document.querySelector('[data-sec=chats] .fold'))")

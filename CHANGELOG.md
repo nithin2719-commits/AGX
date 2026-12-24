@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plan mode ends with "Carry out this plan?"**; the web app has a button for it.
 - **Projects in the web app are worked on, not only read**: AGX edits files, writes new ones and runs commands there. A project can use a folder you already have (*Files > Change*). The checklist is shown as it is ticked off.
 - **An update arrives by itself**: an open web page and an open terminal change to the new version on their own, in the same chat, once no reply is coming and nothing is half-typed.
-- **The chat icon of the web app shows your chats**: it opens the panel when that is folded, and leaves the chat you are in open.
+- **The chat icon of the web app shows and hides your chats**, like Ctrl+B, and leaves the chat you are in open. The separate button for that at the foot of the bar is gone.
 - **The chat panel of the web app can be made wider or narrower**: drag its edge, double-click to put it back.
 
 ### Changed

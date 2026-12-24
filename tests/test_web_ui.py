@@ -413,15 +413,14 @@ class WebApp(DashboardCase):
         self.assertEqual(f.get_attribute("aria-label"), "Unfold the panel (Ctrl+B)")
         self.assertEqual(f.get_attribute("aria-expanded"), "false")
         self.assertFalse(f.is_visible(), "folded, the panel (and its button) is out of sight")
-        back = pg.locator(".rail .rail-unfold")
+        back = pg.locator('.rail [data-nav="chat"]')
         self.assertTrue(back.is_visible(), "folded on a wide screen, the rail must keep a way back")
         pg.reload(wait_until="domcontentloaded")
         pg.wait_for_selector("#boot", state="detached", timeout=15000)
         self.assertEqual(pg.locator("#foldbtn").get_attribute("aria-label"), "Unfold the panel (Ctrl+B)")
-        pg.locator(".rail .rail-unfold").click()
+        pg.locator('.rail [data-nav="chat"]').click()
         self.assertEqual(pg.locator("#foldbtn").get_attribute("aria-label"), "Fold the panel (Ctrl+B)")
         self.assertTrue(pg.locator("#foldbtn").is_visible())
-        self.assertFalse(pg.locator(".rail .rail-unfold").is_visible())
 
     def test_command_center_title_is_whole_on_desktop_and_phone(self):
         for w, h in ((1440, 900), (1280, 720), (390, 844)):

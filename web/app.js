@@ -217,14 +217,14 @@ function sideIsOpen() {
   return WIDE.matches ? !document.body.classList.contains('side-closed') : document.body.classList.contains('side-open');
 }
 
-// The chat icon shows your chats. With the panel folded it opens it, and a chat you are in stays open; with the list there
-// already it is the way home, as before.
+// The chat icon is the panel's button, like Ctrl+B: it shows your chats, and hides them again. The chat you are in stays open.
+// From another page it goes to the chat, with the list there.
 $('.rail [data-nav="chat"]').addEventListener('click', e => {
   if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-  const sec = $('.side-sec[data-sec="chats"]'), folded = sec.classList.contains('folded');
-  if (sideIsOpen() && !folded) return;
+  const sec = $('.side-sec[data-sec="chats"]'), folded = sec.classList.contains('folded'), here = VIEW === 'chat';
+  const open = !here || folded || !sideIsOpen();
   if (folded) DO.fold(sec.querySelector('.fold'));
-  if (VIEW === 'chat') { e.preventDefault(); setSide(true); }
+  if (here) { e.preventDefault(); setSide(open); }
   else addEventListener('hashchange', () => setSide(true), {once: true});           // after the page's own handler, which closes a drawer
 });
 
