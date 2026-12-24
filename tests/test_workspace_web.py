@@ -286,7 +286,49 @@ class TestWorkspaceWeb(unittest.TestCase):
         self.assertTrue(asked_approver[2]["checks"]["cmd_pytest"])
         self.assertFalse(asked_approver[2]["checks"]["cmd_touch"])
         self.assertFalse(asked_approver[2]["checks"]["browser_click"])
-        self.assertEqual(len(ask_prompts), 1)
+        self.assertEqual([p["question"] for p in ask_prompts], ["May AGX click the page on x.com?", "Run this command?"])
+        self.assertEqual(ask_prompts[1]["said"], "touch /tmp/agx-test")
+
+    def test_in_a_project_it_works_on_the_files(self):
+        def run(messages, tools=None, approve=None, **kw):
+            got.update(tools=tools, edit=approve("edit_file", {"path": "a.py", "diff": "+x"}), ctx=kw["ctx"])
+            yield "done", ""
+        agent.create_project("my-project")
+        for mode, answer, want in (("auto", "", True), ("ask", "y", True), ("ask", "n", False), ("plan", "", False)):
+            got, asked = {}, []
+            with mock.patch.object(agent, "run", run):
+                for ev in workspace.chat_stream({"messages": [{"role": "user", "content": "go"}], "project": "my-project", "tools": True, "mode": mode}):
+                    if "ask" in ev:
+                        asked.append((ev["ask"]["question"], ev["ask"]["said"]))
+                        workspace.answer({"aid": ev["ask"]["aid"], "answer": answer})
+            self.assertEqual((got["edit"], "edit_file" in got["tools"]), (want, mode != "plan"), mode)
+            self.assertEqual(asked, [("Change a.py?", "+x")] if mode == "ask" else [])
+
+    def test_what_is_typed_meanwhile_reaches_the_reply_being_made(self):
+        def run(messages, ctx=None, **kw):
+            self.assertTrue(workspace.steer({"run": "r1", "text": "use tabs"})["ok"])
+            for t in ctx["inbox"]():
+                yield "heard", t
+            self.assertEqual(ctx["inbox"](), [])
+            yield "done", ""
+        with mock.patch.object(agent, "run", run):
+            events = list(workspace.chat_stream({"messages": [{"role": "user", "content": "go"}], "tools": True, "run": "r1", "chat": "c1"}))
+        self.assertIn("at", events[0])
+        self.assertEqual(events[1:], [{"heard": "use tabs"}, {"done": True}])
+        self.assertFalse(workspace.steer({"run": "r1", "text": "too late"})["ok"])
+
+    def test_a_saved_chat_brings_its_checklist_its_steps_and_how_it_began(self):
+        log = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}", **({"tools": [{"name": "read_file", "label": f"read f{i}"}]} if i % 2 else {})} for i in range(14)]
+        chat = {"log": log, "todo": [{"text": "one", "status": "doing"}], "brief": {"upto": 4, "text": "They want blue."}}
+        seen = {}
+
+        def run(messages, ctx=None, **kw):
+            seen.update(first=messages[0], ctx=ctx)
+            yield "done", ""
+        with mock.patch.object(agent, "run", run), mock.patch.object(agent, "get_chat", lambda cid: chat if cid == "c9" else None):
+            list(workspace.chat_stream({"messages": [{"role": "user", "content": "go"}], "tools": True, "chat": "c9"}))
+        self.assertEqual((seen["ctx"]["todo"], seen["ctx"]["trace"][-1], seen["ctx"]["chat_id"]), (chat["todo"], "read f13", "c9"))
+        self.assertIn("They want blue.", seen["first"]["content"])
 
     def test_actions_dispatch(self):
         for act in ("ws_projects", "ws_project", "ws_project_save", "ws_project_note", "ws_project_delete",

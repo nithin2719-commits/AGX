@@ -1320,7 +1320,7 @@ function thinkHTML(m) {
 }
 const TOOL_ICON = {web_search: 'search', read_url: 'ext', browser: 'globe', remember: 'ai', use_skill: 'file', run_code: 'play',
   computer: 'monitor', draw: 'image', run_command: 'term', read_file: 'file', write_file: 'pen', edit_file: 'pen', list_files: 'folder', make_dir: 'folder',
-  find_files: 'search', search_files: 'search', search_chats: 'chat', knowledge_search: 'search', project_note: 'note', remind: 'bell'};
+  find_files: 'search', search_files: 'search', search_chats: 'chat', knowledge_search: 'search', project_note: 'note', remind: 'bell', heard: 'chat2', command_output: 'term', stop_command: 'stop', todo: 'check'};
 const toolText = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');           // commands in a label read as code, not with their backticks
 function toolLabel(t) {
   const a = t.args || {};
@@ -1344,6 +1344,11 @@ function toolLabel(t) {
   if (t.name === 'use_skill') return `Loading the ${a.name || ''} skill…`;
   return t.name + '…';
 }
+// The assistant's checklist, as it ticks things off.
+function todoHTML(items) {
+  if (!items || !items.length) return '';
+  return `<ul class="todo" aria-label="Checklist">${items.map(t => `<li class="${esc(t.status)}">${t.status === 'done' ? ic('check') : '<i></i>'}<span>${esc(t.text)}</span></li>`).join('')}</ul>`;
+}
 function toolsHTML(m) {
   const tools = m.tools || [], shots = tools.filter(t => t.media);
   return `<div class="tools">${tools.map(t => `<span class="tchip${t.running ? ' run' : ''}${t.err ? ' bad' : ''}">
@@ -1362,12 +1367,12 @@ function sourcesHTML(m) {
 const ANSWERED = {y: 'Allowed', a: 'Allowed on this site for this chat', n: 'Not allowed', none: 'No answer'};
 function asksHTML(m) {
   return (m.asks || []).map(a => `<div class="askcard${a.answer ? ' done' : ''}" data-aid="${esc(a.aid)}">
-    <div class="ask-q">${ic('globe')}<span>${esc(a.question)}</span></div>
-    ${a.desktop ? `<pre class="ask-pre ask-desktop" tabindex="0" aria-label="Exactly what will happen">${esc(a.said)}</pre>`
+    <div class="ask-q">${ic(a.code ? 'pen' : 'globe')}<span>${esc(a.question)}</span></div>
+    ${a.code && a.said ? `<pre class="ask-pre" tabindex="0" aria-label="What it wants to do">${esc(a.said)}</pre>` : a.desktop ? `<pre class="ask-pre ask-desktop" tabindex="0" aria-label="Exactly what will happen">${esc(a.said)}</pre>`
       : a.said ? `<div class="ask-said">“${esc(a.said)}”${a.submit ? ' ⏎' : ''}</div>` : ''}
     ${a.answer ? `<div class="ask-ans ${a.answer === 'n' || a.answer === 'none' ? 'no' : 'yes'}">${ic(a.answer === 'n' || a.answer === 'none' ? 'x' : 'check')}${esc(ANSWERED[a.answer] || a.answer)}</div>`
       : `<div class="ask-row"><button class="btn sm primary" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="y">${ic('check')}Yes</button>
-      ${a.desktop ? '' : `<button class="btn sm" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="a">${a.label ? 'Always for ' + esc(a.label) : 'Always on ' + esc(a.site || 'this site')}</button>`}
+      ${a.desktop || a.code ? '' : `<button class="btn sm" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="a">${a.label ? 'Always for ' + esc(a.label) : 'Always on ' + esc(a.site || 'this site')}</button>`}
       <button class="btn sm ghost" data-do="wsAnswer" data-aid="${esc(a.aid)}" data-ans="n">${ic('x')}No</button></div>`}
   </div>`).join('');
 }
@@ -1389,6 +1394,7 @@ function msgHTML(m, i) {
   const meta = [m.model ? `<span title="${esc(viaRef(m.model))}">${esc(viaShort(m.model))}</span>` : '', m.tier ? esc(m.tier) : '', m.secs ? m.secs + ' s' : ''].filter(Boolean).join(' · ');
   return `<div class="wmsg ai${m.err ? ' err' : ''}" data-i="${i}"><span class="av agx${m.streaming ? ' busy' : ''}" aria-hidden="true">${ic('ai')}</span><div>
     ${m.tools && m.tools.length ? toolsHTML(m) : ''}${m.asks && m.asks.length ? asksHTML(m) : ''}
+    ${todoHTML(m.todo)}
     ${body ? `<div class="body${m.streaming && !m.content ? ' thinking' : ''}">${body}</div>` : ''}
     ${m.stopped ? '<p class="note">Stopped.</p>' : m.note && m.content ? `<p class="note">${esc(m.note)}</p>` : ''}
     ${m.image ? `<img src="${esc(m.image)}" alt="Made image">` : m.imgGone ? '<p class="note">The image was not kept in history.</p>' : ''}
@@ -1396,6 +1402,8 @@ function msgHTML(m, i) {
     <div class="mfoot"><div class="by">${m.err ? 'Error' : 'AGX'}${meta && !(m.streaming && !m.content) ? `<small>${meta}</small>` : ''}</div>
     ${!m.streaming && !m.pending ? `<div class="wacts">
       ${m.content && !m.err ? `<button data-do="copyMsg" data-i="${i}">${ic('copy')}Copy</button>` : ''}
+      ${last && !WS.busy && m.plan && m.content && !m.err ? `<button data-do="planGo">${ic('check')}Carry it out</button>` : ''}
+      ${m.changed && !WS.busy ? `<button data-do="undoFiles" data-i="${i}">${ic('back')}Undo its changes</button>` : ''}
       ${last && !WS.busy ? `<button data-do="retryMsg" data-i="${i}">${ic('cycle')}${m.err ? 'Try again' : 'Regenerate'}</button>` : ''}
       ${m.kind === 'gen' && m.image ? `<a class="btn art-btn" href="${esc(m.image)}" download="agx-image.${ext}">Save image</a>` : ''}</div>` : ''}</div>
   </div></div>`;
@@ -1449,7 +1457,7 @@ function syncToBottom() {
 }
 // The earlier turns a send could carry, as the model reads them.
 const chatTurns = () => WS.log.filter(m => !m.err && !m.pending && m.kind === 'text' && (m.content || m.files))
-  .map(m => ({role: m.role, content: withFiles(m.content, m.files)}));
+  .map(m => ({role: m.role, content: [withFiles(m.content, m.files)].concat((m.also || []).map(t => '(added while you worked:) ' + t)).join('\n\n')}));
 // The newest turns that fit what one send may carry, next to the message going out. The server keeps
 // the last LIM.turns of them, each cut at LIM.msg, all together under LIM.total.
 function fitHistory(turns, sent) {
@@ -1503,26 +1511,24 @@ async function loadChats() {
 function saveChat(keepAt) {
   const kept = u => typeof u === 'string' && u.startsWith('/media/');
   const log = WS.log.filter(m => !m.streaming && !m.pending).map(m => ({role: m.role, content: m.content, model: m.model,
-    tier: m.tier, kind: m.kind, err: m.err, stopped: m.stopped || undefined, note: m.note, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill, files: m.files,
+    tier: m.tier, kind: m.kind, err: m.err, stopped: m.stopped || undefined, note: m.note, prompt: m.prompt, aspect: m.aspect, meta: m.meta, skill: m.skill, files: m.files, t: m.t, also: m.also,
     tools: m.tools && m.tools.map(t => ({name: t.name, label: t.label, err: t.err, sources: t.sources})),
     image: kept(m.image) ? m.image : undefined, imgGone: !!((m.image && !kept(m.image)) || m.imgGone)}));
   if (!log.length) return;
-  if (!WS.id) {
-    WS.id = Date.now().toString(36);
-    if (VIEW === 'chat') history.replaceState(null, '', '#/c/' + WS.id);
-  }
+  chatId();
   let c = CHATS.find(x => x.id === WS.id);
   if (!c) {
     const first = log.find(m => m.role === 'user');
     c = {id: WS.id, title: short((first && (first.content || (first.files || []).map(f => f.name).join(', '))) || 'Image chat', 60)};
     CHATS.unshift(c);
   }
+  if (WS.todo) c.todo = WS.todo;
   c.log = log; if (!keepAt || !c.at) c.at = Date.now();
   if (WS.project) c.project = WS.project;
   CHATS.sort((a, b) => b.at - a.at);
   STORE.set('agx.chats', CHATS.slice(0, 40));
   post({action: 'chat_save', chat: {id: c.id, title: c.title, at: c.at, log, source: c.source || 'web',
-    project: c.project || undefined}}).catch(() => {});
+    project: c.project || undefined, todo: WS.todo && WS.todo.length ? WS.todo : undefined}}).catch(() => {});
   renderSideChats();
   setText($('#chattitle'), c.title);
 }
@@ -1542,7 +1548,7 @@ function openChat(id) {
   const c = CHATS.find(x => x.id === id);
   if (!c && !CHATS_LOADED) return;              // the list is still loading
   if (!c || WS.busy) { history.replaceState(null, '', WS.id ? '#/c/' + WS.id : '#/'); return; }
-  WS.id = id;
+  WS.id = id; WS.todo = (CHATS.find(x => x.id === id) || {}).todo || null;
   WS.project = c.project || null;
   renderChatProject();
   const show = log => { WS.log = log.map(fromStore); WS.stick = true; WS.rendered = WS.log.length; renderWsLog(); };
@@ -1691,7 +1697,7 @@ function exportChat(kind) {
 }
 function newChat() {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
-  WS.log = []; WS.id = null; WS.rendered = 0; WS.project = null; WS.sites = [];
+  WS.log = []; WS.id = null; WS.todo = null; WS.rendered = 0; WS.project = null; WS.sites = [];
   renderWsLog(); renderChatProject();
   go('#/');
   $('#wsq').focus();
@@ -1699,7 +1705,7 @@ function newChat() {
 // A new chat inside a project, optionally sending its first question.
 function startProjectChat(slug, text) {
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
-  WS.log = []; WS.id = null; WS.rendered = 0; WS.project = slug;
+  WS.log = []; WS.id = null; WS.todo = null; WS.rendered = 0; WS.project = slug;
   renderWsLog(); renderChatProject(); setMode('chat');
   go('#/');
   const t = $('#wsq');
@@ -1708,7 +1714,24 @@ function startProjectChat(slug, text) {
 function stopGen() {
   if (WS.ctrl) { WS.ctrl.abort(); WS.stopped = true; }
 }
+// The chat's id, from its first message on: files changed in it can be put back by it.
+function chatId() {
+  if (!WS.id) {
+    WS.id = Date.now().toString(36);
+    if (VIEW === 'chat') history.replaceState(null, '', '#/c/' + WS.id);
+  }
+  return WS.id;
+}
+// Said while AGX works: it takes it along at its next step.
+async function steer(ta) {
+  const text = ta.value.trim();
+  const j = await post({action: 'ws_steer', run: WS.run, text}).catch(() => null);
+  if (!j || !j.ok) { toast('It has just finished. Send that as a new message.', true); return; }
+  if (ta.value.trim() === text) { ta.value = ''; grow(ta); }
+  syncSend();
+}
 async function wsSend() {
+  if (WS.busy && WS.ctrl && WS.run && $('#wsq').value.trim()) { steer($('#wsq')); return; }
   if (WS.busy && WS.ctrl) { stopGen(); return; }
   if (WS.busy) { toast('Wait for the reply first.', true); return; }
   const ta = $('#wsq'), text = ta.value.trim(), image = WS.image && WS.image.url, files = WS.files.slice();
@@ -1728,7 +1751,7 @@ async function wsSend() {
   closeMenu(); closeSlash();
   const history = fitHistory(chatTurns(), sent);
   const pending = {role: 'assistant', content: '', kind: 'text', streaming: true, t0: Date.now()};
-  WS.log.push({role: 'user', content: ask, image, kind: 'text', skill: skill || undefined, files: files.length ? files : undefined}, pending);
+  WS.log.push({role: 'user', content: ask, image, kind: 'text', skill: skill || undefined, files: files.length ? files : undefined, t: Date.now()}, pending);
   const at = WS.log.length - 1;
   ta.value = '';
   grow(ta);
@@ -1738,6 +1761,9 @@ async function wsSend() {
   renderWsLog();
   WS.busy = true; WS.stopped = false;
   WS.ctrl = new AbortController();
+  const chat = chatId();
+  WS.run = WS.tools && !image && !WS.model && !WS.task ? chat + '.' + Date.now().toString(36) : null;
+  pending.plan = WS.perm === 'plan' || undefined;
   syncSend();
   const msgs = history.concat([{role: 'user', content: sent}]);
   _voiceStreamReset();
@@ -1763,6 +1789,7 @@ async function wsSend() {
           if (j.model) { pending.model = j.model; pending.status = undefined; renderWsMsg(at); }
           else if (j.delta) { pending.content += j.delta; got = true; _voiceFeedDelta(j.delta); paint(at); }
           else if (j.status) { pending.status = j.status; renderWsMsg(at); }       // what is being waited for
+          else if (j.at) WS.log[at - 1].t = j.at;                                  // the server's clock: a phone's may be off
           else if (j.note) pending.note = j.note;                                  // said under the finished reply
           else if (j.tool) {
             (pending.tools = pending.tools || []).push({name: j.tool.name, label: toolLabel(j.tool), running: true});
@@ -1771,6 +1798,13 @@ async function wsSend() {
             const t = (pending.tools || []).find(x => x.running && x.name === j.tool_done.name);
             if (t) Object.assign(t, {running: false, label: j.tool_done.summary, err: !!j.tool_done.error,
               sources: j.tool_done.sources, media: j.tool_done.media});
+            if (j.tool_done.todo) WS.todo = pending.todo = j.tool_done.todo;
+            if (j.tool_done.changed) pending.changed = (pending.changed || 0) + 1;
+            renderWsMsg(at);
+          } else if (j.heard) {                // what you said meanwhile
+            const u = WS.log[at - 1];
+            (u.also = u.also || []).push(j.heard);
+            (pending.tools = pending.tools || []).push({name: 'heard', label: j.heard});
             renderWsMsg(at);
           } else if (j.ask) {                  // the browser wants to click or type: Yes / Always / No
             (pending.asks = pending.asks || []).push(Object.assign({}, j.ask));
@@ -1787,13 +1821,13 @@ async function wsSend() {
     return got;
   };
   const project = WS.project || undefined;
-  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project,
+  let got = await once({tier: WS.tier, task: WS.task, model: WS.model, image, messages: msgs, skill, tools: WS.tools, project, chat, run: WS.run || undefined,
     sites: WS.sites, mode: WS.perm, voice_mode: VOICE.live});
   const unreachable = () => once.err instanceof TypeError;       // fetch could not reach the server at all
   if (!got && !WS.stopped && !unreachable()) {             // empty, errored or dropped: retry once on Auto
     _voiceStreamReset();
     renderWsMsg(at);
-    got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project,
+    got = await once({tier: image ? 'vision' : 'big', task: '', model: '', image, messages: msgs, project, chat, run: WS.run || undefined,
       sites: WS.sites, mode: WS.perm, voice_mode: VOICE.live});
   }
   if (WS.stopped) {
@@ -1809,7 +1843,7 @@ async function wsSend() {
   pending.streaming = false;
   pending.secs = ((Date.now() - pending.t0) / 1000).toFixed(1);
   if (paint.q) { cancelAnimationFrame(paint.q); paint.q = 0; }   // a late repaint would undo the final one
-  WS.busy = false; WS.ctrl = null;
+  WS.busy = false; WS.ctrl = null; WS.run = null;
   syncSend();
   renderWsLog();
   saveChat();
@@ -2083,10 +2117,10 @@ function unattach() {
 }
 function syncSend() {
   document.documentElement.toggleAttribute('data-busy', !!WS.busy);      // the chat box's edge runs while AGX works
-  const b = $('#composer .c-send'), stop = !!(WS.busy && WS.ctrl);
+  const b = $('#composer .c-send'), stop = !!(WS.busy && WS.ctrl) && !(WS.run && $('#wsq').value.trim());      // words typed meanwhile are sent
   const some = !!($('#wsq').value.trim() || WS.image || (WS.files || []).length);
   $('#composer').classList.toggle('ready', some || !!WS.busy);          // talk gives way to send
-  b.disabled = !stop && (WS.busy || !some);
+  b.disabled = !stop && ((WS.busy && !WS.run) || !some);
   if (b.classList.contains('stop') !== stop) {
     b.classList.toggle('stop', stop);
     b.innerHTML = `<svg class="i"><use href="#i-${stop ? 'stop' : 'up'}"/></svg>`;
@@ -2228,7 +2262,7 @@ function renderProject() {
   if (ragEl) setText(ragEl, k.chunks ? `${plural(k.docs || 0, 'doc')} indexed · ${k.chunks} chunks` : 'not indexed yet');
   setHTML($('#pjfiles'), d.files.length ? `<ul class="flist">${d.files.map(f => `<li><button class="lrow" data-do="projFile" data-path="${esc(f.path)}">
       <span class="lr-ic">${ic('file')}</span><span class="lr-main"><b>${esc(f.path)}</b></span><small class="lr-at">${kb(f.size)}</small></button></li>`).join('')}</ul>`
-    : '<p class="empty">No files yet. The assistant writes here when you ask it to in the terminal.</p>');
+    : '<p class="empty">No files yet. Ask for something above, or let AGX work in a folder you already have.</p>');
   setText($('#pjfolder'), d.folder.replace(/^\/home\/[^/]+/, '~'));
 }
 function goalEdit(on) {
@@ -3516,6 +3550,27 @@ const DO = {
     if (WS.mode === 'image') setMode('chat');
     wsSend();
   },
+  planGo() {
+    if (WS.busy) return;
+    setPerm('auto');
+    const t = $('#wsq'); t.value = 'Carry out the plan.'; wsSend();
+  },
+  async undoFiles(btn) {
+    const i = +btn.dataset.i, m = WS.log[i], u = WS.log[i - 1];
+    if (!u || !u.t) return;
+    const j = await post({action: 'ws_rewind', chat: WS.id, since: u.t}).catch(() => null);
+    toast(j ? j.msg[0].toUpperCase() + j.msg.slice(1) : 'Request failed', !(j && j.ok));
+    if (j && j.ok) { m.changed = 0; renderWsMsg(i); }
+  },
+  async folderSave() {
+    const slug = PJ.cur, j = await post({action: 'ws_project_save', slug, folder: $('#pjfolderin').value.trim()}).catch(() => null);
+    if (!j || !j.ok) { toast((j && j.msg[0].toUpperCase() + j.msg.slice(1)) || 'Request failed', true); return; }
+    $('#pjfolderrow').hidden = true; toast('AGX works in that folder now'); loadProject(slug, true);
+  },
+  folderEdit() {
+    const r = $('#pjfolderrow'); r.hidden = !r.hidden;
+    if (!r.hidden) { const t = $('#pjfolderin'); t.value = PJ.data ? PJ.data.folder.replace(/^\/home\/[^/]+/, '~') : ''; t.focus(); t.select(); }
+  },
   editMsg(btn) {
     const i = +btn.dataset.i, u = WS.log[i];
     if (WS.busy || !u) return;
@@ -3772,6 +3827,7 @@ document.addEventListener('keydown', e => {
   else if (t.id === 'pjq' && send) { e.preventDefault(); DO.projAsk(); }
   else if (t.id === 'cmpq' && send) { e.preventDefault(); runCompare(); }
   else if (t.id === 'pjnote' && e.key === 'Enter') { e.preventDefault(); DO.noteAdd(); }
+  else if (t.id === 'pjfolderin' && e.key === 'Enter') { e.preventDefault(); DO.folderSave(); }
   else if (t.id === 'pjgoalin' && send) { e.preventDefault(); DO.goalSave(); }
   else if (t.id === 'npname' && e.key === 'Enter') { e.preventDefault(); DO.projCreate(); }
 });

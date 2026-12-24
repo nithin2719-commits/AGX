@@ -428,7 +428,13 @@ try {
             <section class="card" aria-labelledby="h-pjfiles"><div class="pj-rag"><h2 id="h-pjfiles">Files</h2><span class="grow"></span><span id="pjragst" class="hint"></span><button class="btn sm plain" data-do="projIndex">Index docs</button></div>
               <div id="pjfiles"></div>
               <p class="pj-folder"><code id="pjfolder"></code>
-                <button class="ibtn xs" data-do="copyFolder" aria-label="Copy the folder path" data-tip="Copy path"><svg class="i"><use href="#i-copy"/></svg></button></p>
+                <button class="ibtn xs" data-do="copyFolder" aria-label="Copy the folder path" data-tip="Copy path"><svg class="i"><use href="#i-copy"/></svg></button>
+                <button class="btn sm plain" data-do="folderEdit">Change</button></p>
+              <div class="pj-noteadd" id="pjfolderrow" hidden>
+                <label class="sr" for="pjfolderin">Folder AGX works in</label>
+                <input type="text" id="pjfolderin" placeholder="~/code/my-app" spellcheck="false">
+                <button class="ibtn" data-do="folderSave" aria-label="Use this folder"><svg class="i"><use href="#i-check"/></svg></button>
+              </div>
             </section>
           </div>
         </div>

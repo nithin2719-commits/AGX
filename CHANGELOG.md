@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.7.0] - 2026-12-24
+
+### Added
+- **Talk to AGX while it works.** What you type meanwhile reaches it at its next step, in the terminal and in the web app; it used to wait until the whole job was over (and in the web app Enter stopped the job).
+- **It checks itself before it stops**: code it changed but never ran, a check or a command that failed, open points on its checklist. Then it goes on instead of saying it is done.
+- **Commands in the background**: a dev server or a watcher keeps running while the work goes on, and its output can be read or waited for. `/jobs` lists them, `/jobs stop 1` ends one.
+- **`/rewind`** goes back to before one of your messages, with the files as they were then. In the web app, *Undo its changes* stands under a reply that changed files.
+- **`/init`** writes an AGENTS.md for a project, **`/compact`** sums up a long chat, **`/context`** shows how much goes to the model.
+- **Plan mode ends with "Carry out this plan?"**; the web app has a button for it.
+- **Projects in the web app are worked on, not only read**: AGX edits files, writes new ones and runs commands there. A project can use a folder you already have (*Files > Change*). The checklist is shown as it is ticked off.
+
+### Changed
+- **Long work keeps its thread.** Older steps are summed up by a model when room runs out, instead of being cut to 500 characters, and a chat of more than 16 messages remembers how it began.
+- What AGX says next to a tool call stays in its memory; it used to forget its own words from one step to the next.
+- When a model breaks off in the middle of a reply, the next one finishes the sentence.
+- It knows the branch and the changed files of the folder it works in, says in one line what it is about to do, and reports in a few sentences.
+- Ask mode in the web app asks before a command or an edit and shows it. It refused without a word.
+
+### Security
+- A file AGX has not read is not overwritten.
+- A project's folder has to be inside your home folder, and not a hidden one or AGX's own. Deleting the project leaves it alone.
+
 ## [4.6.0] - 2026-12-24
 
 ### Added

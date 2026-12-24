@@ -345,6 +345,43 @@ class WebChat(DashboardCase):
         pg.wait_for_function("document.querySelector('#live').className === 'live on'", timeout=15000)
         self.assertIn("Back online", pg.inner_text("#toast"))
 
+    # -------------------------------------------------------------- while it works
+    def test_the_checklist_what_you_add_and_its_changes(self):
+        pg = self.chat_page()
+        pg.evaluate("""() => {
+          WS.model = ''; setPerm('plan'); window.sent = [];
+          const real = window.fetch, line = o => new TextEncoder().encode(JSON.stringify(o) + '\\n');
+          window.fetch = (u, o) => {
+            if (u !== '/stream') return real(u, o);
+            window.asked = JSON.parse(o.body);
+            return Promise.resolve(new Response(new ReadableStream({start(c) { window.push = x => x ? c.enqueue(line(x)) : c.close(); }})));
+          };
+          const old = post;
+          post = b => ['ws_steer', 'ws_rewind'].includes(b.action) ? (sent.push(b), Promise.resolve({ok: true, msg: '1 file put back'})) : old(b);
+        }""")
+        self.ask(pg, "fix it", wait=False)
+        pg.wait_for_function("window.push && WS.busy")
+        pg.evaluate("push({at: 5000}); push({tool: {name: 'todo', args: {}}}); push({tool_done: {name: 'todo', summary: 'checklist', todo: [{text: 'read', status: 'done'}, {text: 'fix', status: 'doing'}]}})")
+        pg.wait_for_selector("#wslog .todo li.doing")
+        self.assertEqual(pg.locator("#wslog .todo li").all_inner_texts(), ["read", "fix"])
+        self.assertEqual(pg.get_attribute("#composer .c-send", "aria-label"), "Stop")
+        pg.fill("#wsq", "use tabs")
+        self.assertEqual(pg.get_attribute("#composer .c-send", "aria-label"), "Send")
+        pg.press("#wsq", "Enter")
+        pg.wait_for_function("sent.length === 1 && !document.querySelector('#wsq').value")
+        self.assertEqual(pg.evaluate("[sent[0].text, sent[0].run === asked.run, WS.busy]"), ["use tabs", True, True])
+        pg.evaluate("push({heard: 'use tabs'}); push({tool: {name: 'edit_file', args: {}}}); push({tool_done: {name: 'edit_file', summary: 'edited a.py', changed: true}}); push({delta: 'Done.'}); push({done: true}); push()")
+        pg.wait_for_function("!WS.busy")
+        self.assertIn("use tabs", pg.inner_text("#wslog .tools"))
+        self.assertEqual(pg.evaluate("chatTurns()[0].content"), "fix it\n\n(added while you worked:) use tabs")
+        pg.locator('#wslog [data-do="undoFiles"]').click()
+        pg.wait_for_function("sent.length === 2")
+        self.assertEqual(pg.evaluate("[sent[1].since, sent[1].chat === WS.id]"), [5000, True])
+        pg.locator('#wslog [data-do="planGo"]').click()
+        pg.wait_for_function("WS.busy && asked.mode === 'auto'")
+        self.assertEqual(pg.evaluate("asked.messages[asked.messages.length - 1].content"), "Carry out the plan.")
+        pg.evaluate("push({delta: 'ok'}); push()")
+
     # -------------------------------------------------------------- code colour
     def test_code_is_coloured_without_changing_what_is_copied_or_letting_markup_through(self):
         self.fake.replies.append("Try:\n\n```python\n" + CODE + "```\n\nand this:\n\n```brainfuck\n+++<b>x</b>\n```")

@@ -888,6 +888,12 @@ body.arrive .side,body.arrive .main{animation:appin .4s var(--ease-out) both}
 
 /* ---------- the assistant's tools ---------- */
 .tools{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
+.todo{list-style:none;margin:0 0 12px;padding:0;display:grid;gap:5px;font-size:var(--fs-md);color:var(--fg-2)}
+.todo li{display:flex;align-items:baseline;gap:9px}
+.todo .i{width:13px;height:13px;flex:none;align-self:center;color:var(--mute)}
+.todo i{width:9px;height:9px;margin:0 2px;flex:none;align-self:center;border:1.5px solid var(--dim);border-radius:50%}
+.todo .doing{color:var(--fg);font-weight:600}.todo .doing i{background:currentColor;border-color:currentColor}
+.todo .done span{color:var(--dim);text-decoration:line-through}
 .tchip{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:5px 11px 5px 9px;border-radius:999px;
   background:var(--s1);border:1px solid var(--line);font-size:var(--fs-sm);color:var(--fg-2);animation:rise .25s ease both}
 .tchip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:62ch}

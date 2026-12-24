@@ -1251,6 +1251,9 @@ class TUI:
                     else:
                         reply.note(Text("  ⎿  " + val["summary"],
                                         style="#f87171" if val.get("error") else "#fbbf24" if failed else DIM))
+            elif kind == "heard":                         # typed meanwhile: taken along from here on
+                with self.lock:
+                    reply.note(Text("  › " + val, style=f"bold {agxui.BLUE_HI}"))
             elif kind == "error":
                 error = val
             self.refresh()
@@ -1336,6 +1339,15 @@ class TUI:
             else:
                 self.toast("nothing on the clipboard")
         threading.Thread(target=run, daemon=True).start()
+
+    def fill(self, text):
+        """Put a text in the input box, unless something is being written there."""
+        def put():
+            if not self.ta.text:
+                self.ta.text = text
+                self.ta.buffer.cursor_position = len(text)
+                self.refresh()
+        self.app.loop.call_soon_threadsafe(put)
 
     def edit_last(self):
         """Esc twice: your last message back in the box, and its answer gone."""

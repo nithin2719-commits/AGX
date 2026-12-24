@@ -223,6 +223,8 @@ ASKS = {}                    # aid -> {"ev", "ans"}: a browser click or typing w
 ASK_SECONDS = 600
 WEB_STEPS = 36               # tool steps per message: complex coding/browser tasks need headroom
 PROJECT_TOOLS = ("list_files", "read_file", "search_files", "find_files", "project_note", "knowledge_search")
+PROJECT_WORK = ("edit_file", "write_file", "make_dir", "repo_map", "command_output", "stop_command")     # not in plan mode, not by voice
+INBOX = {}                   # run id -> what was typed on the page while that reply is being made
 
 
 def _sources(name, result):
@@ -233,8 +235,38 @@ def _sources(name, result):
     return []
 
 
+def steer(body):
+    """ws_steer: something the user says while the assistant works. It hears it at its next step."""
+    box, text = INBOX.get(str(body.get("run") or "")), str(body.get("text") or "").strip()[:20000]
+    if box is None or not text:
+        return {"ok": False, "msg": "that reply is finished"}
+    box.append(text)
+    return {"ok": True}
+
+
+def rewind(body):
+    """ws_rewind: put back the files the assistant changed in this chat since a moment."""
+    import agent
+    try:
+        since = float(body.get("since") or 0) / 1000
+    except (TypeError, ValueError):
+        since = 0
+    if since <= 0:
+        return {"ok": False, "msg": "nothing to undo"}
+    done = agent.rewind_files(str(body.get("chat") or ""), since)
+    return {"ok": bool(done), "msg": f"{len(done)} file{'s' if len(done) != 1 else ''} put back" if done else "nothing to undo", "files": [os.path.basename(p) for p in done]}
+
+
+def chat_memory(cid):
+    """What the assistant knows of a saved chat besides its newest messages: (ctx, the summary of its older ones or {})."""
+    import agent
+    chat = agent.get_chat(cid) if cid else None
+    trace = [str(t.get("label") if isinstance(t, dict) else t)[:200] for m in (chat or {}).get("log") or [] if m.get("role") == "assistant" for t in m.get("tools") or []]
+    return {"chat_id": cid, "todo": (chat or {}).get("todo") or [], "trace": trace[-30:]}, agent.brief_of(chat)
+
+
 def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_ev=None, run_id=None, voice_mode=False,
-                   system=None):
+                   system=None, ctx=None):
     """agent.run on a thread, so interactive or voice tool confirmations carry {ask} cards
     to the browser and resume via ws_answer, with cancellation & voice policy parity."""
     import agent
@@ -281,6 +313,12 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
             q.put({"ask": {"aid": aid, "site": site, "label": f"{args.get('tool')}",
                            "question": f"May AGX use {args.get('server')}'s {args.get('tool')}?",
                            "said": security.redact_secrets(args.get("arguments") or "")[:400], "submit": False}})
+        elif kind in ("run_command", "run_code", "write_file", "edit_file", "make_dir") and not voice_mode:
+            what = str(args.get("path") or "")
+            said = {"run_command": args.get("command"), "run_code": args.get("code"), "edit_file": args.get("diff"), "write_file": args.get("content")}.get(kind) or ""
+            q.put({"ask": {"aid": aid, "site": "this computer", "code": True, "submit": False, "said": security.redact_secrets(str(said))[:6000],
+                           "question": {"run_command": "Run this command?", "run_code": f"Run this {args.get('language') or 'code'} in the sandbox?", "edit_file": f"Change {what}?",
+                                        "write_file": f"Write {what}?", "make_dir": f"Make the folder {what}?"}[kind]}})
         elif kind in ("run_command", "run_code", "write_file", "edit_file", "make_dir"):
             q.put({"ask": {"aid": aid, "site": "workspace", "label": kind,
                            "question": f"Allow voice-triggered {kind}?",
@@ -317,9 +355,9 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
         if kind == "run_command":
             if agent.is_dangerous_command(args.get("command", "")):
                 return False
-            return bool(auto) or agent.is_safe_command(args.get("command", ""))
-        if kind == "run_code":
-            return bool(auto)
+            return bool(auto) or agent.is_safe_command(args.get("command", "")) or (mode == "ask" and _ask_browser(kind, args))
+        if kind in ("run_code", "edit_file", "write_file", "make_dir"):
+            return bool(auto) or (mode == "ask" and _ask_browser(kind, args))
         if kind not in ("browser", "mcp", "computer"):
             return False
         if auto and kind == "browser" and browser.goes_ahead(args, words):
@@ -337,6 +375,8 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
                 kw["quick"] = True                # spoken: the models that begin answering soonest
             if system:
                 kw["system"] = system
+            if ctx is not None:
+                kw["ctx"] = ctx
             for item in agent.run(convo, tools=tools, project=project, approve=approve, max_steps=WEB_STEPS, **kw):
                 if _is_cancelled():
                     break
@@ -369,11 +409,12 @@ def _run_with_asks(convo, tools, project, sites, auto=False, mode=None, cancel_e
             elif kind == "tool_done":
                 res = val.get("result") or {}
                 yield {"tool_done": {"name": val["name"], "summary": val["summary"], "error": val["error"],
-                                     "sources": _sources(val["name"], res),
+                                     "sources": _sources(val["name"], res), **({"todo": res["items"]} if val["name"] == "todo" and res.get("items") else {}),
+                                     **({"changed": True} if val["name"] in ("edit_file", "write_file") and not val["error"] else {}),
                                      **({"media": res["media"]} if isinstance(res, dict) and res.get("media") else {})}}
             elif kind == "done":
                 yield {"done": True}
-            elif kind in ("status", "note", "error"):
+            elif kind in ("status", "note", "error", "heard"):
                 yield {kind: val}
     finally:                                     # the page went away or the reply ended: nobody is asked any more
         stop.set()
@@ -531,8 +572,22 @@ def chat_stream(body):
         if perm_mode not in ("auto", "ask", "plan"):
             perm_mode = "auto"
         tools = (agent.PLAN_TOOLS if perm_mode == "plan" else WEB_TOOLS) + (PROJECT_TOOLS if proj else ())
-        yield from _run_with_asks(convo, tools, proj["slug"] if proj else None, body.get("sites") or [],
-                                  auto=(perm_mode == "auto"), mode=perm_mode, voice_mode=bool(body.get("voice_mode")))
+        spoken = bool(body.get("voice_mode"))
+        if proj and perm_mode != "plan" and not spoken:
+            tools += PROJECT_WORK
+        cid, run = str(body.get("chat") or "")[:80], str(body.get("run") or "")[:80]
+        ctx, brief = chat_memory(cid if re.fullmatch(r"[\w.-]+", cid) else "")
+        if brief:
+            convo.insert(0, agent.brief_note(brief))
+        if run:
+            yield {"at": int(time.time() * 1000)}
+            box = INBOX[run] = []
+            ctx["inbox"] = lambda: [box.pop(0) for _ in range(len(box))]
+        try:
+            yield from _run_with_asks(convo, tools, proj["slug"] if proj else None, body.get("sites") or [],
+                                      auto=(perm_mode == "auto"), mode=perm_mode, voice_mode=spoken, ctx=ctx)
+        finally:
+            INBOX.pop(run, None)
         return
     if proj:
         msgs.insert(1, {"role": "system", "content": agent.project_brief(proj["slug"])})
@@ -980,10 +1035,15 @@ def project_save(body):
         return {"ok": False, "msg": "no such project"}
     try:
         if slug:
-            A.set_project_goal(slug, goal)
+            if "goal" in body or "folder" not in body:
+                A.set_project_goal(slug, goal)
             rec = A.get_project(slug)
         else:
             rec = A.create_project(str(body.get("name") or ""), goal)
+        if "folder" in body:
+            r = A.set_project_folder(rec["slug"], str(body["folder"] or ""))
+            if r.get("error"):
+                return {"ok": False, "msg": r["error"]}
     except ValueError as e:
         return {"ok": False, "msg": str(e)}
     return {"ok": True, "slug": rec["slug"], "name": rec["name"]}
@@ -3102,7 +3162,7 @@ ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_k
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,
            "ws_key_test": test_key, "ws_image": make_image, "ws_gallery": gallery,
            "ws_image_delete": delete_image,
-           "ws_projects": projects_list, "ws_project": project_get, "ws_project_save": project_save,
+           "ws_steer": steer, "ws_rewind": rewind, "ws_projects": projects_list, "ws_project": project_get, "ws_project_save": project_save,
            "ws_project_note": project_note, "ws_project_delete": project_delete, "ws_project_file": project_file,
            "ws_project_index": project_index, "ws_project_search": project_search,
            "ws_routines": routines_list, "ws_routine_parse": routine_parse, "ws_routine_save": routine_save,

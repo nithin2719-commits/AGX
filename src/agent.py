@@ -127,8 +127,13 @@ TOOLS = {
                       "replace_all": {"type": "boolean"}}, ["path", "old_text", "new_text"]),
     "run_command": _fn("run_command", "Run a shell command in the working folder - tests, builds, linters, git - "
                        "and get its output and exit code. The user approves each command. Not interactive: no "
-                       "editors or prompts. Default time limit 120 s (at most 600).",
-                       {"command": {"type": "string"}, "timeout": {"type": "integer"}}, ["command"]),
+                       "editors or prompts. Default time limit 120 s (at most 600). background=true starts something that keeps "
+                       "running (a dev server, a watcher, a long build) and returns its id at once.",
+                       {"command": {"type": "string"}, "timeout": {"type": "integer"}, "background": {"type": "boolean"}}, ["command"]),
+    "command_output": _fn("command_output", "What a background command has printed since the last look, and whether it still runs.",
+                          {"id": {"type": "integer"}, "wait": {"type": "integer", "description": "wait up to this many seconds (at most 60) for something new"},
+                           "until": {"type": "string", "description": "with wait: until this text appears, such as 'listening on'"}}, ["id"]),
+    "stop_command": _fn("stop_command", "Stop a background command.", {"id": {"type": "integer"}}, ["id"]),
     "run_code": _fn("run_code", "Run a program in a sandbox (no network, empty folder, 20 s limit) and get its "
                     "output. Languages: python, javascript, bash, c, cpp, java, go, rust. The user approves each run.",
                     {"language": {"type": "string"}, "code": {"type": "string"},
@@ -968,11 +973,14 @@ def find_files(pattern, root=None, limit=300):
 
 
 # ------------------------------------------------------------------ undo
+_WHO = threading.local()                       # the chat whose tool is running on this thread
+
+
 def _backup(p):
     """Keep a file's current content (or that it did not exist) before a change."""
     os.makedirs(UNDO, exist_ok=True)
     rid = str(time.time_ns())
-    rec = {"id": rid, "path": p, "existed": os.path.isfile(p), "at": time.time()}
+    rec = {"id": rid, "path": p, "existed": os.path.isfile(p), "at": time.time(), "chat": getattr(_WHO, "chat", None) or ""}
     if rec["existed"]:
         shutil.copy2(p, os.path.join(UNDO, rid + ".bak"))
     with open(os.path.join(UNDO, "log.jsonl"), "a", encoding="utf-8") as f:
@@ -1024,6 +1032,32 @@ def undo_last():
         done = {"path": e["path"], "removed": True}
     _write_undo_log(entries)
     return done
+
+
+def changed_since(chat, since):
+    """The files this chat's assistant changed from `since` on, each once: what rewind would put back."""
+    return list(dict.fromkeys(e["path"] for e in _undo_log() if chat and e.get("chat") == chat and e["at"] >= since))
+
+
+def rewind_files(chat, since):
+    """Put the files this chat's assistant changed from `since` on back as they were then. What they hold now is kept first, so
+    /undo takes the rewind back. What commands changed is not covered. Returns the paths."""
+    entries = _undo_log()
+    mine = {}
+    for e in entries:                              # the oldest copy of each file is how it was
+        if chat and e.get("chat") == chat and e["at"] >= since:
+            mine.setdefault(e["path"], e)
+    for p, e in mine.items():
+        bak = os.path.join(UNDO, e["id"] + ".bak")
+        if e["existed"] and not os.path.exists(bak):
+            continue
+        _backup(p)
+        if e["existed"]:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            shutil.copy2(bak, p)
+        elif os.path.isfile(p):
+            os.remove(p)
+    return list(mine)
 
 
 def undo_history(n=10):
@@ -1177,8 +1211,9 @@ def is_safe_command(command):
     return program in _LOOKS or program == "pytest" or [program, *rest[:1]] in (["node", "--check"], ["bash", "-n"])
 
 
-def run_command(command, root=None, timeout=120, sandbox=False):
-    """Run a command inside an isolated workspace with scrubbed/minimal env and structured policy checks."""
+def run_command(command, root=None, timeout=120, sandbox=False, background=False, owner=""):
+    """Run a command inside an isolated workspace with scrubbed/minimal env and structured policy checks. In the background it
+    keeps running (jobs.py) and this returns at once."""
     from agx_env.platforms.process import collect, popen_kwargs, shell_argv
     from agx_env.platforms.sandbox import build_bwrap_argv, minimal_sandbox_env, scrub_command_env
 
@@ -1209,6 +1244,9 @@ def run_command(command, root=None, timeout=120, sandbox=False):
         proc_cwd = root
         proc_env = minimal_sandbox_env(root) if want_sandbox else scrub_command_env(root)
 
+    if background:
+        import jobs
+        return jobs.start(command, argv, proc_cwd, proc_env, owner)
     t0 = time.time()
     proc = subprocess.Popen(
         argv,
@@ -1294,12 +1332,14 @@ def get_project(slug):
             rec = json.load(f)
     except (OSError, ValueError):
         return None
-    return {**rec, "slug": slug, "dir": project_dir(slug), "files": os.path.join(project_dir(slug), "files")}
+    own = os.path.join(project_dir(slug), "files")
+    linked = rec.get("folder") or ""
+    return {**rec, "slug": slug, "dir": project_dir(slug), "files": linked if linked and os.path.isdir(linked) else own}
 
 
 def _save_project(slug, rec):
     os.makedirs(os.path.join(project_dir(slug), "files"), exist_ok=True)
-    keep = {k: rec[k] for k in ("name", "goal", "created", "updated") if k in rec}
+    keep = {k: rec[k] for k in ("name", "goal", "folder", "created", "updated") if rec.get(k) is not None}
     tmp = os.path.join(project_dir(slug), "project.json.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(keep, f)
@@ -1327,6 +1367,30 @@ def set_project_goal(slug, goal):
     rec["goal"], rec["updated"] = (goal or "").strip()[:600], int(time.time() * 1000)
     _save_project(rec["slug"], rec)
     return {"ok": True}
+
+
+def set_project_folder(slug, folder):
+    """Let a project work in a folder you already have (your code), or with "" in its own again. Deleting the project leaves that
+    folder alone."""
+    rec = get_project(slug)
+    if not rec:
+        return {"error": "no such project"}
+    said = (folder or "").strip()
+    if said:
+        from agx_env.core.paths import home as agx_home
+        p, me = os.path.realpath(os.path.expanduser(said)), os.path.realpath(os.path.expanduser("~"))
+        if not os.path.isdir(p):
+            return {"error": "there is no such folder"}
+        if not p.startswith(me + os.sep) or any(part.startswith(".") for part in os.path.relpath(p, me).split(os.sep)):
+            return {"error": "choose a folder inside your home folder, not a hidden one"}
+        for own in (agx_home(), STATE):
+            own = os.path.realpath(own)
+            if own == p or own.startswith(p + os.sep) or p.startswith(own + os.sep):
+                return {"error": "AGX's own folder holds your keys and chats: choose another one"}
+        said = p
+    rec["folder"], rec["updated"] = said, int(time.time() * 1000)
+    _save_project(rec["slug"], rec)
+    return {"ok": True, "folder": get_project(slug)["files"]}
 
 
 def list_projects():
@@ -1599,7 +1663,7 @@ def save_chat(chat):
     log = []
     for m in (chat.get("log") or [])[-400:]:
         m = {k: v for k, v in m.items() if k in ("role", "content", "kind", "model", "image", "err", "tools",
-                                                  "prompt", "aspect", "meta", "secs", "at", "files", "stopped", "ran")}
+                                                  "prompt", "aspect", "meta", "secs", "at", "files", "stopped", "ran", "t", "also")}
         if "ran" in m:                            # what `!command` printed in the terminal, kept with the message it went with
             m["ran"] = [str(t)[:7000] for t in m["ran"][:5]] if isinstance(m["ran"], list) else []
         if isinstance(m.get("image"), str) and m["image"].startswith("data:"):
@@ -1617,6 +1681,10 @@ def save_chat(chat):
         rec["project"] = _pslug(chat["project"])
     if chat.get("todo"):
         rec["todo"] = todo_items(chat["todo"])
+    log[:] = [{**m, "also": [str(t)[:4000] for t in m["also"][:20]]} if isinstance(m.get("also"), list) else {k: v for k, v in m.items() if k != "also"} for m in log]
+    b = brief_of({"log": log, "brief": chat.get("brief") or (get_chat(rec["id"]) or {}).get("brief")})
+    if b:
+        rec["brief"] = b
     p = _chat_path(rec["id"])
     with open(p + ".tmp", "w", encoding="utf-8") as f:
         json.dump(rec, f)
@@ -1764,9 +1832,14 @@ def system_prompt(cwd=None, tools=()):
         "You are AGX, a capable assistant running on the user's own Linux machine.",
         "You are not limited to your training data: you have tools, and you should use them whenever they "
         "help instead of saying you cannot browse, read files or run code.",
-        "Work like an autonomous senior engineer: inspect before answering or editing (search and read real files, "
-        "never guess contents or paths), batch independent read-only tool calls together, verify edits by running "
-        "tests or checks, and if a tool fails, diagnose and try another approach instead of giving up.",
+        "How you work: do all of what was asked and nothing that was not. Look before you answer or edit: search and read the real "
+        "files, never guess contents, paths or results. Follow the style the code already has. Make independent read-only tool calls "
+        "together in one step. When something fails, read the error, find the cause and fix that, not the test that shows it; if one way "
+        "does not work twice, try another. Go on until the job is done instead of asking whether you should; ask only when the answer "
+        "changes what you do and you cannot find it out.",
+        "How you talk: before the first tool of a longer job say in one short sentence what you are about to do. At the end say in one "
+        "to four sentences what changed and how you checked it, and plainly what did not work or was not checked. No praise, no "
+        "repeating the question, no list of every step.",
     ]
     if "web_search" in tools:
         lines.append(f"- web_search ({search_backend()}) and read_url for anything current or factual you are "
@@ -1792,7 +1865,8 @@ def system_prompt(cwd=None, tools=()):
                      "whole file. The user can take any change back with /undo.")
     if "run_command" in tools:
         lines.append("- run_command to run the project's tests, builds, linters and git in the working folder. "
-                     "After changing code, run its tests and fix what fails before saying it works.")
+                     "After changing code, run its tests and fix what fails before saying it works. A server or anything else that "
+                     "does not end by itself goes in the background (background=true); command_output reads it, stop_command ends it.")
     if "edit_file" in tools or "write_file" in tools:
         lines.append("- after each edit or write a quick syntax check runs; if its result says the check failed, "
                      "fix that before going on.")
@@ -2734,6 +2808,7 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
     arg_map = args if isinstance(args, dict) else {}
     c_ctx = ctx if isinstance(ctx, dict) else {}
     actor = str(c_ctx.get("actor") or "agent")
+    _WHO.chat = c_ctx.get("chat_id")
 
     ok_pol, why_pol = security.check_tool_policy(
         name,
@@ -2762,6 +2837,12 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
         return delegate(arg_map.get("tasks"), cwd)
     if name == "make_skill":
         return make_skill(arg_map.get("name", ""), arg_map.get("description", ""), arg_map.get("instructions", ""))
+    if name in ("command_output", "stop_command"):        # only what run_command started, which was approved then
+        import jobs
+        who = str(c_ctx.get("chat_id") or "")
+        if name == "stop_command":
+            return jobs.stop(arg_map.get("id"), who)
+        return jobs.output(arg_map.get("id"), arg_map.get("wait") or 0, arg_map.get("until") or "", who)
     if name == "todo":
         items = todo_items(arg_map.get("items"))
         if ctx is not None:
@@ -2871,7 +2952,8 @@ def run_tool(name, args, approve=None, cwd=None, project=None, ctx=None):
             _audit("tool_write", out, "medium")
             return out
         if name == "run_command":
-            out = run_command(arg_map.get("command", ""), cwd, arg_map.get("timeout") or 120)
+            out = run_command(arg_map.get("command", ""), cwd, arg_map.get("timeout") or 120, background=arg_map.get("background") is True,
+                              owner=str(c_ctx.get("chat_id") or ""))
             _audit("tool_exec", out, "high")
             return out
         out = make_dir(arg_map.get("path", ""), cwd)
@@ -3009,6 +3091,14 @@ def summary(name, args, result):
         if result.get("error"):
             return f"did not edit {args.get('path', '')}: {result['error'][:80]}"
         return f"edited {result.get('path')} · +{result.get('added', 0)} −{result.get('removed', 0)}{_checked(result)}"
+    if name == "run_command" and result.get("background"):
+        return f"started `{args.get('command', '')[:60]}` in the background · {result['id']}" + ("" if result["running"] else f" · exit {result.get('exit')}")
+    if name == "command_output":
+        if result.get("error"):
+            return result["error"]
+        return f"looked at background command {result['id']} · " + ("running" if result["running"] else f"exit {result.get('exit')}")
+    if name == "stop_command":
+        return result.get("error") or f"stopped `{result['command'][:60]}`"
     if name == "run_command":
         if "exit" not in result:
             return f"did not run `{args.get('command', '')[:60]}`"
@@ -3135,12 +3225,164 @@ def compact(convo, budget=None):
     return n
 
 
+RECAP = ("Sum up this work for the assistant that goes on with it and will see nothing but your summary. Keep, in short plain lines: what the "
+         "user wants, in their words, with every rule they gave; what is decided and why; which files were read or changed and what "
+         "matters in them (names, line numbers, exact values); commands run and what they showed; what failed; what is left to do. "
+         "No introduction, no advice, nothing that is not in the text.")
+
+
+def recap(messages, before=""):
+    """A summary of `messages` (with the one that came `before`), by a model; "" when none answers."""
+    text = "\n\n".join(f"{m['role'].upper()}: {str(m.get('content') or '')[:6000]}" for m in _without_tools(messages))
+    if len(text) > 90000:
+        text = text[:30000] + "\n\n…\n\n" + text[-60000:]
+    try:
+        said, _ = providers.chat([{"role": "system", "content": RECAP}, {"role": "user", "content": (f"SUMMARY SO FAR:\n{before}\n\n" if before else "") + text}], tier="small")
+    except ProviderError:
+        return ""
+    return str(said or "").strip()[:8000]
+
+
+def condense(convo, budget=None):
+    """When a run has outgrown the model: its older steps become a summary, the latest KEEP_TOOL_RESULTS results stay whole.
+    compact() cuts what is still too long. True when something was summed up."""
+    budget = budget or CONTEXT_CHARS
+    if sum(_size(m) for m in convo) <= budget:
+        return False
+    first = max((i for i, m in enumerate(convo) if m["role"] == "user" and not str(m.get("content")).startswith(ASIDE)), default=0) + 1
+    steps = [i for i in range(first, len(convo)) if convo[i].get("tool_calls")]
+    seen, cut = 0, 0
+    for i in reversed(steps):                      # a step and its results stay together
+        seen += len(convo[i]["tool_calls"])
+        if seen > KEEP_TOOL_RESULTS:
+            break
+        cut = i
+    old = convo[first:cut]
+    if len(old) < 4:
+        return False
+    said = recap(old)
+    if not said:
+        return False
+    convo[first:cut] = [{"role": "user", "content": f"{ASIDE} your earlier steps, summed up to save room; read a file again if you need its text.\n{said})"}]
+    return True
+
+
+BRIEF_KEEP = 10                                    # the newest turns of a chat are sent as they are
+
+
+def chat_turns(log):
+    return [m for m in log or [] if m.get("kind", "text") == "text" and m.get("content") and not m.get("err")]
+
+
+def brief_of(chat):
+    """The summary of a chat's older turns: ({"upto", "text"}); empty when there is none, or the chat was cut back since."""
+    b = (chat or {}).get("brief")
+    ok = isinstance(b, dict) and b.get("text") and 0 < int(b.get("upto") or 0) <= len(chat_turns(chat.get("log")))
+    return {"upto": int(b["upto"]), "text": str(b["text"])[:8000]} if ok else {}
+
+
+def make_brief(chat, keep=BRIEF_KEEP, least=6):
+    """Sum up a chat's turns but for the newest `keep`, when at least `least` are new since the last time. Returns the brief."""
+    turns, had = chat_turns(chat.get("log")), brief_of(chat)
+    upto, start = len(turns) - keep, had.get("upto", 0)
+    if upto - start < max(1, least):
+        return had
+    said = recap([{"role": m["role"], "content": m["content"]} for m in turns[start:upto]], had.get("text", ""))
+    return {"upto": upto, "text": said} if said else had
+
+
+_BRIEFING = set()
+
+
+def brief_soon(cid):
+    """After a turn of a long chat: bring its summary up to date in the background, so the next message knows how it began."""
+    chat = get_chat(cid) if cid and cid not in _BRIEFING else None
+    if not chat or len(chat_turns(chat["log"])) - BRIEF_KEEP - brief_of(chat).get("upto", 0) < 6:
+        return
+
+    def work():
+        try:
+            b = make_brief(chat)
+            now = get_chat(cid)
+            if b and now and len(chat_turns(now["log"])) >= b["upto"]:
+                save_chat({**now, "brief": b})
+        finally:
+            _BRIEFING.discard(cid)
+    _BRIEFING.add(cid)
+    threading.Thread(target=work, daemon=True, name="chat-brief").start()
+
+
+def brief_note(brief):
+    return {"role": "system", "content": "How this chat began (a summary of its older messages):\n" + brief["text"]}
+
+
+def _git_line(cwd):
+    """Branch and changed files of the working folder, or ""."""
+    try:
+        r = subprocess.run(["git", "status", "--porcelain=v1", "-b", "--untracked-files=normal"], cwd=cwd or os.getcwd(), capture_output=True, text=True, timeout=2,
+                           stdin=subprocess.DEVNULL, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = r.stdout.splitlines() if r.returncode == 0 else []
+    if not lines:
+        return ""
+    more = f" and {len(lines) - 11} more" if len(lines) > 11 else ""
+    return f"Git: {lines[0][3:]}; " + ("changed: " + ", ".join(x.strip() for x in lines[1:11]) + more if lines[1:] else "nothing uncommitted") + "."
+
+
+ASIDE = "(From AGX, not the user:"
+CODE_FILE = re.compile(r"\.(py|js|mjs|ts|jsx|tsx|java|c|cc|cpp|h|hpp|rs|go|sh|bash|rb|php|lua|sql|kt|swift|cs)$", re.I)
+
+
+class Work:
+    """What one run has changed and tried, to see at its end whether something was left open."""
+
+    def __init__(self):
+        self.unrun, self.broken, self.exit, self.refused, self.listed, self.said = [], {}, None, False, False, set()
+
+    def saw(self, name, args, result):
+        path = result.get("path") or ""
+        if name in ("edit_file", "write_file") and path and not result.get("error"):
+            if CODE_FILE.search(path):
+                self.unrun, self.exit = [p for p in self.unrun if p != path] + [path], None
+            check = result.get("check")
+            self.broken.pop(path, None)
+            if isinstance(check, dict) and not check.get("ok"):
+                self.broken[path] = str(check.get("output") or "")[:200]
+        elif name in ("run_command", "run_code"):
+            if "exit" in result or result.get("background"):
+                self.unrun, self.exit, self.cmd = [], result.get("exit"), str(args.get("command") or "the code")[:80]
+            elif "approve" in str(result.get("error")):
+                self.refused = True
+        elif name == "todo":
+            self.listed = True
+
+    def left(self, todo, can_run):
+        """What to ask about before the run ends; everything is asked once."""
+        out = []
+        if self.broken:
+            out.append(("broken", "; ".join(f"{p} still fails its check: {why}" for p, why in self.broken.items())))
+        if self.unrun and can_run and not self.refused:
+            out.append(("unrun", f"you changed {', '.join(self.unrun[-4:])} and ran nothing since. Run the tests, or the program itself, and look at the result"))
+        elif self.exit and can_run:
+            out.append(("exit", f"the last command (`{self.cmd}`) ended with exit {self.exit}. If that is a failure, fix it"))
+        rest = [i["text"] for i in todo or [] if i["status"] != "done"] if self.listed else []
+        if rest:
+            out.append(("todo", "your checklist still has: " + "; ".join(rest[:8]) + ". Finish them, or tick off what is done"))
+        out = [(k, t) for k, t in out if k not in self.said]
+        self.said.update(k for k, _ in out)
+        return [t for _, t in out]
+
+
 def _now(ctx, tools=()):
     """What is new with every message: the clock, what the caller knows (ctx["now"], lines), the latest chats, and this chat's earlier
     work (the tools it used and its checklist). It stands in front of the newest message and not in the instructions, which stay the
     same that way: a provider or a model on this computer that has read them a minute ago does not read them again, and Groq does
     not count them again."""
     out = [f"It is {time.strftime('%A %d %B %Y, %H:%M')}.", *((ctx or {}).get("now") or [])]
+    git = _git_line((ctx or {}).get("cwd")) if "run_command" in tools and "edit_file" in tools else ""
+    if git:
+        out.append(git)
     recent = recent_chat_lines() if "search_chats" in tools else []
     if recent:
         out.append("The user's most recent chats (newest first; search_chats finds what was said in them):\n" + "\n".join(recent))
@@ -3289,7 +3531,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         m for m in messages if m.get("role") in ("user", "assistant")]
     newest = max((i for i, m in enumerate(convo) if m["role"] == "user"), default=0)
     if newest and (ctx is not None or not system):
-        note, said = _now(ctx, names), convo[newest].get("content")
+        note, said = _now({**(ctx or {}), "cwd": cwd}, names), convo[newest].get("content")
         convo[newest] = dict(convo[newest], content=[{"type": "text", "text": note}, *said] if isinstance(said, list) else f"{note}\n\n{said}")
     kind = kind_of_work(messages, mode)
     use_quick = kind == "quick" if quick is None else bool(quick)
@@ -3300,6 +3542,19 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
     candidates = list(models) if models else suited()       # a caller may name the models (workers do)
     announced, recent_sigs, lost_its_way = None, [], 0
     gone, patience, was_local = set(), wait or (WAIT_FREE // 3 if use_quick else WAIT_FREE), False
+    work, known, spoke, hush, resumed = Work(), set(), False, False, 0
+    owner = str((ctx or {}).get("chat_id") or "")
+
+    def heard():
+        """What the user typed while this was running."""
+        box = (ctx or {}).get("inbox")
+        try:
+            return [str(t).strip() for t in box() or [] if str(t).strip()] if callable(box) else []
+        except Exception:
+            return []
+
+    def whole(path):
+        return os.path.realpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(str(path or ""))))
 
     def lost(pm, e):
         providers.failed(*pm, e)
@@ -3307,6 +3562,9 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         if pm in candidates:
             candidates.remove(pm)
     for step in range(max_steps):
+        if sum(_size(m) for m in convo) > CONTEXT_CHARS:
+            yield "status", "Summing up the earlier steps"
+            condense(convo)
         compact(convo)
         if step == max_steps - 1 and step:
             convo.append({"role": "user", "content": "(You have used this turn's tool steps. Do not call tools "
@@ -3342,7 +3600,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                                                                 if back else ": try again in a minute"))
                 return
             got_text, calls = False, None
-            said, shown, held = "", 0, False
+            said, shown, held, gap = "", 0, False, "\n\n" if spoke else ""
             try:
                 offered = schemas if step < max_steps - 1 else []
                 for kind, val in _quickest(list(candidates), convo, offered, quick=use_quick, lost=lost):
@@ -3356,19 +3614,28 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                     elif kind == "delta":
                         got_text = True
                         said += val
-                        if not held:
+                        if not held and not (hush and len(said.strip()) < 8):
                             upto, held = shown_upto(said, bare_json=step < max_steps - 1 and providers._is_local_provider(prov))
                             if upto > shown:
-                                yield "delta", said[shown:upto]
-                                shown = upto
+                                yield "delta", gap + said[shown:upto]
+                                shown, gap = upto, ""
                     else:
                         calls = val
                 break
             except ProviderError as e:                     # lost() has taken it off the list
-                if got_text:
-                    yield "error", f"the reply was cut off: {str(e)[:120]}"
-                    return
+                if got_text:                               # another one goes on where it stopped
+                    resumed += 1
+                    if resumed > 2 or not (candidates or not models):
+                        yield "error", f"the reply was cut off: {str(e)[:120]}"
+                        return
+                    if shown:
+                        convo += [{"role": "assistant", "content": said[:shown]}, {"role": "user", "content":
+                                  f"{ASIDE} the connection broke there. Go on exactly where the text stopped, in the middle of the sentence if need be. Repeat nothing.)"}]
+                        spoke = False                      # no gap: it is the same sentence
         rest = said[shown:]
+        if hush and re.fullmatch(r"\W*(ok|okay|done)?\W*", said, re.I) and not calls:      # asked whether something was open: nothing was
+            said = rest = ""
+        hush = False
         if step >= max_steps - 1 and calls:          # tools were not offered: a call now is ignored
             calls = None
             if not said.strip():
@@ -3382,14 +3649,29 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                 calls = [{"id": f"text_{step}_{i}", "name": n, "arguments": json.dumps(a)}
                          for i, (n, a) in enumerate(written)]
             elif last and held and text_tool_calls(rest, set(names)):   # a call written out on the last step
-                yield "delta", rest[:rest.find("<")].rstrip() + ("\n\n" if rest[:rest.find("<")].strip() else "") + \
+                yield "delta", gap + rest[:rest.find("<")].rstrip() + ("\n\n" if rest[:rest.find("<")].strip() else "") + \
                     "(I stopped at the step limit for one message. Say “go on” and I will carry on.)"
             else:
-                yield "delta", rest
+                yield "delta", gap + rest
+                shown = len(said)
+        spoke = spoke or bool(said[:shown].strip())
         if not calls:
-            yield "done", ""
-            return
-        convo.append({"role": "assistant", "content": None, "tool_calls": [
+            more = heard() if step < max_steps - 1 else []
+            left = work.left((ctx or {}).get("todo"), "run_command" in names) if step < max_steps - 2 and not more and mode != "plan" else []
+            if not more and not left:
+                yield "done", ""
+                return
+            if said.strip():
+                convo.append({"role": "assistant", "content": said})
+            for t in more:
+                yield "heard", t
+                convo.append({"role": "user", "content": t})
+            if left:
+                hush = True
+                convo.append({"role": "user", "content": f"{ASIDE} before you finish: " + ". Also, ".join(left) + ". Do it now with your tools. Then tell the user only what is "
+                              "new, in a sentence or two; what you said already stands. If something cannot be done, say so plainly. If nothing is open, answer just OK.)"})
+            continue
+        convo.append({"role": "assistant", "content": said[:shown].strip()[:6000] or None, "tool_calls": [
             {"id": c["id"] or f"call_{i}", "type": "function",
              "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}} for i, c in enumerate(calls)]})
         parsed = []
@@ -3417,10 +3699,17 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
                         schemas.append(v[0])
                 return {"tools": [{"name": k, "about": v[0]["function"]["description"][:200]} for k, v in hit.items()],
                         "note": "You can call these now." if hit else "Nothing matches; try other words."}
+            if name == "write_file" and args.get("path"):
+                there = whole(args["path"])
+                if there not in known and os.path.isfile(there) and os.path.getsize(there):
+                    return {"error": f"{args['path']} exists already and you have not read it now. Read it first; change it with edit_file, or write it again if all of it has to be new"}
             try:
-                return run_tool(name, args, approve, cwd, slug, ctx)
+                out = run_tool(name, args, approve, cwd, slug, ctx)
             except Exception as e:
                 return {"error": f"{type(e).__name__}: {str(e)[:160]}"}
+            if name in ("read_file", "write_file", "edit_file") and not out.get("error"):
+                known.add(whole(args.get("path")))
+            return out
 
         if len(parsed) > 1 and all(c["name"] in parallel_safe for _, c, _ in parsed):
             from concurrent.futures import ThreadPoolExecutor
@@ -3434,6 +3723,7 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
         for (i, c, args), result in zip(parsed, results):
             yield "tool_done", {"name": c["name"], "args": args, "summary": summary(c["name"], args, result),
                                 "result": result, "error": result.get("error", "")}
+            work.saw(c["name"], args, result)
             serialized = json.dumps(result)
             try:
                 from agx_env.agents.coding import spill_large_output
@@ -3453,6 +3743,13 @@ def run(messages, tools=None, approve=None, cwd=None, max_steps=8, project=None,
             convo.append({"role": "user", "content": "(Self-check: you ran the exact same tool call(s) twice in a row. "
                           "Use the results already returned or choose a different approach/tool.)"})
         recent_sigs.append(step_sig)
+        jobs_mod = sys.modules.get("jobs")
+        ended = jobs_mod.news(owner) if jobs_mod else []
+        if ended:
+            convo.append({"role": "user", "content": f"{ASIDE} " + "; ".join(ended) + ". command_output shows what it printed.)"})
+        for t in heard():
+            yield "heard", t
+            convo.append({"role": "user", "content": f"(The user says this while you work; take it into account from here on:)\n{t}"})
     yield "error", "stopped after too many tool steps"
 
 

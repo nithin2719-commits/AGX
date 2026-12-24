@@ -97,7 +97,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
-VERSION = "4.6.0"
+VERSION = "4.7.0"
 CODE = os.path.dirname(os.path.realpath(__file__))                                   # the modules
 HOME = os.path.dirname(CODE) if os.path.basename(CODE) == "src" else CODE            # state/, config.env, web/, skills/
 if CODE not in sys.path:
@@ -529,7 +529,7 @@ TOOL_VERB = {"web_search": "Searching", "read_url": "Reading", "read_file": "Rea
              "run_code": "Running", "remember": "Remembering", "use_skill": "Loading skill", "todo": "Planning",
              "repo_map": "Mapping", "search_files": "Searching", "find_files": "Looking", "edit_file": "Editing",
              "write_file": "Writing", "run_command": "Running", "search_chats": "Remembering",
-             "find_tools": "Looking", "delegate": "Delegating", "make_skill": "Learning", "browser": "Browsing",
+             "command_output": "Watching", "stop_command": "Stopping", "find_tools": "Looking", "delegate": "Delegating", "make_skill": "Learning", "browser": "Browsing",
              "draw": "Drawing"}
 
 
@@ -967,7 +967,7 @@ def _approval(s, kind, args):
     return (shown, lexer), f"{what} {path} in {where} ({len(lines)} line{'s' if len(lines) != 1 else ''})?", "autowrite"
 
 
-def tui_confirm(question, preview=None):
+def tui_confirm(question, preview=None, keys="yna"):
     """TUI.confirm, also put to the phone when remote control is on: the
     first answer (a key here, a button there) wins."""
     rc = RC.get("client")
@@ -976,7 +976,7 @@ def tui_confirm(question, preview=None):
         rc.current = aid
     ans = "n"
     try:
-        ans = TUI.confirm(question)
+        ans = TUI.confirm(question, keys) if keys != "yna" else TUI.confirm(question)
     finally:
         if aid:
             rc.asked(aid, ans)
@@ -1469,11 +1469,16 @@ def note_artifacts(s, reply):
 
 def messages_for(s, attach=None):
     """The last turns as API messages; the picture rides on the newest one."""
-    turns = [m for m in s["log"] if m.get("kind", "text") == "text" and m.get("content") and not m.get("err")]
-    msgs = [{"role": m["role"], "content": m["content"]} for m in turns[-16:]]
+    A = _store()
+    turns = A.chat_turns(s["log"])
+    brief = A.brief_of({"log": s["log"], "brief": (A.get_chat(s["id"]) or {}).get("brief")}) if s.get("id") and len(turns) > 4 else {}
+    turns = turns[max(brief.get("upto", 0), len(turns) - 16):]             # what is older is in the summary
+    msgs = [{"role": m["role"], "content": "\n\n".join([m["content"], *(f"(added while you worked:) {t}" for t in m.get("also") or [])])} for m in turns]
+    if brief:
+        msgs.insert(0, A.brief_note(brief))
     if s.get("system"):
         msgs.insert(0, {"role": "system", "content": s["system"]})
-    ran = [t for m in turns[-16:] for t in m.get("ran") or []]
+    ran = [t for m in turns for t in m.get("ran") or []]
     if ran and msgs and msgs[-1]["role"] == "user":            # what `!command` printed
         msgs[-1]["content"] = "\n\n".join(ran[-5:] + [msgs[-1]["content"]])
     if attach and msgs and msgs[-1]["role"] == "user":
@@ -2087,6 +2092,11 @@ COMMANDS = {
     "/tools": "the assistant's tools on or off: /tools off",
     "/autorun": "run code without asking each time: /autorun on",
     "/undo": "take back the assistant's last file change (/undo list shows recent ones)",
+    "/rewind": "go back to before one of your messages, files too: /rewind lists them · /rewind 2",
+    "/init": "look at the project here and write AGENTS.md, which the assistant follows from then on",
+    "/compact": "sum up this chat's older messages to make room (long chats do it by themselves)",
+    "/context": "how much goes to the model with your next message",
+    "/jobs": "commands running in the background, such as a dev server · /jobs stop 1",
     "/memory": "what AGX remembers about you",
     "/remember": "add to memory: /remember I use Arch and kitty",
     "/forget": "remove a memory: /forget 2",
@@ -2300,7 +2310,7 @@ def banner(be, s):
 
 def ask(be, s, text, attach=None, skill=None):
     s["log"].append({"role": "user", "content": text, "kind": "text",
-                     "image": attach, "at": time.strftime("%H:%M"), **({"ran": s.pop("ran")} if s.get("ran") else {})})
+                     "image": attach, "at": time.strftime("%H:%M"), "t": time.time(), **({"ran": s.pop("ran")} if s.get("ran") else {})})
     try:
         msgs = messages_for(s, attach)
     except (OSError, RuntimeError) as e:
@@ -2315,6 +2325,8 @@ def ask(be, s, text, attach=None, skill=None):
         msgs[-1]["content"] += "".join(f"\n\n<file path=\"{p}\">\n{body}\n</file>" for p, body in files)
         con.print("[dim]  ⎿  with " + ", ".join(f"@{p}" for p, _ in files) + "[/dim]")
     info, ctx = {}, agent_ctx(s)
+    if TUI:
+        ctx["inbox"] = lambda mine=s["log"][-1]: heard_meanwhile(s, mine)
     gen = (be.agent(msgs, approver(s), os.getcwd(), project=s.get("project"), mode=s.get("mode"), ctx=ctx)
            if uses_tools(be, s) else be.chat(msgs, s["model"]))
     rc = RC.get("client")
@@ -2330,6 +2342,115 @@ def ask(be, s, text, attach=None, skill=None):
     save_chat(s)
     if reply and not be.remote:
         note_artifacts(s, reply)
+        _store().brief_soon(s["id"])
+    if reply and not error and s.get("mode") == "plan" and re.search(r"^\s*(\*\*)?\d+[.)]", reply, re.M) and (TUI or sys.stdin.isatty()):
+        if (tui_confirm("Carry out this plan?", keys="yn") if TUI else input("  Carry out this plan? [y/N] ").strip().lower()[:1]) == "y":
+            s["mode"] = "auto"
+            if TUI:
+                TUI.add_user(CARRY_OUT)
+            ask(be, s, CARRY_OUT)
+
+
+CARRY_OUT = "Carry out the plan."
+
+
+def heard_meanwhile(s, entry):
+    """What was typed while the assistant works: it hears it at its next step. A /command waits until it is done."""
+    out = []
+    while TUI and TUI.queue and TUI.queue[0].strip()[:1] not in ("/", "!"):
+        line = TUI.queue.pop(0)
+        entry.setdefault("also", []).append(line)
+        out.append(line + "".join(f"\n\n<file path=\"{p}\">\n{body}\n</file>" for p, body in mentions(line, work_root(s))))
+    return out
+
+
+INIT = ("Get to know this project and write AGENTS.md for the coding assistants that will work in it. Look at the README, the build and "
+        "test setup, the folders and a few of the main source files first. Keep it under 60 lines, facts only and nothing a look at the "
+        "folder shows by itself: what the project is in a sentence, the exact commands to run, test (also a single test) and check it, how "
+        "the parts fit together, and the rules the code follows that are easy to break. Try the commands you name. If there is an "
+        "AGENTS.md already, improve it and keep what its author wrote.")
+
+
+def cmd_rewind(s, arg):
+    """Back to before one of your messages: the chat, and the files the assistant changed since."""
+    A = _store()
+    mine = [i for i, m in enumerate(s["log"]) if m["role"] == "user" and m.get("kind", "text") == "text"][-9:][::-1]
+    if not mine:
+        con.print("[mute]nothing to go back to yet[/mute]")
+        return
+    if not arg.isdigit() or not 1 <= int(arg) <= len(mine):
+        for n, i in enumerate(mine, 1):
+            m = s["log"][i]
+            files = len(A.changed_since(s["id"], m["t"])) if m.get("t") else 0
+            con.print(Text.assemble((f"  {n}", "acc"), f"  {' '.join(m['content'].split())[:70]}  ", (f"{files} file{'s' if files != 1 else ''} changed since" if files else "", "dim"))
+                      if RICH else f"  {n}  {m['content'][:70]}")
+        con.print("[dim]/rewind <number> goes back to before that message: the chat, and the files changed since[/dim]")
+        return
+    at = mine[int(arg) - 1]
+    m = s["log"][at]
+    files = A.changed_since(s["id"], m["t"]) if m.get("t") else []
+    if files:
+        names = ", ".join(os.path.relpath(f, work_root(s)) for f in files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+        q = f"Put back {names}?"
+        if (tui_confirm(q, keys="yn") if TUI else input(f"  {q} [y/N] ").strip().lower()[:1]) in ("y", "a"):
+            A.rewind_files(s["id"], m["t"])
+        else:
+            files = []
+    del s["log"][at:]
+    s["todo"] = []
+    if s["log"]:
+        save_chat(s)
+    if TUI:
+        TUI.clear()
+        TUI.replay(s["log"])
+        TUI.fill(m["content"])
+    con.print(f"[ok]↶[/ok] back to before “{' '.join(m['content'].split())[:60]}”" + (f" · {len(files)} file{'s' if len(files) != 1 else ''} put back, /undo reverses it" if files else "")
+              + "[dim] · what commands changed stays changed[/dim]")
+
+
+def cmd_compact(s):
+    A = _store()
+    chat = {"log": s["log"], "brief": (A.get_chat(s["id"]) or {}).get("brief")}
+    had = A.brief_of(chat).get("upto", 0)
+    if len(A.chat_turns(s["log"])) - had < 5:
+        con.print("[mute]this chat is short: nothing to sum up yet[/mute]")
+        return
+    with spin("summing up this chat", ["Compacting"]):
+        b = A.make_brief(chat, keep=2, least=1)
+    if b.get("upto", 0) <= had:
+        con.print("[warn]no model could sum it up just now, the chat is as it was[/warn]")
+        return
+    A.save_chat({**(A.get_chat(s["id"]) or {}), "id": s["id"], "log": s["log"], "source": "cli", "brief": b})
+    con.print(f"[ok]✓[/ok] {b['upto']} messages summed up in ~{len(b['text']) // 4} tokens [dim]· they stay in the chat, the assistant gets the summary[/dim]")
+
+
+def cmd_context(be, s):
+    """What goes to the model with your next message, estimated at 4 characters a token."""
+    A = _store()
+    msgs, root = messages_for(s), work_root(s)
+    names = [t for t in A.TOOLS if t != "project_note" or s.get("project")]
+    own = next((n for n in A.INSTRUCTION_FILES if os.path.isfile(os.path.join(root, n))), "")
+    rows = [("instructions", len(A.system_prompt(root, names))), ("tools", len(json.dumps([A.TOOLS[t] for t in names]))),
+            ("chat summary", sum(len(m["content"]) for m in msgs if m["role"] == "system")),
+            (f"last {sum(m['role'] != 'system' for m in msgs)} messages", sum(len(str(m["content"])) for m in msgs if m["role"] != "system"))]
+    total, room = sum(n for _, n in rows), A.CONTEXT_CHARS
+    for name, n in rows:
+        if n:
+            con.print(f"  {name:18} ~{n // 4:>6,} tokens".replace(",", " "))
+    con.print(f"  [acc]{'together':18} ~{total // 4:>6,}[/acc] of {room // 4:,} [dim]· older steps are summed up by themselves{' · with ' + own if own else ''}[/dim]".replace(",", " "))
+
+
+def cmd_jobs(s, arg):
+    import jobs
+    word, _, n = arg.partition(" ")
+    if word == "stop" and n.strip():
+        got = jobs.stop(n.strip())
+        con.print(f"[warn]{got['error']}[/warn]" if got.get("error") else f"[ok]✓[/ok] stopped {got['command'][:70]}")
+        return
+    rows = jobs.running()
+    for j in rows:
+        con.print(f"  [acc]{j['id']}[/acc]  {j['command'][:70]}  [dim]{j['seconds']} s[/dim]")
+    con.print("[dim]/jobs stop <number> ends one[/dim]" if rows else "[mute]nothing runs in the background[/mute]")
 
 
 def fullscreen_ok():
@@ -2649,6 +2770,16 @@ def handle(be, s, line):
             return
         name, _, goal = arg.partition(":")               # /project lab-records: finish the DSA record
         open_project(be, s, name.strip(), goal.strip())
+    elif cmd == "/rewind":
+        cmd_rewind(s, arg)
+    elif cmd == "/compact":
+        cmd_compact(s)
+    elif cmd == "/context":
+        cmd_context(be, s)
+    elif cmd == "/jobs":
+        cmd_jobs(s, arg)
+    elif cmd == "/init":
+        ask(be, s, INIT + (f"\nThe user adds: {arg}" if arg else ""))
     elif cmd == "/undo":
         A = _store()
         if arg == "list":

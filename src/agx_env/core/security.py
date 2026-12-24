@@ -224,6 +224,8 @@ READ_ONLY_TOOLS = frozenset({
     "read_spill_slice",
     "search_spill",
     "todo",
+    "command_output",
+    "stop_command",
     "use_skill",
     "delegate",
 })

@@ -140,6 +140,16 @@ Ask for something and AGX does it: it reads and edits your files, runs code and 
 - **Compare** asks several models the same thing side by side.
 - **31 skills** (`/plan`, `/debug`, `/research`, `/webapp` …), and you can add your own.
 
+### Codes with you
+
+Start `agx` in a project, or open a project in the web app and point it at the folder with your code.
+
+- **Talk while it works**: what you type meanwhile reaches it at its next step.
+- **It checks itself**: what it changed is run before it says it is done, and open points on its checklist are finished.
+- **Plan first**: <kbd>Shift</kbd>+<kbd>Tab</kbd> to plan mode; it reads, writes a plan and asks "Carry out this plan?".
+- **Go back**: `/rewind` returns to before one of your messages, with the files as they were.
+- **Servers in the background**, a summary when a chat gets long, and `/init` to write the project's AGENTS.md.
+
 ### Works in your browser
 
 "Send ada a mail that I'm late." "Find the cheapest one and open it." AGX does it in your own Chrome, with the sites you are signed in to, in **a tab of its own** while you go on using the others:

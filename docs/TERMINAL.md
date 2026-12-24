@@ -554,6 +554,11 @@ All slash commands can be typed directly into the input box. Typing `/` at the s
 | `/mode [ask\|auto\|plan]` | *(none)* | Shows or sets the mode; with no name it moves to the next one, like Shift+Tab. |
 | `/colour [name]` | `/color`, `/theme` | Changes the terminal's colour and keeps it: `blue`, `cyan`, `teal`, `green`, `lime`, `yellow`, `orange`, `red`, `pink`, `purple`, `white`, any `#hex`, or `wall` for your wallpaper's. With no name it shows them. |
 | `/todo [clear]` | *(none)* | Shows the assistant's checklist for this chat, or clears it. |
+| `/rewind [number]` | *(none)* | Lists your last messages; with a number, goes back to before that one: the chat, and the files the assistant changed since (it asks first). `/undo` reverses it. What commands changed stays changed. |
+| `/init [more]` | *(none)* | Looks at the project in the working folder and writes `AGENTS.md`, which the assistant follows from then on. |
+| `/compact` | *(none)* | Sums up the chat's older messages for the assistant; you still see them. Long chats do it by themselves. |
+| `/context` | *(none)* | Shows how much goes to the model with your next message. |
+| `/jobs [stop number]` | *(none)* | Lists the commands that run in the background, such as a dev server, or stops one. They end with AGX. |
 | `/map [part of a path]` | *(none)* | Shows the map of the code in the working folder: each source file with its classes and functions. |
 | `/goal [text]` | *(none)* | Sets or shows the open project's goal. |
 | `/note [text]` | *(none)* | Adds a note to the open project, or lists its notes. |

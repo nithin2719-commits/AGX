@@ -304,14 +304,29 @@ class Assistant(Case):
             out = self.go({"a": [(0, bad)], "b": [(0, "ok")]}, patience=30)
             self.assertEqual((self.text(out), out[-1]), ("ok", ("done", "")), bad)
 
-    def test_a_reply_that_breaks_off_is_not_continued_by_another_model(self):
+    def test_a_reply_that_breaks_off_is_finished_by_the_next_model(self):
+        sent = []
+
+        def stream(prov, model, messages, tools, **k):
+            sent.append([dict(m) for m in messages])
+            yield "delta", "half an ans" if model == "a" else "wer"
+            if model == "a":
+                raise Limited("rate limited", 60)
+        with mock.patch.object(agent, "_stream_tools", stream), mock.patch.object(agent, "mcpclient", None), \
+                mock.patch.object(agent, "tool_models", return_value=[("nvidia", "a"), ("groq", "b")]):
+            out = list(agent.run([{"role": "user", "content": "hi"}], tools=()))
+        self.assertEqual((self.text(out), out[-1]), ("half an answer", ("done", "")))
+        self.assertEqual(sent[1][-2], {"role": "assistant", "content": "half an ans"})
+        self.assertIn("exactly where the text stopped", sent[1][-1]["content"])
+
+    def test_a_reply_that_keeps_breaking_off_ends_with_the_reason(self):
         def stream(prov, model, messages, tools, **k):
             yield "delta", "half an ans"
             raise Limited("rate limited", 60)
         with mock.patch.object(agent, "_stream_tools", stream), mock.patch.object(agent, "mcpclient", None), \
-                mock.patch.object(agent, "tool_models", return_value=[("nvidia", "a"), ("groq", "b")]):
+                mock.patch.object(agent, "tool_models", return_value=[("nvidia", c) for c in "abcd"]):
             out = list(agent.run([{"role": "user", "content": "hi"}], tools=()))
-        self.assertEqual([k for k, _ in out], ["model", "delta", "error"])
+        self.assertEqual((out[-1][0], sum(k == "delta" for k, _ in out)), ("error", 3))
 
     def test_a_model_that_is_back_soon_is_waited_for(self):
         self.busy(back=[5, None])
