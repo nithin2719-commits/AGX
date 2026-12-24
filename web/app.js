@@ -167,6 +167,32 @@ function typeBox() {
 function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
 // The sidebar folds away on a wide screen and slides over on a narrow one.
+// The chat panel's width: dragged at its edge, kept in this browser.
+const PANEL = {min: 200, max: 480, own: 248};
+function setPanel(px, keep) {
+  const w = Math.round(Math.max(PANEL.min, Math.min(PANEL.max, innerWidth * .45, px || PANEL.own)));
+  document.documentElement.style.setProperty('--panelw', w + 'px');
+  $('#sidegrip').setAttribute('aria-valuenow', w);
+  if (keep) STORE.set('agx.panelw', w);
+  return w;
+}
+{
+  const grip = $('#sidegrip'), html = document.documentElement;
+  let from = null, w = setPanel(+STORE.get('agx.panelw', 0));
+  grip.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    from = {x: e.clientX, w}; grip.setPointerCapture(e.pointerId); grip.classList.add('on'); html.toggleAttribute('data-sizing', true); e.preventDefault();
+  });
+  grip.addEventListener('pointermove', e => { if (from) w = setPanel(from.w + e.clientX - from.x); });
+  const end = () => { if (!from) return; from = null; grip.classList.remove('on'); html.removeAttribute('data-sizing'); setPanel(w, true); };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  grip.addEventListener('dblclick', () => { w = setPanel(0, true); });
+  grip.addEventListener('keydown', e => {
+    const step = {ArrowLeft: -16, ArrowRight: 16}[e.key];
+    if (step) { e.preventDefault(); w = setPanel(w + step, true); }
+  });
+}
 function setSide(open) {
   if (!open) closeMenu();
   if (WIDE.matches) {

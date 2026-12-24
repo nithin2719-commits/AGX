@@ -382,6 +382,30 @@ class WebChat(DashboardCase):
         self.assertEqual(pg.evaluate("asked.messages[asked.messages.length - 1].content"), "Carry out the plan.")
         pg.evaluate("push({delta: 'ok'}); push()")
 
+    def test_the_chat_panel_is_as_wide_as_you_drag_it(self):
+        pg = self.chat_page()
+        width = lambda: round(pg.evaluate("document.querySelector('#side').getBoundingClientRect().width"))
+        own, at = width(), pg.locator("#sidegrip").bounding_box()
+        x, y = at["x"] + 6, at["y"] + 300
+
+        def drag(by):
+            pg.mouse.move(x, y)
+            pg.mouse.down()
+            pg.mouse.move(x + by, y, steps=4)
+            pg.mouse.up()
+        drag(100)
+        self.assertEqual(width(), own + 100)
+        pg.reload()
+        self.opened(pg)
+        self.assertEqual(width(), own + 100, "it is kept")
+        pg.focus("#sidegrip")
+        pg.keyboard.press("ArrowLeft")
+        self.assertEqual(width(), own + 84)
+        pg.locator("#sidegrip").dblclick(position={"x": 6, "y": 300})
+        self.assertEqual(width(), own)
+        drag(-600)
+        self.assertEqual(width(), own - 48, "never too narrow to read")
+
     # -------------------------------------------------------------- code colour
     def test_code_is_coloured_without_changing_what_is_copied_or_letting_markup_through(self):
         self.fake.replies.append("Try:\n\n```python\n" + CODE + "```\n\nand this:\n\n```brainfuck\n+++<b>x</b>\n```")

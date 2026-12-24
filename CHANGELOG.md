@@ -17,8 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`/init`** writes an AGENTS.md for a project, **`/compact`** sums up a long chat, **`/context`** shows how much goes to the model.
 - **Plan mode ends with "Carry out this plan?"**; the web app has a button for it.
 - **Projects in the web app are worked on, not only read**: AGX edits files, writes new ones and runs commands there. A project can use a folder you already have (*Files > Change*). The checklist is shown as it is ticked off.
+- **The chat panel of the web app can be made wider or narrower**: drag its edge, double-click to put it back.
 
 ### Changed
+- **A new logo**: a curved peak for the A, with a cut through it.
 - **Long work keeps its thread.** Older steps are summed up by a model when room runs out, instead of being cut to 500 characters, and a chat of more than 16 messages remembers how it began.
 - What AGX says next to a tool call stays in its memory; it used to forget its own words from one step to the next.
 - When a model breaks off in the middle of a reply, the next one finishes the sentence.
