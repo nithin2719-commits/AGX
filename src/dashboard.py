@@ -1604,6 +1604,9 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, max-age=86400")
             self.end_headers()
             self.wfile.write(body)
+        elif u.path == "/api/wall":                # waits until the desktop's wallpaper changes
+            import workspace
+            self._json(workspace.wall_next(parse_qs(u.query).get("k", [""])[0]))
         elif u.path == "/wall.jpg":                # the desktop's wallpaper, behind the glass look
             import workspace
             try:

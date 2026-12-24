@@ -104,6 +104,33 @@ class Look(DashboardCase):
         hot, cool = pg.evaluate("['--hot', '--cool'].map(v => getComputedStyle(document.documentElement).getPropertyValue(v).trim())")
         self.assertNotEqual(hot.lower(), cool.lower())
 
+    def test_the_page_changes_together_with_the_desktop(self):
+        """It asked once a minute. HyDE swaps the picture first and writes its colours a moment later: both have to arrive."""
+        colours, first = os.path.join(os.path.dirname(self.wall), "wall.dcol"), self.wall + ".first"
+        os.rename(self.wall, first)
+        os.symlink(first, self.wall)
+        try:
+            pg = self.page()
+            self.opened(pg)
+            pg.wait_for_function("WALL.d && followWall.on")
+            before = pg.evaluate("WALL.d.v")
+            pg.evaluate("toggleKeys()")
+            second = self.wall + ".second"
+            Image.new("RGB", (3200, 1800), (10, 90, 40)).save(second, "PNG")
+            os.remove(self.wall)
+            os.symlink(second, self.wall)
+            pg.wait_for_function("v => WALL.d.v !== v && getComputedStyle(document.querySelector('.wall')).backgroundImage.includes(WALL.d.v)", arg=before, timeout=3000)
+            with open(colours, "w", encoding="utf-8") as f:
+                f.write('dcol_mode="dark"\ndcol_pry1="101010"\ndcol_1xa5="AA5500"\ndcol_1xa7="FF8800"\ndcol_1xa9="FFCC99"\n')
+            pg.wait_for_function("WALL.d.palette.accent === 'FF8800' && LOOK.wallAcc === 'FF8800'", timeout=3000)
+            alpha = pg.evaluate("(c => c.includes('/') ? parseFloat(c.split('/')[1]) : parseFloat(c.split(',')[3] ?? 1))(getComputedStyle(document.querySelector('#keyspanel')).backgroundColor)")
+            self.assertLess(alpha, .7, "Settings is glass: the page shows through it")
+        finally:
+            for f in (self.wall, colours):
+                if os.path.lexists(f):
+                    os.remove(f)
+            os.rename(first, self.wall)
+
     def test_the_typefaces_come_from_here_and_nothing_is_asked_of_anyone_else(self):
         pg, asked = self.page(still=True), []
         pg.on("request", lambda r: asked.append(r.url))

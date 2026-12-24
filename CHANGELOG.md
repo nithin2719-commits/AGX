@@ -16,10 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **The front page of the repository is short.** The Python code is in `src/`, the crew's scripts are in `crew/`, everything else has its folder. Your chats, keys and settings stay where they were. A service set up by an older version keeps working: `dashboard.py` in the AGX folder starts the one in `src/`.
 - If you call the crew's scripts by hand or in your own timers, they have moved: `./up.sh` is `crew/up.sh`, `./tailnet.sh` is `scripts/tailnet.sh`.
+- **Settings is glass**, like the bars: your wallpaper shines through it.
 - **The README is a guide for a first day**: install, open, add a free key, with a picture of where the key goes. All pictures are new.
 - Pillow, if you install it, has to be 12.3 or newer. Older versions have known security holes.
 
 ### Fixed
+- **A new wallpaper shows in the web app at once**, together with its colours. It took up to a minute.
 - **The opening greeted you by the name it remembered from last time**, and a new browser by none at all. It says the current name, written as you wrote it.
 - **Tools from outside (MCP) are refused when the safety check itself fails.** They were let through. What a tool answers is held back too when it cannot be checked for keys.
 - **Two attachments with the same name** in a CTF challenge no longer overwrite each other.

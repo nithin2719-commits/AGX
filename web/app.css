@@ -1794,10 +1794,15 @@ html[data-look="glass"] .rail-mark{background:rgb(0 0 0 / .55)}
 html[data-look="glass"]{--plate:color-mix(in srgb,var(--tint) 22%,rgb(5 6 9 / .84))}      /* what you type on is solid: the picture only tints it */
 html[data-look="glass"] .composer{-webkit-backdrop-filter:blur(20px) saturate(1.4);backdrop-filter:blur(20px) saturate(1.4)}
 /* things that float over a tile get their own, thicker frost */
-html[data-look="glass"] :is(.menu-pop,.modal-card,.k-card,.lb-card,#toast,.keyspanel),
+html[data-look="glass"] :is(.menu-pop,.modal-card,.k-card,.lb-card,#toast),
 html[data-look="glass"] [data-tip]:hover::after,html[data-look="glass"] [data-tip]:focus-visible::after{
   background:var(--pop);-webkit-backdrop-filter:blur(30px) saturate(1.4);backdrop-filter:blur(30px) saturate(1.4)}
 html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{box-shadow:0 0 0 2px rgb(0 0 0 / .6)}
+/* Settings is glass like the bars, thinner because it lies over a tile that is dark already */
+html[data-look="glass"] .keyspanel{background:color-mix(in srgb,color-mix(in srgb,var(--tint) 24%,#07080a) 44%,transparent);
+  -webkit-backdrop-filter:blur(18px) saturate(1.6);backdrop-filter:blur(18px) saturate(1.6);border-left-color:var(--edge)}
+html[data-look="glass"][data-wall="bright"] .keyspanel{background:color-mix(in srgb,color-mix(in srgb,var(--tint) 24%,#07080a) 64%,transparent)}
+html[data-look="glass"] .keys-scrim{background:rgb(5 5 7 / .28)}
 @media (max-width:960px){html[data-look="glass"] .side{background:rgb(9 10 12 / .78)}}
 
 /* selected things take the accent */

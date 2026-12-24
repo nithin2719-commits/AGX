@@ -3855,7 +3855,6 @@ async function tick() {
     const busy = DATA.reduce((n, p) => n + working(p).length, 0);
     bootLine('crew', busy ? `${busy} working` : DATA.length ? `idle · ${plural(DATA.length, 'repo')}` : 'no repos yet', 'ok');
     renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
-      if (tick.n % 15 === 14) loadWall();                      // a new desktop wallpaper shows up within a minute
     if (VIEW === 'proj') renderDetail();
     syncSweeps();
     tick.n = (tick.n || 0) + 1;
@@ -4025,14 +4024,34 @@ function homeShade() {
   view.style.setProperty('--mid', Math.round(top.top + top.height / 2 - v.top) + 'px');
 }
 if (window.ResizeObserver) { const o = new ResizeObserver(homeShade); o.observe($('.greet.deck')); o.observe($('#view-chat')); }
-async function loadWall() {
-  const j = await post({action: 'ws_wall'}).catch(() => null);
+async function loadWall(j) {
+  j = j || await post({action: 'ws_wall'}).catch(() => null);
   if (!j || !j.ok) return;
-  const changed = !WALL.d || WALL.d.v !== j.v;
+  const changed = !WALL.d || WALL.d.k !== j.k;
+  if (changed && WALL.d && j.has) {                          // the new picture is ready before the old one goes: no black in between
+    const im = new Image();
+    im.src = '/wall.jpg?v=' + j.v;
+    await im.decode().catch(() => { /* shown as it is */ });
+  }
   WALL.d = j;
   if (changed) applyLook(); else { renderLook(); wallPlay(); }
   if (j.making && !loadWall.t) loadWall.t = setTimeout(() => { loadWall.t = 0; loadWall(); }, 4000);      // its video is on the way
 }
+// The page changes together with the desktop: the server answers this the moment there is another wallpaper. Only while
+// somebody looks; coming back to the page asks at once.
+async function followWall() {
+  if (followWall.on || document.hidden) return;
+  followWall.on = true;
+  for (let bad = 0; !document.hidden;) {
+    const j = await fetch('/api/wall?k=' + ((WALL.d && WALL.d.k) || '')).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    if (j && j.ok) {
+      bad = 0;
+      if (!WALL.d || j.k !== WALL.d.k) await loadWall(j);
+    } else await new Promise(r => setTimeout(r, Math.min(30, 2 ** bad++) * 1000));
+  }
+  followWall.on = false;
+}
+document.addEventListener('visibilitychange', followWall);
 document.addEventListener('input', e => {
   if (e.target.id !== 'acccustom') return;
   LOOK.accent = 'hex'; LOOK.hex = e.target.value;
@@ -6774,7 +6793,7 @@ addEventListener('beforeunload', () => {
   if (location.hash === '#/workspace') history.replaceState(null, '', '#/');   // the old Workspace address
   renderSideChats();
   renderLook();
-  loadWall();
+  loadWall().then(followWall);
   hudFetch();
   setMode(WS.mode);
   setPerm(WS.perm);

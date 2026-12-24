@@ -1453,7 +1453,7 @@ def _jpeg_once(src, folder, fit, quality):
     with Image.open(src) as im:
         im = fit(im.convert("RGB"))
         tmp = out + ".part"
-        im.save(tmp, "JPEG", quality=quality, progressive=True, optimize=True)
+        im.save(tmp, "JPEG", quality=quality)               # quick: a page is waiting for it
     os.replace(tmp, out)
     for f in os.listdir(folder):
         if f != key + ".jpg":
@@ -1472,7 +1472,7 @@ def wall_image():
     from PIL import Image
 
     def fit(im):
-        return im.resize((WALL_MAX, round(im.height * WALL_MAX / im.width)), Image.LANCZOS) if im.width > WALL_MAX else im
+        return im.resize((WALL_MAX, round(im.height * WALL_MAX / im.width)), Image.LANCZOS, reducing_gap=2.0) if im.width > WALL_MAX else im
     return _jpeg_once(src, WALL_DIR, fit, 86)
 
 
@@ -1702,14 +1702,40 @@ def art_image():
     return _jpeg_once(src, ART_DIR, fit, 88)
 
 
-def wall_state(body=None):
+def wall_key():
+    """Changes with the wallpaper and with its colours, which HyDE writes a moment later."""
+    import zlib
     src = wallpaper_path()
     if not src:
-        return {"ok": True, "has": False}
+        return ""
+    seen = [src]
+    for p in (src, os.path.join(HYDE_CACHE, "wall.dcol")):
+        try:
+            st = os.stat(p)
+            seen.append(f"{os.path.realpath(p)}|{st.st_mtime_ns}|{st.st_size}")
+        except OSError:
+            seen.append("")
+    return f"{zlib.crc32(chr(10).join(seen).encode('utf-8', 'surrogateescape')):08x}"
+
+
+def wall_next(key, limit=25.0):
+    """Answers as soon as the desktop's wallpaper is another one than `key`, or after `limit` seconds: the page asks again
+    and again, so it changes together with the desktop. Without HyDE a program has to be asked, so that is done less often."""
+    end, pause = time.monotonic() + limit, 0.2 if os.path.exists(os.path.join(HYDE_CACHE, "wall.set")) else 2.0
+    while wall_key() == key and time.monotonic() < end:
+        time.sleep(pause)
+    return wall_state()
+
+
+def wall_state(body=None):
+    key = wall_key()
+    src = wallpaper_path()
+    if not src:
+        return {"ok": True, "has": False, "k": ""}
     st = os.stat(src)
     live = bool(wall_video())
-    return {"ok": True, "has": True, "name": os.path.splitext(os.path.basename(src))[0],
-            "v": f"{int(st.st_mtime)}{st.st_size % 100000}", "palette": wall_palette(src), "glow": wall_glow(src),
+    return {"ok": True, "has": True, "k": key, "name": os.path.splitext(os.path.basename(src))[0],
+            "v": f"{int(st.st_mtime)}{st.st_size % 100000}{sum(src.encode('utf-8', 'surrogateescape')) % 1000}", "palette": wall_palette(src), "glow": wall_glow(src),
             "live": live, "making": not live and _WALL_LOCK.locked()}
 
 

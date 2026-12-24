@@ -140,7 +140,7 @@ class Wallpaper(unittest.TestCase):
     def test_no_wallpaper(self):
         os.remove(os.path.join(self.hyde, "wall.set"))
         with mock.patch.object(workspace, "_run", return_value=""):
-            self.assertEqual(workspace.wall_state(), {"ok": True, "has": False})
+            self.assertEqual(workspace.wall_state(), {"ok": True, "has": False, "k": ""})
             self.assertIsNone(workspace.wall_image())
 
 
