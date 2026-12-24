@@ -20,7 +20,8 @@ dependencies = [
 # shows the playing track's cover art, and previews pictures in the terminal. Without it AGX runs normally and
 # those four things are simply absent (no wallpaper, default accent, no cover, a text line for a picture).
 pictures = [
-    "pillow>=12.3",
+    "pillow>=13.0; python_version >= '3.11'",
+    "pillow>=12.3; python_version < '3.11'",
 ]
 voice = [
     "faster-whisper>=1.0",
@@ -35,7 +36,8 @@ browser = [
 desktop-win = [
     "uiautomation>=2.0; sys_platform == 'win32'",
     "pystray>=0.19",
-    "pillow>=12.3",
+    "pillow>=13.0; python_version >= '3.11'",
+    "pillow>=12.3; python_version < '3.11'",
 ]
 vector = [
     "chromadb>=0.5",

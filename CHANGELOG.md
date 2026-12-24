@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If you call the crew's scripts by hand or in your own timers, they have moved: `./up.sh` is `crew/up.sh`, `./tailnet.sh` is `scripts/tailnet.sh`.
 - **Settings is glass**, like the bars: your wallpaper shines through it.
 - **The README is a guide for a first day**: install, open, add a free key, with a picture of where the key goes. All pictures are new.
-- Pillow, if you install it, has to be 12.3 or newer. Older versions have known security holes.
+- Pillow, if you install it, has to be 13.0 or newer (12.3 on Python 3.10, which has no newer one). Older versions have known security holes.
 
 ### Fixed
 - **A new wallpaper shows in the web app at once**, together with its colours. It took up to a minute.

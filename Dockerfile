@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN useradd --create-home --uid 1000 agx
 COPY --chown=agx:agx . /opt/agx
-RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -q -r /opt/agx/requirements.txt 'pillow>=12.3' \
+RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -q -r /opt/agx/requirements.txt 'pillow>=13.0' \
     && ln -s /opt/venv/bin/python /usr/local/bin/agx-python \
     && printf '#!/bin/sh\nexec /opt/venv/bin/python /opt/agx/src/agx.py "$@"\n' > /usr/local/bin/agx && chmod +x /usr/local/bin/agx
 
