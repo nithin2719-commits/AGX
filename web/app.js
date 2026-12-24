@@ -4119,15 +4119,36 @@ async function loadWall(j) {
   if (changed) applyLook(); else { renderLook(); wallPlay(); }
   if (j.making && !loadWall.t) loadWall.t = setTimeout(() => { loadWall.t = 0; loadWall(); }, 4000);      // its video is on the way
 }
+// AGX was updated while this page was open: load the new page by itself, in the same chat, at a moment when that takes nothing
+// away: no reply coming, nothing half-typed or attached, no dialog open, no voice, and hands off for a few seconds.
+const BUILD = {now: ($('meta[name="agx-build"]') || {}).content || '', touched: 0, t: 0};
+for (const ev of ['keydown', 'pointerdown', 'input']) addEventListener(ev, () => { BUILD.touched = Date.now(); }, {capture: true, passive: true});
+function canRenew() {
+  if (WS.busy || VOICE.live || (WS.files || []).length || Date.now() - BUILD.touched < 3000 || $('.modal:not([hidden]),[role="dialog"]:not([hidden])')) return false;
+  return !$$('textarea,input:not([type]),input[type="text"],input[type="password"],input[type="url"]').some(e => e.offsetParent && e.value.trim() && e.value !== e.defaultValue);
+}
+function newBuild(b) {
+  if (!b || b === BUILD.now || !/^[0-9a-f]+$/.test(BUILD.now)) return;
+  BUILD.now = b;
+  try { if (sessionStorage.getItem('agx.build') === b) return; } catch (e) { return; }      // loaded for it once already
+  clearInterval(BUILD.t);
+  BUILD.t = setInterval(() => {
+    if (!canRenew()) return;
+    clearInterval(BUILD.t);
+    try { sessionStorage.setItem('agx.build', b); } catch (e) { return; }
+    location.reload();
+  }, 1000);
+}
 // The page changes together with the desktop: the server answers this the moment there is another wallpaper. Only while
 // somebody looks; coming back to the page asks at once.
 async function followWall() {
   if (followWall.on || document.hidden) return;
   followWall.on = true;
   for (let bad = 0; !document.hidden;) {
-    const j = await fetch('/api/wall?k=' + ((WALL.d && WALL.d.k) || '')).then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const j = await fetch('/api/wall?k=' + ((WALL.d && WALL.d.k) || '') + '&b=' + BUILD.now).then(r => (r.ok ? r.json() : null)).catch(() => null);
     if (j && j.ok) {
       bad = 0;
+      newBuild(j.build);
       if (!WALL.d || j.k !== WALL.d.k) await loadWall(j);
     } else await new Promise(r => setTimeout(r, Math.min(30, 2 ** bad++) * 1000));
   }

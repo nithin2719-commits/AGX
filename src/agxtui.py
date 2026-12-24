@@ -885,6 +885,30 @@ class VoiceMode:
             sp.feed(text)
 
 
+def code_stamp():
+    """AGX's own program files as they are on disk now."""
+    here, out = os.path.dirname(os.path.abspath(__file__)), []
+    for folder, dirs, names in os.walk(here):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for n in names:
+            if n.endswith(".py"):
+                try:
+                    st = os.stat(os.path.join(folder, n))
+                except OSError:
+                    continue
+                out.append((os.path.join(folder, n), st.st_mtime_ns, st.st_size))
+    return hash(tuple(sorted(out)))
+
+
+def code_starts():
+    """Does the program on disk load? An update that is half there, or broken, is not taken."""
+    try:
+        return subprocess.run([sys.executable, "-c", "import agx, agxtui, agent, jobs"], cwd=os.path.dirname(os.path.abspath(__file__)),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 class TUI:
     def __init__(self, agx, be, s):
         self.agx, self.be, self.s = agx, be, s
@@ -920,6 +944,30 @@ class TUI:
             if hasattr(it, "cache"):
                 it.cache.clear()
         self.refresh()
+
+    def quiet(self):
+        """Nothing is going on that a restart would take away."""
+        import jobs
+        return not (self.busy or self.queue or self.asking() or self.voice is not None or self.ta.text or self.s.get("attach")
+                    or jobs.running() or self.agx.RC.get("client"))
+
+    def _follow_code(self, every=3.0):
+        """AGX was updated while this terminal was open: start the new one in its place, in the same chat, at a quiet moment."""
+        mine = last = code_stamp()
+        bad = None
+        while not self.done:
+            time.sleep(every)
+            now = code_stamp()
+            settled, last = now == last, now
+            if now == mine or now == bad or not settled or not self.quiet():
+                continue
+            if not code_starts():
+                bad = now
+                continue
+            if code_stamp() == now and self.quiet() and not self.done:
+                self.renew = True
+                self.app.loop.call_soon_threadsafe(self.app.exit)
+                return
 
     def asking(self):
         return self.ask_state is not None
@@ -1883,8 +1931,10 @@ class TUI:
         agx.con, agx.err = mk(), mk()
         sys.stdout = sys.stderr = cap
         agx.input = lambda q="": {"y": "y"}.get(self.confirm(q.strip(), keys="yn"), "n")
-        self.done = False
+        self.done = self.renew = False
         threading.Thread(target=self._ticker, daemon=True).start()
+        if os.name != "nt":                      # there a program cannot take another one's place in the window
+            threading.Thread(target=self._follow_code, daemon=True).start()
         threading.Thread(target=self.desk.follow, args=(self,), daemon=True).start()
         try:
             self.app.run()
@@ -1916,3 +1966,5 @@ def run(agx, be, s):
         ui.run()
     finally:
         agx.TUI = None
+    if ui.renew:
+        agx.start_again(s)

@@ -57,6 +57,41 @@ def _png(w, h):
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+class TestUpdate(unittest.TestCase):
+    """An open terminal goes on as the new version, in the same chat."""
+
+    def ui(self, **over):
+        from types import SimpleNamespace as N
+        u = N(busy=False, queue=[], asking=lambda: False, voice=None, ta=N(text=""), s={}, agx=N(RC={}))
+        u.__dict__.update(over)
+        return u
+
+    def test_only_at_a_quiet_moment(self):
+        from types import SimpleNamespace as N
+        quiet = agxtui.TUI.quiet
+        self.assertTrue(quiet(self.ui()))
+        for over in ({"busy": True}, {"queue": ["x"]}, {"asking": lambda: True}, {"voice": object()}, {"ta": N(text="half")}, {"s": {"attach": "a.png"}},
+                     {"agx": N(RC={"client": object()})}):
+            self.assertFalse(quiet(self.ui(**over)), over)
+
+    def test_the_chat_goes_over_to_the_new_one(self):
+        import agx
+        from unittest import mock
+        log = [{"role": "user", "content": "hi"}]
+        s = {**agx.new_chat("big"), "id": "20260101-000000", "mode": "plan", "log": log, "autorun": True}
+        with mock.patch.object(os, "execve") as ex, mock.patch("atexit._run_exitfuncs"), mock.patch.object(agx, "RELAUNCH", ["--remote", "x"]):
+            agx.start_again(s)
+        exe, argv, env = ex.call_args[0]
+        self.assertEqual(argv[1:], [os.path.abspath(agx.__file__), "--remote", "x"])
+        self.assertNotIn("hi", env["AGX_CARRY"])
+        store = mock.Mock(get_chat=lambda cid: {"id": cid, "title": "t", "log": log})
+        with mock.patch.dict(os.environ, {"AGX_CARRY": env["AGX_CARRY"]}), mock.patch.object(agx, "_store", lambda: store):
+            new = agx.carried()
+            self.assertNotIn("AGX_CARRY", os.environ)
+            self.assertIsNone(agx.carried())
+        self.assertEqual({k: new[k] for k in ("id", "model", "mode", "log", "autorun")}, {k: s[k] for k in ("id", "model", "mode", "log", "autorun")})
+
+
 # ================================================================== pt_style
 class TestPtStyle(unittest.TestCase):
 

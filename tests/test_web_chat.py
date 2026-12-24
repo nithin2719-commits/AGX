@@ -382,6 +382,39 @@ class WebChat(DashboardCase):
         self.assertEqual(pg.evaluate("asked.messages[asked.messages.length - 1].content"), "Carry out the plan.")
         pg.evaluate("push({delta: 'ok'}); push()")
 
+    def test_an_open_page_takes_an_update_by_itself(self):
+        pg = self.chat_page()
+        asked = []
+
+        def wall(route):
+            asked.append(route.request.url)
+            if "b=abc123" not in route.request.url:          # a page that knows the new one waits for the next wallpaper
+                route.fulfill(json={"ok": True, "has": False, "k": "", "build": "abc123"})
+        pg.route("**/api/wall?*", wall)
+        pg.evaluate("window.old = true")
+        pg.fill("#wsq", "half a message")
+        pg.evaluate("newBuild('abc123')")
+        pg.wait_for_timeout(4500)
+        self.assertTrue(pg.evaluate("window.old"), "not while something is half-typed")
+        pg.fill("#wsq", "")
+        pg.wait_for_function("!window.old", timeout=15000)
+        pg.wait_for_selector("#boot", state="detached", timeout=15000)
+        pg.evaluate("window.old = true")
+        pg.evaluate("newBuild('abc123')")
+        pg.wait_for_timeout(4500)
+        self.assertTrue(pg.evaluate("window.old"), "once for each update, never round and round")
+
+    def test_the_server_tells_an_old_page_at_once(self):
+        import json
+        import time
+        import urllib.request
+        t = time.time()
+        with urllib.request.urlopen(self.url + "api/wall?k=&b=000000", timeout=10) as r:
+            build = json.load(r)["build"]
+        self.assertLess(time.time() - t, 3)
+        with urllib.request.urlopen(self.url, timeout=10) as r:
+            self.assertIn(f'name="agx-build" content="{build}"', r.read().decode())
+
     def test_the_chat_panel_is_as_wide_as_you_drag_it(self):
         pg = self.chat_page()
         width = lambda: round(pg.evaluate("document.querySelector('#side').getBoundingClientRect().width"))

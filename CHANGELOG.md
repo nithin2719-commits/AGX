@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`/init`** writes an AGENTS.md for a project, **`/compact`** sums up a long chat, **`/context`** shows how much goes to the model.
 - **Plan mode ends with "Carry out this plan?"**; the web app has a button for it.
 - **Projects in the web app are worked on, not only read**: AGX edits files, writes new ones and runs commands there. A project can use a folder you already have (*Files > Change*). The checklist is shown as it is ticked off.
+- **An update arrives by itself**: an open web page and an open terminal change to the new version on their own, in the same chat, once no reply is coming and nothing is half-typed.
 - **The chat panel of the web app can be made wider or narrower**: drag its edge, double-click to put it back.
 
 ### Changed

@@ -900,6 +900,34 @@ def list_chats(n=15):
     return _store().list_chats(n)
 
 
+CARRY = ("id", "model", "mode", "system", "project", "tools", "autorun", "autowrite")
+
+
+def start_again(s):
+    """The updated AGX takes this one's place in the terminal and goes on with the same chat."""
+    import atexit
+    env = dict(os.environ, AGX_CARRY=json.dumps({k: s[k] for k in CARRY if s.get(k) is not None}))
+    atexit._run_exitfuncs()                       # a browser the assistant had open is closed, as on leaving
+    sys.stdout.flush()
+    os.execve(sys.executable, [sys.executable, os.path.abspath(__file__), *RELAUNCH], env)
+
+
+RELAUNCH = []                                     # what was given on the command line that a restart needs too
+
+
+def carried(model="auto"):
+    """The chat of the AGX that this one took the place of, or None."""
+    try:
+        old = json.loads(os.environ.pop("AGX_CARRY", ""))
+        c = _store().get_chat(old["id"]) or {}
+    except (ValueError, KeyError, TypeError):
+        return None
+    s = new_chat(model)
+    s.update({k: c[k] for k in ("title", "log", "todo") if k in c})
+    s.update({k: old[k] for k in CARRY if k in old})
+    return s
+
+
 def new_chat(model="auto", project=None):
     return {"id": time.strftime("%Y%m%d-%H%M%S"), "model": model, "mode": "auto", "system": "", "log": [],
             "attach": None, "last_image": None, "project": project}
@@ -3893,6 +3921,7 @@ def main(argv=None):
     g.add_argument("--token")
     g.add_argument("-h", "--help", action="store_true")
     args, rest = g.parse_known_args(argv)
+    RELAUNCH[:] = [w for k in ("remote", "token") if getattr(args, k) for w in ("--" + k, getattr(args, k))]
     if RICH:
         from agx_env.core.config import read_config_env
         recolour(os.environ.get("AGX_COLOUR") or read_config_env().get("AGX_COLOUR") or "blue")
@@ -4136,15 +4165,16 @@ def main(argv=None):
             s["model"] = args.model
         repl(be, s, inline=args.inline)
     elif cmd == "chat" or (not cmd and sys.stdin.isatty()):
-        s = new_chat(args.model)
-        if args.cont:
+        again = carried()
+        s = again or new_chat(args.model)
+        if args.cont and not again:
             chats = list_chats(1)
             c = _store().get_chat(chats[0]["id"]) if chats else None
             if c:
                 s.update({k: c[k] for k in ("id", "title", "model", "system", "log", "todo", "project") if k in c})
                 s["model"] = s.get("model") or "auto"
                 s["attach"] = None
-        if args.model != "auto":
+        if args.model != "auto" and not again:
             s["model"] = args.model
         repl(be, s, inline=args.inline)
     elif cmd == "rc":                           # a chat that starts on remote control

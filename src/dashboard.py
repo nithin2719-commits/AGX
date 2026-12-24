@@ -530,10 +530,21 @@ def web_page(name):
     return web_asset(name)[0]
 
 
+def ui_build():
+    """A short name for the web app's files as they are now."""
+    h = hashlib.sha256()
+    for name in ("index.html", "app.js", "app.css"):
+        h.update((read(os.path.join(WEB, name), WEB_MAX) if WEB else "").encode("utf-8", "surrogateescape"))
+    return h.hexdigest()[:12]
+
+
+BUILD = ui_build()                                 # of this run: an open page that has another one loads itself again
+
+
 def filled(page):
     """The page with the token for its own requests, and the version and the name its opening shows."""
     from agx_env import VERSION
-    return page.replace("__AGX_TOKEN__", TOKEN).replace("__AGX_VERSION__", VERSION).replace("__AGX_WHO__", html.escape(who()))
+    return page.replace("__AGX_TOKEN__", TOKEN).replace("__AGX_VERSION__", VERSION).replace("__AGX_BUILD__", BUILD).replace("__AGX_WHO__", html.escape(who()))
 
 
 def index_page():
@@ -1604,9 +1615,11 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "private, max-age=86400")
             self.end_headers()
             self.wfile.write(body)
-        elif u.path == "/api/wall":                # waits until the desktop's wallpaper changes
+        elif u.path == "/api/wall":                # waits until the desktop's wallpaper changes; a page from before an update hears of it at once
             import workspace
-            self._json(workspace.wall_next(parse_qs(u.query).get("k", [""])[0]))
+            q = parse_qs(u.query)
+            other = q.get("b", [BUILD])[0] != BUILD
+            self._json({**(workspace.wall_state() if other else workspace.wall_next(q.get("k", [""])[0])), "build": BUILD})
         elif u.path == "/wall.jpg":                # the desktop's wallpaper, behind the glass look
             import workspace
             try:
