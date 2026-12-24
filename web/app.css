@@ -2138,6 +2138,10 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
 .chat.is-empty .dock>*{max-width:780px}           /* the width a running chat keeps: no jump on the first message */
 .deck-stats{display:flex;flex-wrap:wrap;justify-content:center;gap:9px 24px;max-width:100%;color:var(--dim);
   text-decoration:none;font:500 var(--fs-sm)/1.5 var(--text);font-variant-numeric:tabular-nums}
+/* the readings in even rows where they do not fit in one: no single one left over on a line */
+.greet.deck{container:deck / inline-size}
+@container deck (max-width:745px){.deck-stats{display:grid;grid-template-columns:repeat(3,auto);justify-items:start}}
+@container deck (max-width:400px){.deck-stats{grid-template-columns:repeat(2,auto);column-gap:20px}}
 .deck-stats .st{white-space:nowrap;position:relative}
 /* the reading drawn small, in front of its words; the colour is the theme's until the reading needs you */
 .deck-stats .art{display:inline-block;vertical-align:-4px;margin-right:9px;color:var(--mc,var(--acc))}
@@ -2227,9 +2231,18 @@ html[data-look="glass"] .home .deck-song{color:var(--fg-2)}
   .greet.deck::before{flex:1 1 0}
   .deck-top>*:not(.deck-clock){display:none!important}
   .deck-clock .deck-line{display:none}
-  .greet.deck .deck-clock{padding-bottom:0}
+  .greet.deck .deck-clock{padding-bottom:.27em}      /* the room the font keeps under its digits: without it the home could be scrolled */
   #view-chat.home .vbar{position:absolute;left:0;right:0;top:0;z-index:6;border:0;background:none;pointer-events:none}
   #view-chat.home .vbar>*{pointer-events:auto}
+}
+/* and a chat in it: a lower bar and a flatter box leave a few lines to read */
+@media (max-height:330px){
+  .vbar{min-height:40px;padding-block:2px}
+  .chat:not(.is-empty) .dock{padding-block:4px 8px}
+  .chat:not(.is-empty) .chat-scroll{padding-block:4px 6px}
+  .chat:not(.is-empty) .composer{padding-block:6px}
+  .chat:not(.is-empty) .c-tools{--b:30px;margin-top:2px}
+  .chat:not(.is-empty) .mfoot{display:none}          /* its buttons show on hover only: here an empty row, and the text needs it */
 }
 /* the top bar on the home: a new chat is already open, and the rail has Settings */
 #view-chat.home .vb-new{display:none}

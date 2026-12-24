@@ -3810,7 +3810,9 @@ function syncViewport() {
     openMenu.style.maxHeight = Math.max(200, Math.min(560, down ? below : above)) + 'px';
   }
   if (VIEW === 'chat') {
-    if (WS.stick) stickBottom(); else syncToBottom();
+    // the home has no newest message to follow: it stays at its top
+    if (!WS.log.length) $('#chatscroll').scrollTop = 0;
+    else if (WS.stick) stickBottom(); else syncToBottom();
   }
 }
 addEventListener('resize', () => { clearTimeout(_resizeT); _resizeT = setTimeout(syncViewport, 80); }, {passive: true});

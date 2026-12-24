@@ -67,6 +67,26 @@ class OneColumn(H.DashboardCase):
         self.assertEqual(pg.evaluate("kItems().filter(i => i.g === 'Pages').length"), len(PAGES) + 1)                # Ctrl K knows every page
         ctx.close()
 
+    def test_the_home_is_whole_after_any_resize(self):
+        """A window made small and big again: nothing cut, the home at its top, no reading alone on a line."""
+        ctx = self.browser.new_context(viewport={"width": 1516, "height": 794}, reduced_motion="reduce")
+        pg = ctx.new_page()
+        self.opened(pg)
+        pg.evaluate("""() => { const g = document.querySelector('#gauges'); g.hidden = false; g.innerHTML = Array(6).fill('<span class="st">Reading <b>100 %</b></span>').join(''); }""")
+        for w, h in ((1516, 794), (753, 794), (753, 391), (372, 391), (372, 191), (372, 794), (961, 600), (1516, 391), (1516, 794)):
+            pg.set_viewport_size({"width": w, "height": h})
+            pg.wait_for_timeout(150)
+            r = pg.evaluate("""() => { const b = q => document.querySelector(q).getBoundingClientRect(), t = b('.deck-top'), c = b('.composer'), m = b('#view-chat'), s = document.querySelector('#chatscroll');
+                const rows = {}; for (const x of document.querySelectorAll('#gauges .st')) if (x.offsetWidth) { const y = Math.round(x.getBoundingClientRect().top); rows[y] = (rows[y] || 0) + 1; }
+                return {top: t.top - m.top, gap: c.top - t.bottom, end: innerHeight - c.bottom, rows: Object.values(rows), scroll: s.scrollTop, over: s.scrollHeight - s.clientHeight}; }""")
+            with self.subTest(size=(w, h)):
+                self.assertGreaterEqual(min(r["top"], r["gap"], r["end"]), 0, r)
+                self.assertEqual((r["scroll"], max(r["over"], 1)), (0, 1), r)
+                self.assertLessEqual(len(set(r["rows"])), 1, r)
+                if h <= 540:
+                    self.assertEqual(r["rows"], [], r)
+        ctx.close()
+
     def test_the_crew_page_says_when_an_agent_cannot_start(self):
         """agy renamed its models: 556 runs stopped after a second, and the page only said "No commit"."""
         ctx = self.browser.new_context(viewport={"width": 1516, "height": 794}, reduced_motion="reduce")
