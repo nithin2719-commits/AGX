@@ -173,6 +173,37 @@ class SmallHome(unittest.TestCase):
             self.assertEqual("".join(got[:5]).count("▀▄ ▄▀"), 1, w)
 
 
+    RECENT = [{"id": f"c{i}", "title": f"Chat number {i} with a title of some length", "source": "cli", "at": 1766500000000 - i * 9 * 3600 * 1000, "n": i} for i in range(1, 9)]
+
+    def test_the_card_always_ends_inside_the_window(self):
+        """In a tiled window (83 x 19) the card ran under the input box: no lower edge, and your chats out of sight."""
+        for recent in ([], self.RECENT):
+            info = {"recent": recent, "model": "auto", "version": "1", "cwd": "/w", "providers": ["groq", "nvidia"], "engines": ["FLUX"], "phone": {"wa": "online"}}
+            for w in (40, 58, 69, 70, 81, 83, 84, 98, 118, 160):
+                for h in range(6, 50):
+                    got = lines(agxui.home(info, width=w, height=h), w)
+                    text = "\n".join(got)
+                    self.assertLessEqual(len(got), max(5, h), (w, h))
+                    self.assertEqual((text.count("╭"), text.count("╰")), (int(h >= 10),) * 2, (w, h))
+                    self.assertLessEqual(max(map(agxui.cell_len, got)), w, (w, h))
+                    if h >= 10:
+                        self.assertIn("/help", text, (w, h))
+        self.assertIn("Chat number 1", "\n".join(lines(agxui.home({"recent": self.RECENT, "cwd": "/w"}, width=81, height=13), 81)))
+
+    def test_the_narrowest_window_says_how_to_start(self):
+        for h in range(2, 12):
+            got = lines(agxui.home({"recent": []}, width=36, height=h), 36)
+            self.assertLessEqual(len(got), max(2, h))
+            self.assertTrue(got[0].startswith(" AGX"))
+        self.assertIn("/help", "\n".join(got))
+
+    def test_a_resize_keeps_the_place_you_were_reading(self):
+        old, new = [(0, 10), (10, 4), (14, 20)], [(0, 10), (10, 8), (18, 60)]
+        self.assertEqual([agxtui.moved(t, old, new) for t in (3, 10, 12, 14, 24)], [3, 10, 14, 18, 48])
+        self.assertEqual(agxtui.moved(99, old, new), 99)
+        self.assertEqual(agxtui.moved(12, old, new[:1]), 12)
+
+
 class Light(unittest.TestCase):
     def test_the_boxes_and_the_opening_wear_the_logos_colours(self):
         """White and blue, whatever the wallpaper is: borrowed from it, they were pink beside a blue logo."""

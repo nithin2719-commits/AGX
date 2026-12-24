@@ -248,7 +248,7 @@ class Logo:
 
 
 def small_mark():
-    t = Text("  ")
+    t = Text(" ")
     t.append("AG", style=f"bold {FG}")
     t.append("X", style=f"bold {BLUE}")
     return t
@@ -572,10 +572,10 @@ def fold(chats):
     return [(c, n) for _, _, c, n in out]
 
 
-def chat_list(chats, rows=None, hint=True):
+def chat_list(chats, rows=None, hint=True, brief=False):
     """Chats grouped as the web app's sidebar groups them, each with the number /load knows it by, what it
     was about, where and when, the last two in columns that line up down the whole list. `rows` caps the
-    height (group names and the hint line included)."""
+    height (group names and the hint line included). `brief` leaves out where, for a narrow column."""
     budget = (rows - (2 if hint else 0)) if rows else 10 ** 6
     out, day, used, table = [], None, 0, None
     for c, n in fold(chats):
@@ -591,14 +591,15 @@ def chat_list(chats, rows=None, hint=True):
             table.add_column(width=2, justify="right", no_wrap=True)
             table.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
             table.add_column(no_wrap=True)                 # ×10: never cut off with a long title
-            table.add_column(width=8, no_wrap=True)
+            if not brief:
+                table.add_column(width=8, no_wrap=True)
             table.add_column(width=8, justify="right", no_wrap=True)
             out.append(table)
             day = d
         title = Text(_chat_label(c), style=FG2, no_wrap=True, overflow="ellipsis")
+        where = [] if brief else [Text(SOURCE.get(c.get("source"), c.get("source") or "web"), style=DIM)]
         table.add_row(Text(str(c.get("n") or ""), style=f"bold {BLUE}"), title, Text(f"×{n}" if n > 1 else "", style=DIM),
-                      Text(SOURCE.get(c.get("source"), c.get("source") or "web"), style=DIM),
-                      Text(_ago(c.get("at")), style=DIM))
+                      *where, Text(_ago(c.get("at")), style=DIM))
         used += need
     if hint and chats:
         first = str(chats[0].get("n") or 1)
@@ -816,27 +817,42 @@ def home_fit(info, width, height):
     return "mark" if width < 40 else "big" if big else "small", tight, rows
 
 
+def _tips(rows=None, wrap=True):
+    """How to start, in at most `rows` rows; /help, which leads to the rest, is the last to go."""
+    tips = TIPS + [("drop a file", "attach a picture"), ("esc", "stop a reply")]
+    if rows is not None and rows < len(tips):
+        help_ = next(x for x in TIPS if x[0] == "/help")
+        tips = [x for x in tips if x is not help_][:max(0, rows - 1)] + [help_]
+    g = Table.grid(padding=(0, 2))
+    g.add_column(style=FG2, no_wrap=True)
+    g.add_column(style=DIM, no_wrap=not wrap, overflow="ellipsis")
+    for k, v in tips:
+        g.add_row(k if wrap else " " + k, v)
+    return g
+
+
 def home(info, t=None, idle=None, width=100, height=None, light=None):
     """The full-screen home, as in the first agx: the bouncing logo at the top left, a welcome line, then a
     full-width card. Its left side is how to start and what is ready; its right side is your chats, grouped
     as the web app's sidebar groups them, as many as `height` (the rows the home may fill) has room for. A window too
-    short for that logo gets it small, with the welcome and where you are beside it. `light` runs round the card."""
+    short for that logo gets it small, with the welcome and where you are beside it, and a card with fewer rows: it is
+    never taller than `height`, so its lower edge is always there. `light` runs round the card."""
     if width < 40:
-        return Group(small_mark(), Text(""))
+        room = max(0, height - 2) if height else 0
+        return Group(small_mark(), Text(""), *([_tips(room, wrap=False)] if room else []))
     kind, tight, left_rows = home_fit(info, width, height)
     logo = Logo(headroom=1, small=kind == "small").render(t, idle, indent=1)
     tag = Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}"),
                         ("  ·  every free model, images and your crew in one terminal" if width >= 84
-                         else "  ·  free models in one terminal", MUTE))
-    cw, wide = width, width >= 84
+                         else "  ·  free models in one terminal", MUTE), no_wrap=True, overflow="ellipsis")
+    fixed = HOME_FIXED - (6 if kind == "small" else 0)
+    inner = (height - fixed) if height else 0         # the rows between the card's edges
+    # in a short window what does not fit under each other goes side by side, from 70 columns on
+    cw, wide = width, width >= 84 or (tight and width >= 70)
+    tight = tight or bool(height and wide and left_rows > inner)
     head = lambda x: Text(x, style=f"bold {BLUE}")
-    tips = Table.grid(padding=(0, 2))
-    tips.add_column(style=FG2, no_wrap=True)
-    tips.add_column(style=DIM)
-    for k, v in TIPS + [("drop a file", "attach a picture"), ("esc", "stop a reply")]:
-        tips.add_row(k, v)
     rw = 38 if wide else cw - 6
-    left = [head("Start here"), tips]
+    left = [head("Start here"), _tips(inner - 1 if height else None)]
     if not tight:
         left += [Text(""), head("Ready"), ready(info, rw, lines=2)]
     phone = None if tight else info.get("phone")
@@ -849,23 +865,21 @@ def home(info, t=None, idle=None, width=100, height=None, light=None):
             bits += [("● ", col), (name + " ", FG2), (state + ("  /phone link" if state == "unlinked" else ""), DIM), ("   ", "")]
         left += [Text(""), head("Phone"), Text.assemble(*bits[:-1], overflow="ellipsis", no_wrap=True)]
     recent = info.get("recent") or []
-    fixed = HOME_FIXED - (6 if kind == "small" else 0)
-    inner = (height - fixed) if height else 0
-    if wide:
-        rows = max(8, inner - 1)                      # under the "Your chats" heading
-    else:
-        rows = max(6, inner - left_rows - 2)          # under the left side's rows, stacked
-    right = [head("Your chats"), chat_list(recent, rows=rows)] if recent else \
-        [head("Your chats"), Text("Nothing yet. What you ask here and in the web app shows up here.", style=DIM)]
+    if not height:
+        rows = 8 if wide else 6
+    else:                                             # under the "Your chats" heading; stacked, under the left side's rows too
+        rows = inner - 1 if wide else inner - left_rows - 2
+    right = [head("Your chats"), chat_list(recent, rows=rows, hint=rows >= 5, brief=cw < 84)] if recent else \
+        [head("Your chats"), Text("Nothing yet." if rows < 4 else "Nothing yet. What you ask here and in the web app shows up here.", style=DIM)]
     title = Text.assemble(("✕ ", f"bold {BLUE}"), ("AGX", f"bold {FG}"),
                           (f" {info['version']}" if info.get("version") else "", MUTE))
     if wide:
         body = Table(box=DIVIDER, show_header=False, show_edge=False, padding=(0, 1), expand=True, border_style=LINE)
-        body.add_column(width=40)
+        body.add_column(width=40 if cw >= 84 else 35)
         body.add_column(ratio=1)
         body.add_row(Group(*left), Group(*right))
     else:
-        body = Group(*left, Text(""), *right)
+        body = Group(*left, *([Text(""), *right] if rows >= 2 else []))       # no room for a chat: no heading over nothing
     card = Frame(body, title, width=cw, lit=0.75, light=light)
     where = (info.get("cwd") or os.getcwd()).replace(os.path.expanduser("~"), "~", 1)
     remote = info.get("where") not in (None, "this machine")
@@ -881,7 +895,7 @@ def home(info, t=None, idle=None, width=100, height=None, light=None):
         head.add_column(width=cw - beside, no_wrap=True, overflow="ellipsis")      # the words beside it give way, never the logo
         say = Text.assemble((" every free model, images and your crew in one terminal" if width >= 80 else " free models in one terminal", MUTE))
         head.add_row(logo, Group(Text(""), Text.assemble((" Welcome to ", FG2), ("AGX", f"bold {FG}")), say, foot))
-        return Group(head, card)
+        return Group(head, card) if not height or inner >= 3 else head
     return Group(logo, tag, Text(""), card, foot)
 
 

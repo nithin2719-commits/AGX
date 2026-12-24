@@ -272,6 +272,14 @@ def gather(lines, t, width, small=False):
     return out
 
 
+def moved(top, old, new):
+    """The row that shows what `top` showed before the window changed. `old` and `new` are (first row, rows) of each item."""
+    for i, (at, n) in enumerate(old):
+        if at <= top < at + n and i < len(new):
+            return new[i][0] + round((top - at) / n * new[i][1])
+    return top
+
+
 def home_rows():
     """Rows the home may fill: the screen less the input box, the hint line under it and the gap after the card,
     so the logo never scrolls off the top."""
@@ -651,7 +659,10 @@ class ChatView(UIControl):
     def create_content(self, width, height):
         ui = self.ui
         ui.view_h = height
+        was, spans = ui.width, ui.spans
         lines = ui.all_lines(width)
+        if ui.top and was != width:             # the text wraps anew: stay at what was being read, not at the row number
+            ui.top = moved(ui.top, spans, ui.spans)
         total = len(lines)
         ui.total = total
         fresh = ui.fresh()                       # the home alone is read from its top, also where it is taller than the window
@@ -882,6 +893,7 @@ class TUI:
         self.ask_state = None                    # a question waiting for y/n/a
         self.reply = None                        # the reply streaming in now
         self.desk = Desk()
+        self.spans = []                              # (first row, rows) of each item, as last drawn
         self.home_rows, self.home_shown = 0, True    # the home card's height, and whether any of it is on screen
         self.kitty, self.images, self.width = kitty_images(), [], 100
         self.toast_msg, self.view_top = None, 0
@@ -1008,7 +1020,9 @@ class TUI:
         out = []
         with self.lock:
             items = list(self.items)
+        self.spans = []
         for it in items:
+            at = len(out)
             try:
                 got = it.lines(self, inner)
             except Exception as e:                # never let one item break the screen
@@ -1018,6 +1032,7 @@ class TUI:
             out += [pad + ln for ln in got]
             if it.gap and got:
                 out.append([])
+            self.spans.append((at, len(out) - at))
         return out
 
     def fresh(self):
@@ -1392,7 +1407,8 @@ class TUI:
             history=FileHistory(os.path.join(agx.STATE, "agx-history")),
             height=Dimension(min=1, max=10), dont_extend_height=True, prompt=[("class:arrow", "› ")],
             input_processors=[ConditionalProcessor(
-                AfterInput("Ask anything · /img to draw · / for commands", style="class:placeholder"), empty)],
+                AfterInput(lambda: "Ask anything · /img to draw · / for commands" if self.width >= 52 else "Ask anything · / for commands"
+                           if self.width >= 36 else "Ask anything", style="class:placeholder"), empty)],
             style="class:input")
         try:
             from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
