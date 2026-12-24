@@ -542,9 +542,8 @@ BUILD = ui_build()                                 # of this run: an open page t
 
 
 def filled(page):
-    """The page with the token for its own requests, the version its opening shows and the name it greets."""
-    from agx_env import VERSION
-    return page.replace("__AGX_TOKEN__", TOKEN).replace("__AGX_VERSION__", VERSION).replace("__AGX_BUILD__", BUILD).replace("__AGX_WHO__", html.escape(who()))
+    """The page with the token for its own requests and the name it greets."""
+    return page.replace("__AGX_TOKEN__", TOKEN).replace("__AGX_BUILD__", BUILD).replace("__AGX_WHO__", html.escape(who()))
 
 
 def index_page():

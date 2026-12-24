@@ -153,10 +153,9 @@ def run_artifact(label: str, artifact: str, python: str, work: str) -> None:
         status, _, _ = fetch(base + "/api/health")
         check(f"{label}: /api/health", status == 200, f"HTTP {status}")
         status, ctype, body = fetch(base + "/")
-        version = re.search(r'^VERSION = "([^"]+)"', open(os.path.join(REPO, "src", "agx_env", "__init__.py"), encoding="utf-8").read(), re.M).group(1)
-        src = open(os.path.join(REPO, "web", "index.html"), encoding="utf-8").read().replace("__AGX_VERSION__", version).replace("__AGX_BUILD__", ui_build())
+        src = open(os.path.join(REPO, "web", "index.html"), encoding="utf-8").read().replace("__AGX_BUILD__", ui_build())
         pattern = "^" + "[A-Za-z0-9_-]+".join(re.escape(part) for part in src.split("__AGX_TOKEN__")).replace("__AGX_WHO__", '[^"<>]*') + "$"
-        check(f"{label}: GET / serves web/index.html (token and version filled in)",
+        check(f"{label}: GET / serves web/index.html (token filled in)",
               status == 200 and "text/html" in ctype and re.match(pattern, body.decode("utf-8"), re.S) is not None,
               f"HTTP {status}, {len(body)} bytes")
         for path, name, want in (("/app.css", "app.css", "text/css"), ("/app.js", "app.js", "javascript")):

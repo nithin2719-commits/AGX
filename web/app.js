@@ -5650,7 +5650,7 @@ DO.liveOrb = () => {
 // ---------------------------------------------------------------- the opening
 // Plays once per browser session in full (about 2.5 s), as a short cut on a
 // reload, and only fades with reduced motion. An animation and nothing to read:
-// the name, its version, no greeting and no list. A click or a key skips it.
+// the name, no version, no greeting and no list. A click or a key skips it.
 const BOOT = {t0: Date.now(), min: 2500, quick: false, done: false};
 const STILL = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const FX = {on: false, dust: [], bits: [], wires: [], field: [], cells: [], lit: {}};      // the opening's particles (fxStart, below)
@@ -5662,9 +5662,6 @@ const FX = {on: false, dust: [], bits: [], wires: [], field: [], cells: [], lit:
   if (/[?&]intro\b/.test(location.search)) seen = false;          // ?intro plays it in full again
   if (seen) { BOOT.quick = true; BOOT.min = 650; b.classList.add('quick'); }
   if (STILL) BOOT.min = 300;
-  const ver = $('#bootver').dataset.v;
-  BOOT.ver = /^\d/.test(ver) ? ver : '';                          // an older AGX leaves the placeholder: say nothing then
-  if (STILL) $('#bootver').textContent = BOOT.ver;
   // the ring: 60 ticks, a longer one every five, like a dial, in quarters that light one after the other
   $('#bootticks').innerHTML = Array.from({length: 60}, (_, i) =>
     `<line${i % 5 ? '' : ' class="mj"'} data-q="${i / 15 | 0}" x1="0" y1="${i % 5 ? -88 : -84}" x2="0" y2="-96" transform="rotate(${i * 6})" style="--i:${i};--j:${i % 15}"/>`).join('');
@@ -5680,19 +5677,8 @@ function bootGo(b, seen) {
   BOOT.t0 = Date.now();
   b.classList.add('go');                     // also switches off the CSS 7 s fail-safe (for when app.js never runs)
   fxStart(!seen);
-  if (!BOOT.fx && !seen && !STILL) setTimeout(() => { decode($('#bootver'), BOOT.ver); bootLight(); }, 950);
+  if (!BOOT.fx && !seen && !STILL) setTimeout(bootLight, 950);
   setTimeout(bootLeave, 4800);               // never hold the page hostage (counted from the first frame)
-}
-const GLYPHS = '▚▞▘▝▖▗▙▟01';
-function decode(el, text) {
-  clearInterval(el._t);
-  let step = 0;
-  el._t = setInterval(() => {
-    const k = Math.floor(++step / 2);
-    el.textContent = text.slice(0, k) + Array.from({length: Math.min(6, Math.max(0, text.length - k))},
-      () => GLYPHS[Math.random() * GLYPHS.length | 0]).join('');
-    if (k >= text.length) { clearInterval(el._t); el.textContent = text; }
-  }, 22);
 }
 // Once the word has locked, the ring lights clockwise from twelve, a quarter at a time.
 function bootLight() {
@@ -5838,7 +5824,6 @@ function fxStart(assemble) {
       b.classList.add('lock');
       FX.lockAt = performance.now();
       bootLight();
-      setTimeout(() => decode($('#bootver'), BOOT.ver), 260);
     }, Math.max(0, lock));
   });
 }
@@ -5943,7 +5928,7 @@ function fxField(core) {
   cv.width = Math.ceil(B * FIELD.length * d); cv.height = Math.ceil(B * 2 * d);
   const x = cv.getContext('2d');
   x.scale(d, d); x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.font = `500 ${z}px ${getComputedStyle($('#bootver')).fontFamily}`;
+  x.font = `500 ${z}px ${getComputedStyle(document.documentElement).getPropertyValue('--code')}`;
   [FX.tones[0], FX.tones[1]].forEach((c, row) => { x.fillStyle = c; [...FIELD].forEach((ch, i) => x.fillText(ch, i * B + B / 2, row * B + B / 2)); });
   const ring = core.width * 0.58, cells = [];
   for (let gy = B / 2; gy < FX.H; gy += B) for (let gx = B / 2; gx < FX.W; gx += B) {

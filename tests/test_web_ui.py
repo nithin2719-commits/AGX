@@ -315,7 +315,7 @@ class WebApp(DashboardCase):
             self.skipTest("the first frame came before the check could run")
 
     def test_the_opening_is_an_animation_and_nothing_to_read(self):
-        """No greeting and no list of checks: the name, its version and the ring, which lights up all the way round."""
+        """No greeting, no list of checks and no version: the name and the ring, which lights up all the way round."""
         pg = self.page()
         pg.add_init_script("""window.__said = new Set(); window.__lit = 0; window.__mid = null; (function look() {
           const b = document.querySelector('#boot');
@@ -327,6 +327,7 @@ class WebApp(DashboardCase):
         said = " ".join(pg.evaluate("[...__said]")).lower()
         for word in ("good", "up late", "power", "crew", "phone", "disk", "checking"):
             self.assertNotIn(word, said)
+        self.assertNotRegex(said, r"\d")
         self.assertEqual(pg.evaluate("__lit"), 60, "the ring did not light all the way round before it left")
         self.assertLess(max(abs(v) for v in pg.evaluate("__mid")), 2, "the ring stands in the very middle")
 
@@ -354,12 +355,6 @@ class WebApp(DashboardCase):
         self.assertEqual({s["block"] for s in seen}, {"none"}, "the page can be used while the opening leaves")
         self.assertGreater(pg.evaluate("window.__after.digit"), 0.99, "the opening is gone before the time is solid")
         self.assertLess(max(s["aim"] for s in fly), 6, "the ring opens beside the clock, not over it")
-
-    def test_the_opening_names_the_version_that_runs(self):
-        from agx_env import VERSION
-        pg = self.page()
-        pg.goto(self.url + "?intro", wait_until="domcontentloaded")
-        pg.wait_for_function("v => document.querySelector('#bootver') && document.querySelector('#bootver').textContent === v", arg=VERSION, timeout=8000)
 
     def test_a_command_in_a_tool_line_reads_as_code_and_stays_text(self):
         pg = self.page(still=True)

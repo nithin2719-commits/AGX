@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - The logo in the web app, the browser tab and the README.
-- The greeting and the four checks (power, crew, phone, disk) in the opening of the web app.
+- The greeting, the four checks (power, crew, phone, disk) and the version in the opening of the web app.
 
 ### Security
 - A file AGX has not read is not overwritten.
