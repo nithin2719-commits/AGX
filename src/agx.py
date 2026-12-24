@@ -2368,7 +2368,8 @@ INIT = ("Get to know this project and write AGENTS.md for the coding assistants 
         "test setup, the folders and a few of the main source files first. Keep it under 60 lines, facts only and nothing a look at the "
         "folder shows by itself: what the project is in a sentence, the exact commands to run, test (also a single test) and check it, how "
         "the parts fit together, and the rules the code follows that are easy to break. Try the commands you name. If there is an "
-        "AGENTS.md already, improve it and keep what its author wrote.")
+        "AGENTS.md already, improve it and keep what its author wrote. AGENTS.md is the only file you may write or change: a bug or a "
+        "failing test you come across stays as it is, and you name it in your report.")
 
 
 def cmd_rewind(s, arg):

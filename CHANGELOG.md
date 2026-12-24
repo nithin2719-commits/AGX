@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a model breaks off in the middle of a reply, the next one finishes the sentence.
 - It knows the branch and the changed files of the folder it works in, says in one line what it is about to do, and reports in a few sentences.
 - Ask mode in the web app asks before a command or an edit and shows it. It refused without a word.
+- An earlier chat's title is no longer taken for something to do now.
 
 ### Security
 - A file AGX has not read is not overwritten.
