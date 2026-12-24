@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import dashboard
 
@@ -20,7 +20,7 @@ class CycleCount(unittest.TestCase):
     meeting was ever held. Run its real count line on a few backlogs."""
 
     def count(self, text):
-        with open(os.path.join(HERE, "cycle.sh"), encoding="utf-8") as cf:
+        with open(os.path.join(HERE, "crew", "cycle.sh"), encoding="utf-8") as cf:
             line = next(l.strip() for l in cf if l.strip().startswith("LEFT="))
         line = line.split("   #")[0]                     # its trailing comment would swallow the rest
         with tempfile.TemporaryDirectory() as d:

@@ -8,6 +8,7 @@ import os as _os
 import sys as _sys
 
 _TESTS_DIR = _os.path.dirname(_os.path.abspath(__file__))
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_TESTS_DIR), "src"))                    # the code; before the folder the tests run in
 if _TESTS_DIR not in _sys.path:
     _sys.path.append(_TESTS_DIR)
 

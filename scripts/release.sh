@@ -14,7 +14,7 @@ v="${1:-}"
 git diff --quiet && git diff --cached --quiet || { echo "commit or stash your changes first"; exit 1; }
 git rev-parse -q --verify "refs/tags/v$v" >/dev/null && { echo "v$v is already tagged"; exit 1; }
 python3 scripts/release_notes.py "$v" >/dev/null
-VFILES="agx.py agx_env/__init__.py pyproject.toml"     # every place the version lives (scripts/bump_version.py)
+VFILES="src/agx.py src/agx_env/__init__.py pyproject.toml"     # every place the version lives (scripts/bump_version.py)
 python3 scripts/bump_version.py "$v" >/dev/null
 python3 -m unittest discover -s tests -t . >/dev/null 2>&1 || { echo "tests fail: python3 -m unittest discover -s tests -t . -v"; git checkout $VFILES; exit 1; }
 node --check web/app.js

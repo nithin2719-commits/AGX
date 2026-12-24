@@ -19,8 +19,8 @@ import time
 import urllib.request
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE not in sys.path:
-    sys.path.insert(0, BASE)
+if os.path.join(BASE, "src") not in sys.path:
+    sys.path.insert(0, os.path.join(BASE, "src"))
 
 DEFAULT_MODELS_DIR = os.path.expanduser(
     os.environ.get("AGX_MODELS_DIR") or "~/.local/share/agx/models"

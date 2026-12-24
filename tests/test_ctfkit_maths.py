@@ -7,7 +7,7 @@ import shutil
 import sys
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 from ctfkit import crypto, maths
 
 SAGE, Z3, AES = shutil.which("sage"), importlib.util.find_spec("z3"), importlib.util.find_spec("Crypto")

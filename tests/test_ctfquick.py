@@ -3,7 +3,7 @@ ordinary files must not produce a flag that is not there."""
 import base64, json, math, os, random, secrets, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-QUICK = os.path.join(ROOT, "ctfquick.py")
+QUICK = os.path.join(ROOT, "src", "ctfquick.py")
 NOTE = ("The night guard writes a short note every evening and hides it under the clock. Tonight the note says that "
         "%s is the word for the door, and that nobody else should ever know about it. Burn this message when you are done. ")
 

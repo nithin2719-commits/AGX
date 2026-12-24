@@ -175,7 +175,7 @@ class TestCrossPlatformAdapters(unittest.TestCase):
 
         repo_root = pathlib.Path(__file__).resolve().parents[3]
         for fname in ("tgbot.py", "wabot.py"):
-            src = (repo_root / fname).read_text(encoding="utf-8")
+            src = (repo_root / "src" / fname).read_text(encoding="utf-8")
             self.assertNotIn("import fcntl", src)
 
         # Windows PowerShell installer hygiene checks

@@ -26,7 +26,7 @@ jobs:
       - name: Install runtime and browser test dependencies
         run: pip install rich prompt_toolkit pillow playwright build setuptools wheel
       - name: Byte-compile modules
-        run: python -m py_compile *.py scripts/*.py agx_env/*.py agx_env/*/*.py
+        run: python -m py_compile dashboard.py scripts/*.py src/*.py src/agx_env/*.py src/agx_env/*/*.py src/ctfkit/*.py
       - name: Every test, each file in its own process
         env:
           AGX_CHROMIUM: google-chrome
@@ -35,13 +35,13 @@ jobs:
         # builds outside the checkout; installs each artifact (dependencies from PyPI) into a fresh
         # venv; runs agx --version/--help/diagnose/up/status/down from a neutral folder; checks the
         # UI files load byte for byte and nothing is written into site-packages
-        run: python tools/diagnostics/verify_wheel_dashboard.py
+        run: python scripts/diagnostics/verify_wheel_dashboard.py
       - name: Changelog release notes check
-        run: python scripts/release_notes.py "$(sed -n 's/^VERSION = "\(.*\)"/\1/p' agx.py)" > /dev/null
+        run: python scripts/release_notes.py "$(sed -n 's/^VERSION = "\(.*\)"/\1/p' src/agx.py)" > /dev/null
       - name: Web UI JS syntax check
         run: node --check web/app.js
       - name: Shell scripts parse cleanly
-        run: for f in *.sh scripts/*.sh installers/*/*.sh agx; do bash -n "$f"; done
+        run: for f in *.sh crew/*.sh scripts/*.sh installers/*/*.sh agx; do bash -n "$f"; done
 
   windows-cross-platform:
     # GitHub-hosted windows-latest validates Windows 11/Server Win32 paths & PowerShell syntax.

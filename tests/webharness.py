@@ -15,7 +15,7 @@ import unittest
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import browser as B
 
@@ -52,7 +52,7 @@ class DashboardCase(unittest.TestCase):
             assert cls.port != 8765
             env = dict(os.environ, HOME=home, AGX_STATE_DIR=state, AGX_PORT=str(cls.port), AGX_OFFLINE="1",
                        PYTHONDONTWRITEBYTECODE="1", **cls.DASHBOARD_ENV)
-            cls.proc = subprocess.Popen([cls.DASHBOARD_PYTHON or sys.executable, cls.DASHBOARD_SCRIPT or os.path.join(ROOT, "dashboard.py")], cwd=ROOT, env=env,
+            cls.proc = subprocess.Popen([cls.DASHBOARD_PYTHON or sys.executable, cls.DASHBOARD_SCRIPT or os.path.join(ROOT, "src", "dashboard.py")], cwd=ROOT, env=env,
                                         stdout=cls.log, stderr=subprocess.STDOUT)
             cls.url = f"http://127.0.0.1:{cls.port}/"
             deadline = time.time() + 30

@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 os.environ.pop("AGX_OFFLINE", None)                       # offline mode has a message of its own
 
 import providers  # noqa: E402
@@ -24,5 +24,5 @@ if os.environ.get("AGX_TEST_SHARED"):
 providers.key_for = lambda prov: ""
 providers.opencode_bin = lambda: None
 providers.ollama_up = providers.localai_up = lambda *a, **kw: False
-sys.argv = [os.path.join(ROOT, "dashboard.py")]
-runpy.run_path(os.path.join(ROOT, "dashboard.py"), run_name="__main__")
+sys.argv = [os.path.join(ROOT, "src", "dashboard.py")]
+runpy.run_path(os.path.join(ROOT, "src", "dashboard.py"), run_name="__main__")

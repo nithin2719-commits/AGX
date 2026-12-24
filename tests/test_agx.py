@@ -4,7 +4,7 @@ Run:  python3 -m unittest discover -s tests -v
 """
 import base64, os, struct, sys, unittest, zlib
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 import api, images, providers  # noqa: E402
 

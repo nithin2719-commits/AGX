@@ -21,8 +21,8 @@ import urllib.request
 from unittest import mock
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE not in sys.path:
-    sys.path.insert(0, BASE)
+if os.path.join(BASE, "src") not in sys.path:
+    sys.path.insert(0, os.path.join(BASE, "src"))
 
 import agentsys    # noqa: E402
 import api         # noqa: E402

@@ -4,7 +4,7 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 from agx_env.agents import ultrawork as U
 
 PLAN = json.dumps({"steps": [{"do": "add the function", "prove": "python -c 'import m'"}, {"do": "add its test", "prove": "run the test"}]})

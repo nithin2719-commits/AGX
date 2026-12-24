@@ -30,10 +30,10 @@ class Stop(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.app, self.calls = os.path.join(self.tmp, "app"), os.path.join(self.tmp, "calls")
         self.projects = [os.path.join(self.tmp, n) for n in ("one", "two")]
-        for d in (self.app, os.path.join(self.tmp, "bin"), *(os.path.join(p, ".agent-team") for p in self.projects)):
+        for d in (os.path.join(self.app, "crew"), os.path.join(self.tmp, "bin"), *(os.path.join(p, ".agent-team") for p in self.projects)):
             os.makedirs(d)
-        shutil.copy(os.path.join(ROOT, "stop.sh"), self.app)
-        for name, text in (("app/run.sh", WORKER), ("app/cycle.sh", CYCLE), ("bin/systemctl", SYSTEMCTL), ("app/projects.conf", "\n".join(self.projects) + "\n")):
+        shutil.copy(os.path.join(ROOT, "crew", "stop.sh"), os.path.join(self.app, "crew"))
+        for name, text in (("app/crew/run.sh", WORKER), ("app/crew/cycle.sh", CYCLE), ("bin/systemctl", SYSTEMCTL), ("app/projects.conf", "\n".join(self.projects) + "\n")):
             with open(os.path.join(self.tmp, name), "w", encoding="utf-8") as f:
                 f.write(text)
             os.chmod(os.path.join(self.tmp, name), 0o755)
@@ -50,12 +50,12 @@ class Stop(unittest.TestCase):
         self.assertTrue(os.path.exists(f), project)
 
     def stop(self, *args, on=""):
-        r = subprocess.run(["bash", os.path.join(self.app, "stop.sh"), *args], capture_output=True, text=True, timeout=30,
+        r = subprocess.run(["bash", os.path.join(self.app, "crew", "stop.sh"), *args], capture_output=True, text=True, timeout=30,
                            env=dict(os.environ, PATH=os.path.join(self.tmp, "bin") + os.pathsep + os.environ["PATH"], CALLS=self.calls, ON=on))
         return r.stdout
 
     def test_everything_stops_the_cycle_and_its_timer_too(self):
-        cycle = self.start(os.path.join(self.app, "cycle.sh"))
+        cycle = self.start(os.path.join(self.app, "crew", "cycle.sh"))
         self.works_on(self.projects[0])
         said = self.stop("--timers", on="agent-cycle.timer")
         self.assertIsNotNone(cycle.wait(5))
@@ -70,8 +70,8 @@ class Stop(unittest.TestCase):
             self.assertNotIn("disable", f.read())
 
     def test_stopping_one_project_leaves_the_others_and_the_cycle(self):
-        other = self.start(os.path.join(self.app, "run.sh"), "agy", self.projects[1])
-        cycle = self.start(os.path.join(self.app, "cycle.sh"))
+        other = self.start(os.path.join(self.app, "crew", "run.sh"), "agy", self.projects[1])
+        cycle = self.start(os.path.join(self.app, "crew", "cycle.sh"))
         self.works_on(self.projects[0])
         self.stop(self.projects[0])
         self.works_on(self.projects[1])                                  # the cycle went on

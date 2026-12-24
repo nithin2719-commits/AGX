@@ -13,7 +13,7 @@ import zipfile
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 import ctfagent
 import ctfengine
 from ctfkit import look
@@ -50,7 +50,7 @@ class Look(unittest.TestCase):
 
     def look(self, *names):
         r = subprocess.run([sys.executable, "-B", "-m", "ctfkit.look", *names], cwd=self.dir, capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, PYTHONPATH=ROOT))
+                           env=dict(os.environ, PYTHONPATH=os.path.join(ROOT, "src")))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 

@@ -16,7 +16,7 @@ import zipfile
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import ctfengine
 import fileanalyze
@@ -35,7 +35,7 @@ class Web(unittest.TestCase):
         os.makedirs(home), os.makedirs(state)
         cls.state, cls.port = state, free_port()
         env = dict(os.environ, HOME=home, AGX_STATE_DIR=state, AGX_PORT=str(cls.port), AGX_OFFLINE="1", PYTHONDONTWRITEBYTECODE="1")
-        cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "dashboard.py")], cwd=ROOT, env=env,
+        cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "src", "dashboard.py")], cwd=ROOT, env=env,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.addClassCleanup(cls.proc.wait)
         cls.addClassCleanup(cls.proc.terminate)

@@ -8,7 +8,7 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 # Run straight from the web (curl -fsSL …/install.sh | bash): fetch AGX first,
 # then carry on from the copy. AGX_HOME picks the folder (default ~/agx),
 # AGX_REPO another source (a fork, or a local copy).
-if [ ! -f "$DIR/agx.py" ]; then
+if [ ! -f "$DIR/src/agx.py" ]; then
   DEST="${AGX_HOME:-$HOME/agx}"
   command -v git >/dev/null 2>&1 || { echo "  git is required to fetch AGX"; exit 1; }
   if [ -d "$DEST/.git" ]; then
@@ -56,14 +56,14 @@ else
 fi
 
 # ---------------------------------------------------------------- sandbox
-if WHY=$(cd "$DIR" && "$RUN" -c 'from agx_env.platforms import sandbox; print(sandbox.problem())' 2>/dev/null); then
+if WHY=$(cd "$DIR/src" && "$RUN" -c 'from agx_env.platforms import sandbox; print(sandbox.problem())' 2>/dev/null); then
   if [ -z "$WHY" ]; then ok "sandbox for code and CTF challenges (bubblewrap)"
   else warn "no sandbox yet for code and CTF challenges:"; hint "$WHY"; fi
 fi
 
 # ---------------------------------------------------------------- agx on PATH
 mkdir -p "$HOME/.local/bin"
-chmod +x "$DIR/agx" "$DIR/agx.py" 2>/dev/null || true
+chmod +x "$DIR/agx" "$DIR/src/agx.py" 2>/dev/null || true
 ln -sf "$DIR/agx" "$HOME/.local/bin/agx"
 ok "agx  →  ~/.local/bin/agx"
 case ":$PATH:" in
@@ -74,7 +74,7 @@ esac
 # ---------------------------------------------------------------- dashboard
 UNIT="$HOME/.config/systemd/user/agent-dashboard.service"
 if [ -n "${AGX_NO_SERVICE:-}" ]; then
-  ok "no service (AGX_NO_SERVICE): start the dashboard with  python3 $DIR/dashboard.py"
+  ok "no service (AGX_NO_SERVICE): start the dashboard with  python3 $DIR/src/dashboard.py"
 elif [ -f "$UNIT" ]; then
   ok "dashboard service already installed"
 elif systemctl --user show-environment >/dev/null 2>&1; then      # systemd is there and running for this user
@@ -88,7 +88,7 @@ After=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=$DIR
-ExecStart=$PYD $DIR/dashboard.py
+ExecStart=$PYD $DIR/src/dashboard.py
 Restart=on-failure
 RestartSec=10
 
@@ -99,7 +99,7 @@ UNIT
   if systemctl --user enable --now agent-dashboard.service >/dev/null 2>&1; then
     ok "dashboard running at http://localhost:8765"
   else
-    warn "could not start the dashboard service"; hint "python3 $DIR/dashboard.py"
+    warn "could not start the dashboard service"; hint "python3 $DIR/src/dashboard.py"
   fi
 else
   warn "no systemd: start the dashboard with  agx up"

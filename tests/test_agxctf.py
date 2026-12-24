@@ -4,7 +4,7 @@ import os, sys, tempfile, threading, time, types, unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 try:
     from rich.console import Console
     from rich.theme import Theme

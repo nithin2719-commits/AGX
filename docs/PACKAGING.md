@@ -47,7 +47,7 @@ Build from a clean export rather than the working tree, so stray files and `buil
 
 ```bash
 python -m pip install build setuptools wheel
-python tools/diagnostics/verify_wheel_dashboard.py --keep      # builds both, verifies, keeps the folder
+python scripts/diagnostics/verify_wheel_dashboard.py --keep      # builds both, verifies, keeps the folder
 # or by hand:
 git ls-files -co --exclude-standard -z | tar --null -T - -cf - | tar -xf - -C /tmp/agx-src
 python -m build --no-isolation --outdir dist /tmp/agx-src
@@ -55,7 +55,7 @@ python -m build --no-isolation --outdir dist /tmp/agx-src
 
 ## Verifying
 
-`tools/diagnostics/verify_wheel_dashboard.py` is the end-to-end check, and CI runs it. For the wheel and the sdist, each in a fresh virtual environment, it:
+`scripts/diagnostics/verify_wheel_dashboard.py` is the end-to-end check, and CI runs it. For the wheel and the sdist, each in a fresh virtual environment, it:
 
 - installs the artifact (dependencies from the package index);
 - checks the installed `agx_env/web/` files are byte-identical to `web/`;
@@ -69,4 +69,4 @@ Options: `--wheel-python` and `--sdist-python` pick the interpreters; `--dist DI
 
 ## Releasing (needs approval)
 
-The version appears in three places, which must agree: `pyproject.toml` (`version`), `agx.py` (`VERSION`) and `agx_env/__init__.py` (`VERSION`). `tools/diagnostics/verify_os_containers.sh` also asserts the version. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [<version>] - <date>`. CI's `scripts/release_notes.py` check fails if the section is missing.
+The version appears in three places, which must agree: `pyproject.toml` (`version`), `agx.py` (`VERSION`) and `agx_env/__init__.py` (`VERSION`). `scripts/diagnostics/verify_os_containers.sh` also asserts the version. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [<version>] - <date>`. CI's `scripts/release_notes.py` check fails if the section is missing.

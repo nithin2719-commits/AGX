@@ -9,7 +9,7 @@ on 127.0.0.1. A solve counts only when the flag is exactly the one planted.
 import base64, json, os, random, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 import ctfengine  # noqa: E402
 
 PY = shutil.which(ctfengine.ctf_python())          # needs what `agx ctf setup` installs

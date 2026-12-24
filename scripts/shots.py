@@ -20,7 +20,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, "tests"), ROOT]
+sys.path[:0] = [os.path.join(ROOT, "tests"), os.path.join(ROOT, "src")]
 
 DAY = time.localtime()
 NOW = time.mktime((DAY.tm_year, DAY.tm_mon, DAY.tm_mday, 20, 22, 26, 0, 0, -1))      # the pictures are taken at 20:22, whenever they are taken

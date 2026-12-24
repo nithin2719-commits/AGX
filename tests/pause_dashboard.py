@@ -7,7 +7,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import supervisor
 
@@ -38,5 +38,5 @@ def runner(step, prompt, **kw):
 
 supervisor.build_plan = build_plan
 supervisor._default_step_runner = runner
-sys.argv = [os.path.join(ROOT, "dashboard.py")]
+sys.argv = [os.path.join(ROOT, "src", "dashboard.py")]
 runpy.run_path(sys.argv[0], run_name="__main__")

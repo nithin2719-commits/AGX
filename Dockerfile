@@ -20,7 +20,7 @@ RUN useradd --create-home --uid 1000 agx
 COPY --chown=agx:agx . /opt/agx
 RUN python3 -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -q -r /opt/agx/requirements.txt pillow \
     && ln -s /opt/venv/bin/python /usr/local/bin/agx-python \
-    && printf '#!/bin/sh\nexec /opt/venv/bin/python /opt/agx/agx.py "$@"\n' > /usr/local/bin/agx && chmod +x /usr/local/bin/agx
+    && printf '#!/bin/sh\nexec /opt/venv/bin/python /opt/agx/src/agx.py "$@"\n' > /usr/local/bin/agx && chmod +x /usr/local/bin/agx
 
 USER agx
 WORKDIR /home/agx

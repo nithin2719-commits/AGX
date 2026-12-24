@@ -1,0 +1,6 @@
+[Unit]
+Description=Claude worker — one task in every registered project
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/agent-team/crew/round.sh claude

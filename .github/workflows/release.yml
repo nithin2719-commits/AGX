@@ -13,11 +13,13 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write                  # to publish the release, and nothing else
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
       AGX_CHROMIUM: google-chrome            # the runner's Chrome, for the browser tests
@@ -35,7 +37,7 @@ jobs:
       - name: The tag matches the version in agx.py
         run: |
           v="${TAG#v}"
-          grep -q "^VERSION = \"$v\"" agx.py || { echo "agx.py says $(grep '^VERSION' agx.py), the tag says $v"; exit 1; }
+          grep -q "^VERSION = \"$v\"" src/agx.py || { echo "agx.py says $(grep '^VERSION' src/agx.py), the tag says $v"; exit 1; }
       - name: Notes from CHANGELOG.md
         run: python scripts/release_notes.py "${TAG#v}" > notes.md
       - name: Publish the release

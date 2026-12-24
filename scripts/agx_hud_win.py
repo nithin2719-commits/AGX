@@ -17,8 +17,8 @@ import urllib.request
 import json
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if HOME not in sys.path:
-    sys.path.insert(0, HOME)
+if os.path.join(HOME, "src") not in sys.path:
+    sys.path.insert(0, os.path.join(HOME, "src"))
 
 import hud
 from agx_env.interfaces.desktop_hud import (

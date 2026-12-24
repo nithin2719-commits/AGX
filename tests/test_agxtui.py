@@ -6,7 +6,7 @@ Run:  python3 -m unittest discover -s tests -v
 import io
 import threading, os, struct, sys, unittest, zlib
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from rich.console import Console
 from rich.style import Style

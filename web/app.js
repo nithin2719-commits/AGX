@@ -2020,7 +2020,7 @@ AGX_URL=https://<this-machine>.ts.net AGX_TOKEN=<token> agx`],
         <button class="art-btn" data-do="showToken">${ic('eye')}Show</button>
         <button class="art-btn" data-do="copyText" data-copy="${esc(tok)}">${ic('copy')}Copy</button></div>
       <p class="hint">The same token the dashboard uses (<code>${esc(tokFile)}</code>). Anyone with it can use your
-        models and keys, so keep it private. Remote use goes over your tailnet (<code>bash tailnet.sh on</code>).</p>
+        models and keys, so keep it private. Remote use goes over your tailnet (<code>bash scripts/tailnet.sh on</code>).</p>
     </section>
     <section class="api-card">
       <div class="seg tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${API_TAB.cur === k}" data-do="apiTab" data-tab="${k}">${l}</button>`).join('')}</div>

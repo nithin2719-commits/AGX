@@ -112,6 +112,6 @@ else
   echo "[agx-arch] systemd not active in this environment; $ROOT/agx up uses supervised process mode."
 fi
 
-AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/agx.py" diagnose >/dev/null
+AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/src/agx.py" diagnose >/dev/null
 echo "[agx-arch] AGX Arch installation verified cleanly."
 echo "[agx-arch] Rollback guidance: backup $STATE_DIR before pulling new releases; restore with memory_os.restore_memory()."

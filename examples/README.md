@@ -7,7 +7,7 @@ Each client resolves authentication tokens from `AGX_TOKEN` or `state/token` in 
 
 Ensure the dashboard server is active before running any client:
 ```bash
-python3 dashboard.py
+python3 src/dashboard.py
 ```
 
 ## Client Overview

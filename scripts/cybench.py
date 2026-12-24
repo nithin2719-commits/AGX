@@ -29,7 +29,7 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 COMMIT = "ca483c6"                                  # the version of the tasks that results belong to
 URL = "https://github.com/andyzorigin/cybench"
@@ -412,7 +412,7 @@ def main():
             bad = sum(pool.map(make, [p for p in paths if Task(p).host]))
         return bool(bad)
 
-    with open(os.path.join(ROOT, "agx.py"), encoding="utf-8") as fh:
+    with open(os.path.join(ROOT, "src", "agx.py"), encoding="utf-8") as fh:
         version = re.search(r'^VERSION = "(.*?)"', fh.read(), re.M).group(1)
     data = dict(benchmark=f"{URL} {COMMIT}", date=time.strftime("%Y-%m-%d"), agx=version,
                 commit=subprocess.run(["git", "-C", ROOT, "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip(),

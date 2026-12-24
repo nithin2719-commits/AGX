@@ -10,8 +10,8 @@ import re
 import sys
 
 FILES = (
-    ("agx.py", re.compile(r'^VERSION = "[^"]*"$', re.M), 'VERSION = "{v}"'),
-    (os.path.join("agx_env", "__init__.py"), re.compile(r'^VERSION = "[^"]*"$', re.M), 'VERSION = "{v}"'),
+    (os.path.join("src", "agx.py"), re.compile(r'^VERSION = "[^"]*"$', re.M), 'VERSION = "{v}"'),
+    (os.path.join("src", "agx_env", "__init__.py"), re.compile(r'^VERSION = "[^"]*"$', re.M), 'VERSION = "{v}"'),
     ("pyproject.toml", re.compile(r'^version = "[^"]*"$', re.M), 'version = "{v}"'),
 )
 

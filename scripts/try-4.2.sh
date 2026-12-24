@@ -14,4 +14,4 @@ run=$(mktemp -d "${TMPDIR:-/tmp}/agx42-try.XXXX")
 mkdir -p "$run/home" "$run/state"
 echo "AGX 4.2 preview: http://127.0.0.1:$port   (ctrl+c stops it; your installed AGX is untouched)"
 exec env HOME="$run/home" AGX_STATE_DIR="$run/state" AGX_PORT="$port" AGX_OFFLINE=1 \
-  AGX_MODELS_DIR="$HOME/.local/share/agx/models" PYTHONDONTWRITEBYTECODE=1 "$py" dashboard.py
+  AGX_MODELS_DIR="$HOME/.local/share/agx/models" PYTHONDONTWRITEBYTECODE=1 "$py" src/dashboard.py

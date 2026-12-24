@@ -7,7 +7,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 import ctfagent  # noqa: E402
 
@@ -26,5 +26,5 @@ def script(prov, model, messages, tools=None, **kw):
 
 ctfagent.ask = script
 ctfagent.lineup = lambda local=False: [("fake", "scripted")]
-sys.argv = [os.path.join(ROOT, "dashboard.py")]
-runpy.run_path(os.path.join(ROOT, "dashboard.py"), run_name="__main__")
+sys.argv = [os.path.join(ROOT, "src", "dashboard.py")]
+runpy.run_path(os.path.join(ROOT, "src", "dashboard.py"), run_name="__main__")

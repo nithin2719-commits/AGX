@@ -23,7 +23,7 @@ import unittest
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-sys.path.insert(0, REPO) if REPO not in sys.path else None
+sys.path.insert(0, os.path.join(REPO, "src")) if os.path.join(REPO, "src") not in sys.path else None
 
 from agx_env.core.locks import is_pid_alive  # noqa: E402
 from agx_env.platforms.process import kill_tree  # noqa: E402
@@ -247,7 +247,7 @@ class TestDashboardStopsOnSignals(_LifecycleBase):
     """
 
     def _serve(self):
-        proc = subprocess.Popen([sys.executable, os.path.join(REPO, "dashboard.py")], cwd=REPO, env=self.env,
+        proc = subprocess.Popen([sys.executable, os.path.join(REPO, "src", "dashboard.py")], cwd=REPO, env=self.env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.started.add(proc.pid)
         self.assertTrue(_wait(lambda: _health(self.port) == 200), "dashboard never answered /api/health")
@@ -313,7 +313,7 @@ print("CALLER_SURVIVED", flush=True)
 """
 
     def test_shared_group_target_is_stopped_without_killing_the_caller(self):
-        r = subprocess.run([sys.executable, "-c", self.SCENARIO, REPO], capture_output=True, text=True,
+        r = subprocess.run([sys.executable, "-c", self.SCENARIO, os.path.join(REPO, "src")], capture_output=True, text=True,
                            timeout=60, start_new_session=True)
         self.assertIn("CALLER_SURVIVED", r.stdout, f"kill_tree killed its own caller: rc={r.returncode} "
                                                    f"stdout={r.stdout!r} stderr={r.stderr[-800:]!r}")

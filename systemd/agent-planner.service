@@ -1,6 +1,0 @@
-[Unit]
-Description=Architect — refill backlogs for projects that are running low
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash %h/agent-team/plan.sh 2

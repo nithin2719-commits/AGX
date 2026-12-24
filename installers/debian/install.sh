@@ -98,5 +98,5 @@ else
   echo "[agx-debian] Running with CPU fallback (no nvidia-smi)."
 fi
 
-AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/agx.py" diagnose >/dev/null
+AGX_STATE_DIR="$STATE_DIR" "$VENV/bin/python" "$ROOT/src/agx.py" diagnose >/dev/null
 echo "[agx-debian] AGX Debian setup verified. Launch with: $ROOT/agx up"

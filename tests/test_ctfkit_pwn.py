@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 from ctfkit import pwn
 
 LINUX = sys.platform.startswith("linux") and shutil.which("gcc") and os.uname().machine == "x86_64"

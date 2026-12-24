@@ -74,7 +74,7 @@ if (-not (Test-Path $cfgEnv)) {
 
 Write-Host "[agx-win] Initializing database and running environment diagnostics..." -ForegroundColor Cyan
 $env:AGX_STATE_DIR = $stateDir
-Invoke-NativeChecked -Exe $venvPy -CmdArgs @((Join-Path $root "agx.py"), "diagnose") -StepName "run agx diagnose"
+Invoke-NativeChecked -Exe $venvPy -CmdArgs @((Join-Path $root "src\agx.py"), "diagnose") -StepName "run agx diagnose"
 
 if ($CreateShortcut) {
     try {

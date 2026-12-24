@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 try:
     from prompt_toolkit.application import create_app_session
     from prompt_toolkit.input import create_pipe_input

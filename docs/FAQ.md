@@ -108,7 +108,7 @@ except OSError as e:
 To restart an existing instance running in the background:
 
 ```bash
-pkill -f dashboard.py && python3 dashboard.py
+pkill -f dashboard.py && python3 src/dashboard.py
 ```
 
 If managed via systemd:
@@ -123,7 +123,7 @@ If you need to run the dashboard on an alternative port, set `AGX_PORT`:
 
 ```bash
 export AGX_PORT=9000
-python3 dashboard.py
+python3 src/dashboard.py
 ```
 
 When changing `AGX_PORT`, command-line tools and helper scripts also respect the variable:
@@ -195,7 +195,7 @@ agx web    # Opens http://localhost:8765 in your default browser using xdg-open
 If running without systemd, start the process directly:
 
 ```bash
-python3 dashboard.py
+python3 src/dashboard.py
 ```
 
 ---
@@ -247,13 +247,13 @@ In the dashboard:
 From the command line:
 
 ```bash
-python3 providers.py test <provider>
+python3 src/providers.py test <provider>
 ```
 
 For example:
 
 ```bash
-python3 providers.py test nvidia
+python3 src/providers.py test nvidia
 # Output: nvidia/nemotron-3-ultra-550b-a55b: replied 'OK' in 1.4s (18 models available)
 ```
 
@@ -424,7 +424,7 @@ sudo tailscale set --operator=$USER
 Start serving the dashboard over your tailnet:
 
 ```bash
-bash tailnet.sh on
+bash scripts/tailnet.sh on
 ```
 
 This runs `tailscale serve --bg --https=443 http://127.0.0.1:8765`, proxies HTTPS requests from devices on your private tailnet to the local dashboard port, and saves your machine's tailnet DNS name in `state/tailnet-host`.
@@ -434,7 +434,7 @@ This runs `tailscale serve --bg --https=443 http://127.0.0.1:8765`, proxies HTTP
 Run `tailnet.sh link` on the host machine:
 
 ```bash
-bash tailnet.sh link
+bash scripts/tailnet.sh link
 ```
 
 Output:
@@ -459,7 +459,7 @@ self._redirect("/", f"agx_session={SESSION}; Path=/; Max-Age={SESSION_AGE}; "
 To stop serving the dashboard remotely:
 
 ```bash
-bash tailnet.sh off
+bash scripts/tailnet.sh off
 ```
 
 This removes `state/tailnet-host` and disables `tailscale serve`. Any subsequent remote requests are rejected with HTTP 403 (`host not allowed`).
@@ -538,7 +538,7 @@ If your token is compromised or you want to sign out all remote browser sessions
    ```
    If running the process manually:
    ```bash
-   pkill -f dashboard.py && python3 dashboard.py
+   pkill -f dashboard.py && python3 src/dashboard.py
    ```
 
 3. What happens automatically:

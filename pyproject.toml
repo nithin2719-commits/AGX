@@ -112,6 +112,7 @@ packages = [
 include-package-data = false
 
 [tool.setuptools.package-dir]
+"" = "src"
 "agx_env.web" = "web"
 
 [tool.setuptools.package-data]

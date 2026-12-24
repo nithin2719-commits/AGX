@@ -6,7 +6,7 @@ import sys
 import unittest
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(HERE, "scripts"), HERE]
+sys.path[:0] = [os.path.join(HERE, "scripts"), os.path.join(HERE, "src")]
 
 import release_notes
 
@@ -21,7 +21,7 @@ class Notes(unittest.TestCase):
         self.assertIsNone(release_notes.notes("1.1", self.TEXT))
 
     def test_current_version_is_in_the_changelog(self):
-        with open(os.path.join(HERE, "agx.py"), encoding="utf-8") as f:
+        with open(os.path.join(HERE, "src", "agx.py"), encoding="utf-8") as f:
             version = re.search(r'^VERSION = "([^"]+)"', f.read(), re.M).group(1)
         with open(os.path.join(HERE, "CHANGELOG.md"), encoding="utf-8") as f:
             self.assertTrue(release_notes.notes(version, f.read()), f"CHANGELOG.md needs a [{version}] section")

@@ -1,6 +1,0 @@
-[Unit]
-Description=Autonomous Gemini worker (one backlog task)
-
-[Service]
-Type=oneshot
-ExecStart=%h/agent-team/run.sh gemini

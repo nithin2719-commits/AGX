@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from agx_env.core import credentials
@@ -91,7 +91,7 @@ class NoCredentialInSource(unittest.TestCase):
 
     def test_the_private_files_cannot_be_committed(self):
         ignore = _read(os.path.join(ROOT, ".gitignore"))
-        for needed in ("state/", "*.pass", "graph/.env"):
+        for needed in ("state/", "*.pass", "crew/graph/.env"):
             self.assertIn(needed, ignore)
 
 
@@ -170,7 +170,7 @@ class FindingThePassword(unittest.TestCase):
         fake_neo = mock.MagicMock()
         with mock.patch.dict(sys.modules, {"neo4j": fake_neo}):
             sys.modules.pop("memory", None)
-            sys.path.insert(0, os.path.join(ROOT, "graph"))
+            sys.path.insert(0, os.path.join(ROOT, "crew", "graph"))
             try:
                 import memory
                 with self.assertRaises(SystemExit) as stop:

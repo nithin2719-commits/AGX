@@ -32,10 +32,10 @@ class CrewRun(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="agx-crew-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.app, self.proj, self.bin = (os.path.join(self.tmp, d) for d in ("app", "demo", "bin"))
-        for d in (self.app, self.bin, os.path.join(self.proj, ".agent-team")):
+        for d in (os.path.join(self.app, "crew"), self.bin, os.path.join(self.proj, ".agent-team")):
             os.makedirs(d)
         for f in ("run.sh", "permissions.sh"):
-            shutil.copy(os.path.join(ROOT, f), self.app)
+            shutil.copy(os.path.join(ROOT, "crew", f), os.path.join(self.app, "crew"))
         self.write(os.path.join(self.app, "config.env"), f'LOGDIR="{self.tmp}/logs"\n')
         self.write(os.path.join(self.app, "settings.json"), '{\n  "model_claude": "opus",\n  "model_agy": "old-name"\n}\n')
         for name in ("claude", "agy"):
@@ -58,7 +58,7 @@ class CrewRun(unittest.TestCase):
     def run_agent(self, agent, fake="", **env):
         """The agent's status afterwards, and how often it was really started."""
         log = os.path.join(self.tmp, f"calls-{time.time_ns()}")
-        r = subprocess.run(["bash", os.path.join(self.app, "run.sh"), agent, self.proj], capture_output=True, text=True, timeout=60,
+        r = subprocess.run(["bash", os.path.join(self.app, "crew", "run.sh"), agent, self.proj], capture_output=True, text=True, timeout=60,
                            env=dict({k: v for k, v in os.environ.items() if not k.startswith("AGX_")}, PATH=self.bin + os.pathsep + os.environ["PATH"], FAKE=fake, FAKE_LOG=log,
                                     AGX_STATE_DIR=os.path.join(self.tmp, "state"), HOME=self.tmp, **env))
         self.assertEqual(r.returncode, 0, r.stderr)

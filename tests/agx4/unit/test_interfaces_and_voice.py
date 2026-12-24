@@ -78,12 +78,12 @@ class TestInterfacesAndVoice(unittest.TestCase):
     def test_cli_version_and_diagnose(self):
         repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
         env = dict(os.environ, AGX_STATE_DIR=os.path.join(repo, "state"))
-        pv = subprocess.run([sys.executable, "agx.py", "--version"], cwd=repo, capture_output=True, text=True, env=env, timeout=10)
+        pv = subprocess.run([sys.executable, "src/agx.py", "--version"], cwd=repo, capture_output=True, text=True, env=env, timeout=10)
         self.assertEqual(pv.returncode, 0)
         import agx_env
         self.assertIn(agx_env.VERSION, pv.stdout)
 
-        pd = subprocess.run([sys.executable, "agx.py", "diagnose"], cwd=repo, capture_output=True, text=True, env=env, timeout=15)
+        pd = subprocess.run([sys.executable, "src/agx.py", "diagnose"], cwd=repo, capture_output=True, text=True, env=env, timeout=15)
         self.assertEqual(pd.returncode, 0, pd.stderr)
         diag = json.loads(pd.stdout)
         self.assertEqual(diag["version"], agx_env.VERSION)

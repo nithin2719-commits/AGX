@@ -123,7 +123,7 @@ class TestOfflineNetworkBoundary(unittest.TestCase):
             "except urllib.error.URLError as e:\n"
             "    print('BLOCKED' if isinstance(e.reason, OfflineNetworkBlocked) else 'OTHER:' + repr(e.reason))\n"
         )
-        env = dict(os.environ, AGX_OFFLINE="1", PYTHONPATH=REPO)
+        env = dict(os.environ, AGX_OFFLINE="1", PYTHONPATH=os.path.join(REPO, "src"))
         t0 = time.monotonic()
         out = subprocess.run([sys.executable, "-c", code], cwd=REPO, env=env, capture_output=True,
                              text=True, timeout=60)
@@ -429,10 +429,10 @@ class TestCentralAuthorizationCallers(unittest.TestCase):
         }
         found = set()
         pat = re.compile(r"agent\.(?:run_command|run_code)\([^\n]*\)")
-        for fn in sorted(os.listdir(REPO)):
+        for fn in sorted(os.listdir(os.path.join(REPO, "src"))):
             if not fn.endswith(".py") or fn == "agent.py":
                 continue
-            with open(os.path.join(REPO, fn), encoding="utf-8") as f:
+            with open(os.path.join(REPO, "src", fn), encoding="utf-8") as f:
                 for line in f:
                     for m in pat.finditer(line):
                         found.add((fn, m.group(0)))
@@ -563,7 +563,7 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
             got = agent.run_tool("read_spill_slice", {"path": sp["spill_path"], "offset": 10, "limit": 200})
             self.assertTrue(got["ok"])
             self.assertEqual(len(got["text"]), 200)
-            outside = os.path.join(REPO, "agent.py")
+            outside = os.path.join(REPO, "src", "agent.py")
             denied = agent.run_tool("read_spill_slice", {"path": outside})
             self.assertFalse(denied.get("ok"))                              # confined to state/spills
             summ = agent.run_tool("project_summary", {}, cwd=REPO)
@@ -612,7 +612,7 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
 
         def versions(root):
             out = {}
-            for rel, pat in (("agx.py", r'^VERSION = "([^"]*)"$'), ("agx_env/__init__.py", r'^VERSION = "([^"]*)"$'),
+            for rel, pat in (("src/agx.py", r'^VERSION = "([^"]*)"$'), ("src/agx_env/__init__.py", r'^VERSION = "([^"]*)"$'),
                              ("pyproject.toml", r'^version = "([^"]*)"$')):
                 with open(os.path.join(root, rel), encoding="utf-8") as f:
                     out[rel] = re.search(pat, f.read(), re.M).group(1)
@@ -620,7 +620,7 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
 
         now = versions(REPO)
         self.assertEqual(len(set(now.values())), 1, now)
-        self.assertEqual(now["agx_env/__init__.py"], agx_env.VERSION)
+        self.assertEqual(now["src/agx_env/__init__.py"], agx_env.VERSION)
 
         spec = importlib.util.spec_from_file_location("bump_version", os.path.join(REPO, "scripts", "bump_version.py"))
         bv = importlib.util.module_from_spec(spec)
@@ -652,7 +652,7 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
                 "else:\n"
                 "    print('CREWAI-INSTALLED')\n")
         out = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True, timeout=60,
-                             env=dict(os.environ, PYTHONPATH=REPO))
+                             env=dict(os.environ, PYTHONPATH=os.path.join(REPO, "src")))
         self.assertEqual(out.returncode, 0, out.stderr[-800:])
         self.assertIn(out.stdout.strip(), ("CLEAR-ERROR", "CREWAI-INSTALLED"))
 
@@ -666,8 +666,8 @@ class TestLowSeverityAndPackagingFixes(unittest.TestCase):
         with open(os.path.join(REPO, "pyproject.toml"), "rb") as fh:
             st = tomllib.load(fh)["tool"]["setuptools"]
         on_disk = sorted(
-            os.path.relpath(root, REPO).replace(os.sep, ".")
-            for root, _dirs, files in os.walk(os.path.join(REPO, "agx_env"))
+            os.path.relpath(root, os.path.join(REPO, "src")).replace(os.sep, ".")
+            for root, _dirs, files in os.walk(os.path.join(REPO, "src", "agx_env"))
             if "__init__.py" in files and "__pycache__" not in root)
         self.assertEqual(sorted(st["packages"]), sorted(on_disk + ["agx_env.web", "ctfkit"]),
                          "a new agx_env subpackage must be added to [tool.setuptools] packages")

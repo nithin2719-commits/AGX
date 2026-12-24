@@ -322,7 +322,7 @@ ALIASES = {
 - **Weight sharing**: Aliases point to the underlying weights of an installed base model (`FROM <base>`) and increase the context window parameter (`PARAMETER num_ctx <ctx>`) to 32,768 or 16,384 tokens without duplicating disk space.
 - **Worker compatibility (`agent: True`)**: Only aliases flagged with `agent: True` are exposed to autonomous coding agents (such as the `opencode` worker). A 7B parameter model cannot reliably follow complex tool protocols and will loop until timeout.
 - **Safety filtering (`OLLAMA_DENY`)**: AGX inspects local model tags and denies models matching `wormgpt|abliterat|uncen|whiterabbit|notmythos`. Autonomous workers operate with shell access, so they are restricted to mainstream models.
-- **Setup command**: Running `python3 providers.py ollama-setup` inspects installed Ollama models, matches them against the candidate bases in `ALIASES`, and creates the aliases via Ollama's `/api/create` endpoint or the `ollama create` CLI.
+- **Setup command**: Running `python3 src/providers.py ollama-setup` inspects installed Ollama models, matches them against the candidate bases in `ALIASES`, and creates the aliases via Ollama's `/api/create` endpoint or the `ollama create` CLI.
 
 ---
 

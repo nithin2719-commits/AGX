@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent Team dashboard — plans, meetings, tasks and logs
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/agent-team
+ExecStart=%h/agent-team/.venv/bin/python %h/agent-team/src/dashboard.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
