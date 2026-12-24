@@ -19,6 +19,7 @@ Exit status 0 only when every check passes. Never touches port 8765 or the real 
 
 from __future__ import annotations
 
+import hashlib
 import argparse
 import glob
 import json
@@ -36,6 +37,15 @@ import urllib.request
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 UI_FILES = ("index.html", "login.html", "app.css", "app.js")
 RESULTS: list[dict] = []
+
+
+def ui_build():
+    """The name dashboard.py gives the web app's files, so an open page notices an update."""
+    h = hashlib.sha256()
+    for name in ("index.html", "app.js", "app.css"):
+        with open(os.path.join(REPO, "web", name), "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()[:12]
 
 
 def check(name: str, ok: bool, detail: str = "") -> bool:
@@ -144,7 +154,7 @@ def run_artifact(label: str, artifact: str, python: str, work: str) -> None:
         check(f"{label}: /api/health", status == 200, f"HTTP {status}")
         status, ctype, body = fetch(base + "/")
         version = re.search(r'^VERSION = "([^"]+)"', open(os.path.join(REPO, "src", "agx_env", "__init__.py"), encoding="utf-8").read(), re.M).group(1)
-        src = open(os.path.join(REPO, "web", "index.html"), encoding="utf-8").read().replace("__AGX_VERSION__", version)
+        src = open(os.path.join(REPO, "web", "index.html"), encoding="utf-8").read().replace("__AGX_VERSION__", version).replace("__AGX_BUILD__", ui_build())
         pattern = "^" + "[A-Za-z0-9_-]+".join(re.escape(part) for part in src.split("__AGX_TOKEN__")).replace("__AGX_WHO__", '[^"<>]*') + "$"
         check(f"{label}: GET / serves web/index.html (token and version filled in)",
               status == 200 and "text/html" in ctype and re.match(pattern, body.decode("utf-8"), re.S) is not None,
