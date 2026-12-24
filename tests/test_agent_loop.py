@@ -3,6 +3,7 @@ long work, runs things in the background, and can be taken back to an earlier me
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -197,6 +198,35 @@ class Folder(Case):
             self.assertIn(code, agent.project_brief("p"))
             agent.delete_project("p")
         self.assertTrue(os.path.exists(os.path.join(code, "a.py")))
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class Repository(Case):
+    def git(self, *words):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *words], cwd=self.tmp, check=True, capture_output=True)
+
+    def test_it_knows_the_branch_and_what_is_changed(self):
+        self.assertEqual(agent._git_line(self.tmp), "")
+        self.git("init", "-q", "-b", "fix")
+        self.put("a.txt", "one")
+        self.assertIn("a.txt", agent._git_line(self.tmp))
+        self.git("add", "a.txt")
+        self.git("commit", "-qm", "x")
+        self.assertIn("nothing uncommitted", agent._git_line(self.tmp))
+        self.assertIn("fix", agent._git_line(self.tmp))
+
+    def test_a_repository_cannot_run_its_programs_by_being_looked_at(self):
+        trap = os.path.join(self.tmp, "ran")
+        for name in ("filter.x.clean", "core.fsmonitor"):
+            shutil.rmtree(os.path.join(self.tmp, ".git"), ignore_errors=True)
+            self.git("init", "-q")
+            self.put(".gitattributes", "* filter=x\n")
+            self.put("a.txt", "one")
+            self.git("add", "a.txt")
+            self.git("config", name, f"touch '{trap}'; cat")
+            self.put("a.txt", "two")
+            self.assertEqual(agent._git_line(self.tmp), "", name)
+            self.assertFalse(os.path.exists(trap), name)
 
 
 class LongWork(Case):

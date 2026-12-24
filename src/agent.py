@@ -3317,10 +3317,16 @@ def brief_note(brief):
 
 
 def _git_line(cwd):
-    """Branch and changed files of the working folder, or ""."""
+    """Branch and changed files of the working folder, or "". Nobody asked for this one, so it must not run anything: a repository's
+    own settings can name programs that `git status` starts (filters, a file watcher). One that has such settings is left alone."""
+    def git(*words):
+        return subprocess.run(["git", "-c", "core.fsmonitor=false", *words], cwd=cwd or os.getcwd(), capture_output=True, text=True, timeout=2,
+                              stdin=subprocess.DEVNULL, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
     try:
-        r = subprocess.run(["git", "status", "--porcelain=v1", "-b", "--untracked-files=normal"], cwd=cwd or os.getcwd(), capture_output=True, text=True, timeout=2,
-                           stdin=subprocess.DEVNULL, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+        own = git("config", "--show-scope", "--get-regexp", r"^(filter\..*|core\.(fsmonitor|worktree))$")
+        if own.returncode > 1 or any(line.split("\t", 1)[0] in ("local", "worktree") for line in own.stdout.splitlines()):
+            return ""
+        r = git("status", "--porcelain=v1", "-b", "--untracked-files=normal", "--ignore-submodules=all")
     except (OSError, subprocess.SubprocessError):
         return ""
     lines = r.stdout.splitlines() if r.returncode == 0 else []
