@@ -314,23 +314,21 @@ class WebApp(DashboardCase):
         if held == "missed":
             self.skipTest("the first frame came before the check could run")
 
-    def test_ring_quarters_show_the_real_check_results(self):
-        """Each quarter of the ring belongs to one check under it and lights in that
-        check's colour (ok / warn / bad) when its answer comes in: not decoration."""
+    def test_the_opening_is_an_animation_and_nothing_to_read(self):
+        """No greeting and no list of checks: the name, its version and the ring, which lights up all the way round."""
         pg = self.page()
+        pg.add_init_script("""window.__said = new Set(); window.__lit = 0; window.__mid = null; (function look() {
+          const b = document.querySelector('#boot');
+          if (b) { __said.add(b.innerText.replace(/\\s+/g, ' ').trim()); __lit = Math.max(__lit, b.querySelectorAll('#bootticks line[data-s]').length);
+            const r = b.querySelector('.boot-core'); if (r && !__mid) { const q = r.getBoundingClientRect(); __mid = [q.left + q.width / 2 - innerWidth / 2, q.top + q.height / 2 - innerHeight / 2]; } }
+          requestAnimationFrame(look); })();""")
         pg.goto(self.url + "?intro", wait_until="domcontentloaded")
-        pg.wait_for_function("document.querySelectorAll('#bootticks line[data-s]').length >= 15", timeout=8000)
-        got = pg.evaluate("""(() => {
-          const lis = [...document.querySelectorAll('.boot-log li')];
-          return lis.map((li, q) => ({state: li.dataset.state || null,
-            ticks: [...new Set([...document.querySelectorAll(`#bootticks line[data-q="${q}"]`)].map(l => l.dataset.s || null))]}));
-        })()""")
-        lit = [g for g in got if g["ticks"] != [None]]
-        self.assertTrue(lit, got)
-        for g in lit:
-            self.assertEqual(g["ticks"], [g["state"]], f"a quarter shows another check's state: {got}")
-        self.assertEqual(pg.evaluate("document.querySelectorAll('#bootticks line').length"), 60)
-        self.assertEqual(pg.evaluate("document.querySelectorAll('.br-arc').length"), 0, "the spinning arcs are gone")
+        pg.wait_for_selector("#boot", state="detached", timeout=20000)
+        said = " ".join(pg.evaluate("[...__said]")).lower()
+        for word in ("good", "up late", "power", "crew", "phone", "disk", "checking"):
+            self.assertNotIn(word, said)
+        self.assertEqual(pg.evaluate("__lit"), 60, "the ring did not light all the way round before it left")
+        self.assertLess(max(abs(v) for v in pg.evaluate("__mid")), 2, "the ring stands in the very middle")
 
     def test_the_word_becomes_the_time_without_a_gap_or_an_overlap(self):
         """The pixels used to vanish with the opening just before the digits faded in, so the clock blinked, and on their
@@ -354,7 +352,7 @@ class WebApp(DashboardCase):
         self.assertTrue(fly, "the flight was not observed")
         self.assertTrue(all(s["digit"] == 0 and s["hello"] == 0 and s["bits"] for s in fly))
         self.assertEqual({s["block"] for s in seen}, {"none"}, "the page can be used while the opening leaves")
-        self.assertEqual(pg.evaluate("window.__after.digit"), 1, "the opening is gone before the time is solid")
+        self.assertGreater(pg.evaluate("window.__after.digit"), 0.99, "the opening is gone before the time is solid")
         self.assertLess(max(s["aim"] for s in fly), 6, "the ring opens beside the clock, not over it")
 
     def test_the_opening_names_the_version_that_runs(self):

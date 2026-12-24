@@ -1,4 +1,4 @@
-"""The name AGX greets you by: set under Settings, there at once in the greeting, and in the very next opening."""
+"""The name AGX greets you by: set under Settings, there at once in the greeting, and when the page is opened again."""
 import os
 import re
 import sys
@@ -13,13 +13,9 @@ from webharness import NO_BROWSER, DashboardCase
 @unittest.skipIf(NO_BROWSER, "needs Playwright and Chromium")
 class Name(DashboardCase):
     def says(self, pg):
-        """What the opening's greeting ends up saying."""
-        pg.add_init_script("""window.__hi = ''; setInterval(() => { const h = document.querySelector('#boothi'); if (h && h.textContent) window.__hi = h.textContent; }, 20);""")
-        pg.goto(self.url + "?intro", wait_until="domcontentloaded")
-        planned = pg.evaluate("BOOT.hi")
-        pg.wait_for_selector("#boot", state="detached", timeout=20000)
-        self.assertEqual(pg.evaluate("__hi"), planned)
-        return planned
+        """The greeting of a page that has just been opened."""
+        self.opened(pg)
+        return pg.text_content("#greeth")
 
     def test_set_it_and_see_it_everywhere(self):
         pg = self.page()

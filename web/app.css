@@ -662,14 +662,14 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
    session gets the short cut; reduced motion only fades.
      0.00  HUD corners lock on, a dot grid glows up, pixel dust drifts out
            of the middle (app.js draws the dust and pixels on #bootfx)
-     0.20  pixels fly in from everywhere and land on the real glyphs of AGX
-           while a ring of 60 ticks closes round them, like the home gauges
-     1.05  .lock: the word flashes into crisp type with a streak of light
-           across the screen, then a light passes over the letters
-     1.25  hello, and the system check reads out, its real values decoding in
-     exit  the letters shatter, the dust jumps to warp, the ring flies open
-           and the black breaks into pixels from the middle out, while the
-           wallpaper and the tiles come in
+     0.10  pixels spiral in from everywhere and land on the real glyphs of AGX
+           while a ring of 60 ticks winds closed round them
+     0.95  .lock: the word flashes into crisp type, the ring takes the hit and a
+           wave runs out through the dot lattice, block by block
+     1.05  the ring lights quarter by quarter, each sending a pulse down its wires
+     exit  the letters break into pixels that fly to the clock and become the
+           time, while the black opens from the middle out
+   No words but the name and the version: it is an animation, not a report.
    Without the canvas (or with reduced motion) the letters lock in out of a
    blur on their own, as below. */
 .boot{--px:26px;--S:clamp(196px,36vmin,300px);position:fixed;inset:0;z-index:100;display:grid;place-items:center;
@@ -679,8 +679,8 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
 .boot.out{opacity:0;visibility:hidden}
 .boot:not(.leave){animation:bootsafe 0s 7s forwards}          /* lifts itself if app.js never runs */
 .boot.go:not(.leave){animation:none}         /* app.js is running: it lifts the opening itself */
-/* Nothing in the opening moves until its first frame is on screen (app.js adds .go), so the ring,
-   the letters and the readout keep time with the canvas particles even when the first paint is slow */
+/* Nothing in the opening moves until its first frame is on screen (app.js adds .go), so the ring
+   and the letters keep time with the canvas particles even when the first paint is slow */
 .boot:not(.go)::before,.boot:not(.go) *,.boot:not(.go) *::before,.boot:not(.go) *::after{animation-play-state:paused!important}
 /* The glass app under the opening isn't painted until the opening starts to leave (it is covered,
    and its blur and live gauges cost every frame). Shown at 7 s anyway if app.js never runs */
@@ -698,10 +698,8 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
 .boot.px::before{display:none}
 .boot-px{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 
-/* the ring: an instrument, not decoration. One hairline closes round the word, then 60 ticks
-   light in one sweep and wait, dim. Each quarter belongs to one of the four checks under it
-   (power, crew, phone, disk, clockwise from twelve) and lights in that check's colour when its
-   real answer comes in, so the ring fills as this computer reports in */
+/* the ring: one hairline closes round the word, 60 ticks wind into place in one sweep and wait,
+   dim, until the word has locked; then they light clockwise, a quarter at a time (app.js, bootLight) */
 .boot-core{position:relative;width:var(--S);aspect-ratio:1;display:grid;place-items:center}
 .boot-core::before{content:"";position:absolute;inset:-32%;border-radius:50%;pointer-events:none;opacity:0;
   background:radial-gradient(closest-side,color-mix(in oklab,var(--acc) 14%,transparent),transparent);
@@ -710,13 +708,13 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
 .br-out{stroke:var(--acc-3);stroke-width:.45;stroke-opacity:.2;opacity:0;animation:bfadein .9s .45s forwards}
 .br-orbit{stroke:var(--acc-3);stroke-width:.6;stroke-opacity:.45;stroke-dasharray:100;stroke-dashoffset:100;
   transform:rotate(-90deg);animation:bdraw .9s .1s cubic-bezier(.65,0,.25,1) forwards}
+.br-ticks{animation:bwind 1.15s .1s cubic-bezier(.16,.8,.2,1) both}
+@keyframes bwind{from{transform:rotate(-150deg)}}
 .br-ticks line{--bc:var(--acc);stroke:var(--acc-3);stroke-width:1.3;stroke-linecap:round;opacity:0;
   animation:btick .55s calc(.12s + var(--i) * 10ms) var(--ease-out) forwards}
 .br-ticks line.mj{stroke-width:2.1}
 .br-ticks line[data-s]{stroke:var(--bc);filter:drop-shadow(0 0 1.5px var(--bc));
   animation:btickon .45s calc(var(--j) * 16ms) var(--ease-out) both}
-.br-ticks line[data-s="warn"]{--bc:var(--warn)}
-.br-ticks line[data-s="bad"]{--bc:var(--bad)}
 @keyframes btick{0%{opacity:0}35%{opacity:.95}100%{opacity:.2}}
 @keyframes btickon{from{opacity:.2}to{opacity:1}}
 
@@ -736,33 +734,6 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
   color:color-mix(in srgb,var(--acc-3) 80%,transparent);transition:opacity var(--dur-2)}
 .boot.leave .boot-ver,.boot.quick .boot-ver{opacity:0}
 
-/* hello and the check, under the ring */
-.boot-info{position:absolute;left:0;right:0;top:calc(50% + var(--S) / 2 + 30px);display:grid;justify-items:center;gap:26px;
-  padding:0 20px}
-.boot-hi{min-height:15px;margin:0;font:500 var(--fs-sm)/1 var(--code);letter-spacing:.14em;color:var(--fg-2)}
-.boot-hi:not(:empty)::after{content:"";display:inline-block;width:.55em;height:1.1em;margin-left:.35em;vertical-align:-.2em;
-  background:var(--acc);animation:bcaret 1s steps(1) infinite}
-.boot-log{list-style:none;margin:0;padding:0;width:min(calc(var(--S) * 2.3),100%);display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
-  gap:18px;font:500 var(--fs-xs)/1.2 var(--code)}
-.boot-log li{--bc:var(--acc);position:relative;display:grid;gap:7px;min-width:0;padding-top:11px;opacity:0;transform:translateY(6px);
-  animation:blog .5s var(--ease-out) forwards}
-.boot-log li:nth-child(1){animation-delay:1.25s}
-.boot-log li:nth-child(2){animation-delay:1.32s}
-.boot-log li:nth-child(3){animation-delay:1.39s}
-.boot-log li:nth-child(4){animation-delay:1.46s}
-.boot-log li::before{content:"";position:absolute;left:0;right:0;top:0;height:2px;border-radius:var(--r-xs);
-  background:linear-gradient(90deg,transparent,var(--acc-3) 50%,transparent) 0 0/40% 100% no-repeat,rgb(255 255 255 / .08);
-  animation:bscan 1.3s linear infinite}
-.boot-log li[data-state]::before{animation:bset .5s var(--ease-out) both;transform-origin:left;
-  background:var(--bc);box-shadow:0 0 8px color-mix(in oklab,var(--bc) 55%,transparent)}
-.boot-log li[data-state="warn"]{--bc:var(--warn)}
-.boot-log li[data-state="bad"]{--bc:var(--bad)}
-.boot-log span{font:500 var(--fs-xs)/1 var(--text);color:var(--dim);letter-spacing:.02em}
-.boot-log b{font-weight:500;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.boot-log li[data-state] b{color:var(--fg)}
-.boot-log li[data-state="warn"] b{color:var(--warn)}
-.boot-log li[data-state="bad"] b{color:var(--bad)}
-
 /* the lock: one soft line of light through the word, no wider than the ring, and a bloom */
 .boot-flare{position:absolute;left:50%;top:50%;width:calc(var(--S) * 1.9);height:1px;margin:-.5px 0 0 calc(var(--S) * -.95);
   pointer-events:none;opacity:0;transform:scaleX(0);
@@ -773,6 +744,8 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
   background:radial-gradient(closest-side,rgb(255 255 255 / .12),color-mix(in oklab,var(--acc) 10%,transparent) 55%,transparent)}
 .boot.fx.lock .boot-flare{animation:bflare 1.1s cubic-bezier(.2,.8,.2,1) forwards}
 @keyframes bflare{0%{opacity:0;transform:scaleX(.05)}15%{opacity:.9}50%{opacity:.5;transform:scaleX(1)}100%{opacity:0;transform:scaleX(1.04)}}
+.boot.fx.lock:not(.leave) .boot-ring{animation:bpunch .75s cubic-bezier(.2,.8,.2,1)}
+@keyframes bpunch{0%{transform:none}16%{transform:scale(1.065)}100%{transform:none}}
 .boot.fx .boot-mark span{animation:none}
 .boot.fx.lock .boot-mark span{animation:block .7s cubic-bezier(.2,.8,.2,1) forwards,bshine 1s .25s cubic-bezier(.45,0,.25,1) forwards}
 .boot.fx.lock .boot-mark span:nth-child(2){animation-delay:0s,.33s}
@@ -796,21 +769,17 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
 .boot.leave .boot-core{animation:bcoreout .8s cubic-bezier(.45,0,.2,1) forwards}
 .boot.leave .boot-mark{animation:bmarkout .3s cubic-bezier(.4,0,1,1) forwards}
 .boot.shatter.leave .boot-mark{animation:none;opacity:0}      /* its pixels stand exactly on it: both would show the word twice */
-.boot.leave .boot-info{transition:opacity var(--dur-3),transform var(--dur-5) var(--ease-out);opacity:0;transform:translateY(12px)}
 @keyframes bfadein{to{opacity:1}}
 @keyframes bdraw{to{stroke-dashoffset:0}}
 @keyframes bbreathe{0%,100%{opacity:1;transform:none}50%{opacity:.75;transform:scale(1.05)}}
 @keyframes bletter{to{opacity:1;transform:none;filter:blur(0) drop-shadow(0 0 calc(var(--S) * .04) color-mix(in oklab,var(--acc) 45%,transparent))}}
 @keyframes bshine{to{background-position:0 0}}
-@keyframes bcaret{50%{opacity:0}}
-@keyframes blog{to{opacity:1;transform:none}}
-@keyframes bscan{from{background-position:-70% 0,0 0}to{background-position:170% 0,0 0}}
-@keyframes bset{from{transform:scaleX(0)}}
 @keyframes bcoreout{0%{transform:none;opacity:1}30%{opacity:1}100%{transform:translate(var(--bx,0),var(--by,0)) scale(1.7);opacity:0}}
 @keyframes bmarkout{to{opacity:0;filter:blur(6px)}}
 
 /* a reload: the short version, just the ring and the word */
-.boot.quick::before,.boot.quick .boot-info{display:none}
+.boot.quick::before{display:none}
+.boot.quick .br-ticks{animation:none}
 .boot.quick .br-ticks line{animation:btickq .3s calc(var(--i) * 3ms) var(--ease-out) forwards}
 @keyframes btickq{to{opacity:.6}}
 .boot.quick .br-orbit{animation-duration:.4s;animation-delay:0s}
@@ -818,11 +787,7 @@ body:has(:is(#view-chat,#view-project,#view-remote):not([hidden])) #toast{top:22
 .boot.quick .boot-core::before{animation-duration:.4s,3.6s;animation-delay:0s,.4s}
 .boot.quick .boot-mark span{animation-duration:.35s,.6s;animation-delay:.08s,.3s}
 
-@media (max-width:700px){
-  .boot{--px:18px}
-  .boot-log{grid-template-columns:repeat(2,minmax(0,1fr));gap:18px 20px;width:min(440px,100%)}
-}
-@media (max-height:540px){.boot-log{display:none}}
+@media (max-width:700px){.boot{--px:18px}}
 
 /* the app arrives once: the opening's pixel iris has already uncovered it, so it only settles in with one short
    fade. No second staged show, no gauges sweeping up from zero, no numbers counting up from 0: after a loading
@@ -2127,12 +2092,8 @@ html[data-look="glass"] *{scrollbar-color:rgb(255 255 255 / .16) transparent}
   body.side-closed .panel{visibility:visible}
 }
 
-/* the opening, with more presence: a bigger ring on big screens and the
-   check reading out close under it */
-.boot{--S:min(clamp(196px,36vmin,360px),76vh)}
-@media (max-height:330px){.boot-info{display:none}}
-.boot-info{top:calc(50% + var(--S) / 2 + 24px);gap:24px}
-.boot-log{width:min(calc(var(--S) * 2.3),100%);gap:22px}
+/* the opening has the screen to itself: a big ring in the very middle */
+.boot{--S:min(clamp(220px,46vmin,480px),76vh)}
 
 /* less on the home: the presets live in the model menu, the deck says what
    the alerts said, and an empty line takes no room */

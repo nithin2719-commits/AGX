@@ -27,10 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a model breaks off in the middle of a reply, the next one finishes the sentence.
 - It knows the branch and the changed files of the folder it works in, says in one line what it is about to do, and reports in a few sentences.
 - Ask mode in the web app asks before a command or an edit and shows it. It refused without a word.
+- **The opening of the web app is an animation and nothing else**: the pixels spiral into AGX, a wave runs out through the grid when the word locks, and the ring lights up all the way round. It no longer waits for the checks.
 - An earlier chat's title is no longer taken for something to do now.
 
 ### Removed
 - The logo in the web app, the browser tab and the README.
+- The greeting and the four checks (power, crew, phone, disk) in the opening of the web app.
 
 ### Security
 - A file AGX has not read is not overwritten.

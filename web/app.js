@@ -15,7 +15,7 @@ const STATE = {working: 'Working', idle: 'Idle', done: 'Done', nocommit: 'No com
 const WIDE = matchMedia('(min-width: 961px)');
 
 let DATA = [], MODELS = {}, SET = {}, CYCLE = null, BUSY = false, TICKING = false, LOADED = false;
-let WHO = (document.querySelector('meta[name="agx-who"]') || {}).content || '';      // the name to greet: the page brings it, so the opening knows it at once
+let WHO = (document.querySelector('meta[name="agx-who"]') || {}).content || '';      // the name to greet: the page brings it, so it is there at once
 if (WHO.startsWith('__AGX')) WHO = '';
 let VIEW = 'chat';           // chat | images | crew | api | proj
 let SEL = null;              // project in the address (#/p/name)
@@ -3005,9 +3005,6 @@ async function phFetch() {
   $('#phonedot').hidden = !lost;
   const g = $('#greetphone');
   if (g) g.hidden = !lost;
-  bootLine('phone', wa.state === 'online' ? 'online' : wa.linked ? (wa.state || 'off') : wa.unlinked_at ? 'unlinked' : 'not set up',
-    wa.state === 'online' || !wa.linked && !wa.unlinked_at ? 'ok' : 'warn');
-  if (j.disk) bootLine('disk', `${gb(j.disk.free)} free`, j.disk.free < 20e9 ? 'bad' : j.disk.pct >= 95 ? 'warn' : 'ok');
   const gd = $('#greetdisk'), dk = j.disk;
   if (gd && dk) {
     gd.hidden = !(dk.free < 20e9 || dk.pct >= 98);       // a big disk at 97% with 30 GB left is fine
@@ -3946,7 +3943,6 @@ async function tick() {
     const ch = $('#chatchrome'); if (ch) ch.hidden = !raw.ext_connected;
     LOADED = true;
     const busy = DATA.reduce((n, p) => n + working(p).length, 0);
-    bootLine('crew', busy ? `${busy} working` : DATA.length ? `idle · ${plural(DATA.length, 'repo')}` : 'no repos yet', 'ok');
     renderSideAgents(); renderSideProjects(); renderBadge(); renderCrew(); renderModels();
     if (VIEW === 'proj') renderDetail();
     syncSweeps();
@@ -4211,12 +4207,6 @@ function powerLine(b) {
     : b.status === 'Full' || b.status === 'Not charging' ? 'plugged in' : (b.status || '').toLowerCase();
   return [`${b.pct}% · ${t}`, b.status === 'Discharging' && b.pct <= 15 ? 'bad' : b.status === 'Discharging' && b.pct <= 30 ? 'warn' : 'ok'];
 }
-function powerShort(b) {                       // for the opening, where a reading has room for a few words
-  if (!b) return 'mains';
-  const m = b.minutes, left = !m ? '' : m < 90 ? `${m} min left` : `${Math.round(m / 60)} h left`;
-  const t = b.status === 'Charging' ? 'charging' : b.status === 'Discharging' ? left : b.status === 'Full' ? 'full' : 'plugged in';
-  return `${b.pct}%${t ? ' · ' + t : ''}`;
-}
 // One quiet line about this computer under the greeting: a reading is tinted only when it needs you,
 // and the whole line opens the Computer page, which has the detail (and the sound and screen controls).
 function statList(d) {
@@ -4272,7 +4262,6 @@ function songRender(m) {
 function hudRender() {
   const d = HUD.d;
   if (!d) return;
-  bootLine('power', powerShort(d.battery), powerLine(d.battery)[1]);
   const box = $('#gauges'), list = statList(d), off = !!WS.project;
   if (box.hidden !== off) box.hidden = off;
   list.forEach(g => {                                  // a refresh that changes nothing writes nothing
@@ -5660,11 +5649,11 @@ DO.liveOrb = () => {
 
 // ---------------------------------------------------------------- the opening
 // Plays once per browser session in full (about 2.5 s), as a short cut on a
-// reload, and only fades with reduced motion. Its readout is a real check: each
-// line fills in as that piece of data arrives. A click or a key skips it.
+// reload, and only fades with reduced motion. An animation and nothing to read:
+// the name, its version, no greeting and no list. A click or a key skips it.
 const BOOT = {t0: Date.now(), min: 2500, quick: false, done: false};
 const STILL = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const FX = {on: false, dust: [], bits: [], wires: [], field: [], lit: {}};      // the opening's particles (fxStart, below)
+const FX = {on: false, dust: [], bits: [], wires: [], field: [], cells: [], lit: {}};      // the opening's particles (fxStart, below)
 (function bootStart() {
   const b = $('#boot');
   if (!b) return;
@@ -5672,17 +5661,11 @@ const FX = {on: false, dust: [], bits: [], wires: [], field: [], lit: {}};      
   try { seen = sessionStorage.getItem('agx.opened') === '1'; sessionStorage.setItem('agx.opened', '1'); } catch (e) { /* private window */ }
   if (/[?&]intro\b/.test(location.search)) seen = false;          // ?intro plays it in full again
   if (seen) { BOOT.quick = true; BOOT.min = 650; b.classList.add('quick'); }
-  else {
-    const h = new Date().getHours();
-    const hi = (h < 5 ? 'up late' : h < 12 ? 'good morning' : h < 17 ? 'good afternoon' : 'good evening') + (WHO ? ', ' + WHO : '');
-    BOOT.hi = hi;
-  }
   if (STILL) BOOT.min = 300;
   const ver = $('#bootver').dataset.v;
   BOOT.ver = /^\d/.test(ver) ? ver : '';                          // an older AGX leaves the placeholder: say nothing then
   if (STILL) $('#bootver').textContent = BOOT.ver;
-  // the ring: 60 ticks, a longer one every five, like a dial; a quarter each
-  // for the four checks, clockwise from twelve
+  // the ring: 60 ticks, a longer one every five, like a dial, in quarters that light one after the other
   $('#bootticks').innerHTML = Array.from({length: 60}, (_, i) =>
     `<line${i % 5 ? '' : ' class="mj"'} data-q="${i / 15 | 0}" x1="0" y1="${i % 5 ? -88 : -84}" x2="0" y2="-96" transform="rotate(${i * 6})" style="--i:${i};--j:${i % 15}"/>`).join('');
   b.addEventListener('click', bootLeave);
@@ -5697,7 +5680,7 @@ function bootGo(b, seen) {
   BOOT.t0 = Date.now();
   b.classList.add('go');                     // also switches off the CSS 7 s fail-safe (for when app.js never runs)
   fxStart(!seen);
-  if (!BOOT.fx && BOOT.hi) setTimeout(() => { decode($('#boothi'), BOOT.hi); if (!STILL) decode($('#bootver'), BOOT.ver); }, 950);
+  if (!BOOT.fx && !seen && !STILL) setTimeout(() => { decode($('#bootver'), BOOT.ver); bootLight(); }, 950);
   setTimeout(bootLeave, 4800);               // never hold the page hostage (counted from the first frame)
 }
 const GLYPHS = '▚▞▘▝▖▗▙▟01';
@@ -5711,32 +5694,20 @@ function decode(el, text) {
     if (k >= text.length) { clearInterval(el._t); el.textContent = text; }
   }, 22);
 }
-function bootLine(k, text, state) {
-  const li = BOOT.done ? null : $(`.boot-log li[data-k="${k}"]`);
-  if (!li || li.dataset.v === text) return;
-  li.dataset.v = text;
-  li.dataset.state = state || 'ok';
-  decode($('b', li), text);
-  bootQuarter(li, state || 'ok');
-}
-// A check's answer lights its quarter of the ring, in its colour, once the ring's first sweep has
-// passed (1.3 s from the first frame), so the ring fills in order as the answers come in.
-function bootQuarter(li, state) {
-  const q = $$('.boot-log li').indexOf(li);
-  if (q < 0) return;
-  const wait = BOOT.go ? Math.max(0, 1300 - (Date.now() - BOOT.t0)) : 1300;
-  setTimeout(() => {
+// Once the word has locked, the ring lights clockwise from twelve, a quarter at a time.
+function bootLight() {
+  for (let q = 0; q < 4; q++) setTimeout(() => {
     if (BOOT.done) return;
-    $$(`#bootticks line[data-q="${q}"]`).forEach(l => { l.dataset.s = state; });
-    FX.lit[q] = {at: performance.now(), state};               // and sends a pulse down that quarter's wires
-  }, wait);
+    $$(`#bootticks line[data-q="${q}"]`).forEach(l => { l.dataset.s = 'on'; });
+    FX.lit[q] = performance.now();                            // and sends a pulse down that quarter's wires
+  }, 90 + q * 150);
 }
 function bootDone() {                        // the first data is in: leave once the opening has played
-  if (BOOT.waiting || BOOT.done) return;      // and its readout is complete (3.8 s at the most)
+  if (BOOT.waiting || BOOT.done) return;      // to its end, also when the word locked late (3.8 s at the most)
   BOOT.waiting = true;
   (function wait() {
-    const t = Date.now() - BOOT.t0, full = $$('.boot-log li').every(li => li.dataset.v);
-    if (BOOT.go && t >= BOOT.min && (full || BOOT.quick || t >= 3800)) bootLeave(); else setTimeout(wait, 120);
+    const t = Date.now() - BOOT.t0, played = !BOOT.fx || FX.lockAt && performance.now() - FX.lockAt >= 1500;
+    if (BOOT.go && t >= BOOT.min && (played || t >= 3800)) bootLeave(); else setTimeout(wait, 60);
   })();
 }
 function bootLeave() {
@@ -5849,7 +5820,7 @@ function fxStart(assemble) {
   Object.assign(FX, {on: true, ctx, t0: performance.now(), last: 0, leave: 0, tones: fxTones(ctx)});
   const r = fxFit(cv);
   FX.dust = Array.from({length: FX.W < 700 ? 36 : 72}, () => fxMote(Math.random() * 1.2));
-  if (assemble) { fxWires(r); fxField(r); }
+  if (assemble) { fxWires(r); fxField(r); fxCells(); }
   addEventListener('resize', fxResize);
   requestAnimationFrame(fxFrame);
   if (!assemble) return;
@@ -5866,7 +5837,8 @@ function fxStart(assemble) {
       if (BOOT.done) return;
       b.classList.add('lock');
       FX.lockAt = performance.now();
-      setTimeout(() => { decode($('#bootver'), BOOT.ver); decode($('#boothi'), BOOT.hi || ''); }, 260);
+      bootLight();
+      setTimeout(() => decode($('#bootver'), BOOT.ver), 260);
     }, Math.max(0, lock));
   });
 }
@@ -5893,23 +5865,23 @@ function fxResize() {
       for (const k of ['y0', 'my', 'ty']) p[k] += dy;
       if (to) { [p.ex, p.ey] = to.pts[i * 7919 % to.pts.length]; p.z1 = to.g; }
     });
-    FX.wires = []; FX.field = []; FX.dust = [];
+    FX.wires = []; FX.field = []; FX.dust = []; FX.cells = [];
     return;
   }
   FX.dust = FX.dust.map(() => fxMote(t + Math.random() * 0.8));
   if (FX.wires.length) {
     const at = FX.wires.map(w => w.t);
-    fxWires(core); fxField(core);
+    fxWires(core); fxField(core); fxCells();
     FX.wires.forEach((w, i) => { w.t = at[i] ?? t; });
   }
   const g = FX.bits.length && fxSample();
   if (g) fxBits(g, FX.bitsAt);
 }
 // The wiring: traces that leave the ring along the lattice, like tracks on a circuit board, a quarter of them for each
-// check. They grow out dim; when that check's real answer lands, a pulse runs down them in its colour and they stay lit.
+// quarter of the ring. They grow out dim; when their quarter lights, a pulse runs down them in its colour and they stay lit.
 function fxTint() {
   const v = k => fxHex(FX.ctx, `var(${k})`, '#ffffff');
-  FX.tint = {ok: v('--acc'), warn: v('--warn'), bad: v('--bad'), hot: v('--hot'), cool: v('--cool')};
+  FX.tint = {hot: v('--hot'), cool: v('--cool')};
 }
 function fxWires(core) {
   const ring = core.width * 0.505, B = FX.B, small = FX.W < 700, n = small ? 3 : 6;
@@ -5947,7 +5919,7 @@ function fxDrawWires(ctx, now, t, fade) {
   for (const w of FX.wires) {
     const grown = out((t - w.t) / 0.8) * w.len;
     if (grown <= 1) continue;
-    const lit = FX.lit[w.q], c = lit ? (lit.state === 'ok' ? FX.tint[w.q < 2 ? 'cool' : 'hot'] : FX.tint[lit.state]) || FX.tint.ok : FX.tones[1], age = lit ? (now - lit.at) / 1000 : 0;
+    const lit = FX.lit[w.q], c = lit ? FX.tint[w.q < 2 ? 'cool' : 'hot'] : FX.tones[1], age = lit ? (now - lit) / 1000 : 0;
     const reach = lit ? out(age / 0.7) * grown : 0;
     ctx.strokeStyle = FX.tones[1]; ctx.globalAlpha = 0.13 * fade;
     ctx.beginPath(); fxAlong(ctx, w, reach, grown); ctx.stroke();
@@ -5971,13 +5943,12 @@ function fxField(core) {
   cv.width = Math.ceil(B * FIELD.length * d); cv.height = Math.ceil(B * 2 * d);
   const x = cv.getContext('2d');
   x.scale(d, d); x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.font = `500 ${z}px ${getComputedStyle($('.boot-log')).fontFamily}`;
+  x.font = `500 ${z}px ${getComputedStyle($('#bootver')).fontFamily}`;
   [FX.tones[0], FX.tones[1]].forEach((c, row) => { x.fillStyle = c; [...FIELD].forEach((ch, i) => x.fillText(ch, i * B + B / 2, row * B + B / 2)); });
-  const info = $('.boot-info').getBoundingClientRect(), log = $('.boot-log').getBoundingClientRect(), ring = core.width * 0.58, cells = [];
+  const ring = core.width * 0.58, cells = [];
   for (let gy = B / 2; gy < FX.H; gy += B) for (let gx = B / 2; gx < FX.W; gx += B) {
     const dx = gx - FX.cx, dy = gy - FX.cy, r = Math.hypot(dx, dy);
     if (r < ring || Math.random() > 0.42) continue;
-    if (gx > log.left - B && gx < log.right + B && gy > info.top - B && gy < info.bottom + B) continue;      // not behind the readout
     if ((gy < B * 2.4 || gy > FX.H - B * 2.4) && (gx < 220 || gx > FX.W - 220)) continue;                    // nor the corners
     cells.push({x: gx, y: gy, a: (Math.atan2(dy, dx) / (Math.PI * 2) + 1.25) % 1, f: Math.max(0, 1 - r / (FX.far * 1.02)) ** 0.8,
       i: Math.random() * FIELD.length | 0, row: Math.random() < 0.75 ? 0 : 1, turn: -1});
@@ -6003,6 +5974,29 @@ function fxDrawField(ctx, t, fade) {
   g.addColorStop(0, FX.tones[1]); g.addColorStop(1, 'transparent');
   ctx.strokeStyle = g; ctx.globalAlpha = 0.22 * fade * Math.min(1, turn * 4);
   ctx.beginPath(); ctx.moveTo(FX.cx + Math.cos(a) * r0, FX.cy + Math.sin(a) * r0); ctx.lineTo(FX.cx + Math.cos(a) * r1, FX.cy + Math.sin(a) * r1); ctx.stroke();
+}
+// The wave: when the word locks, the hit runs out through the lattice. Every block it reaches swells and is gone again,
+// white at the front and in its side's colour behind it.
+function fxCells() {
+  const B = FX.B;
+  FX.cells = [];
+  for (let y = B / 2; y < FX.H + B; y += B) for (let x = B / 2; x < FX.W + B; x += B) {
+    const r = Math.hypot(x - FX.cx, y - FX.cy);
+    if (r > FX.hole * 0.9) FX.cells.push({x, y, r: r + (Math.random() - 0.5) * B * 1.6, o: 0.45 + Math.random() * 0.55});
+  }
+}
+function fxDrawWave(ctx, now, fade) {
+  const k = FX.lockAt ? (now - FX.lockAt) / 1050 : 0;
+  if (k <= 0 || k >= 1) return;
+  const B = FX.B, tail = B * 6, R = FX.hole * 0.9 + (1 - (1 - k) ** 2) * (FX.far + tail), out = (1 - k) ** 0.8 * fade;
+  for (const c of FX.cells) {
+    const d = (R - c.r) / tail;                // 0 at the front, 1 where the tail ends
+    if (d <= 0 || d >= 1) continue;
+    const up = Math.min(1, d / 0.14), down = (1 - d) ** 2, z = (B - 3) * (0.2 + 0.8 * up * down);
+    ctx.globalAlpha = 0.75 * up * down * c.o * out;
+    ctx.fillStyle = d < 0.2 ? FX.tones[2] : FX.tint[c.x > FX.cx ? 'cool' : 'hot'];
+    ctx.fillRect(c.x - z / 2, c.y - z / 2, z, z);
+  }
 }
 function fxHex(ctx, css, d) {                  // a CSS variable as the canvas wants it
   const k = (css.match(/--[\w-]+/) || [''])[0];
@@ -6042,12 +6036,20 @@ function fxSample() {                         // the landing spots: one per fill
     if (px[(y * c.width + xx) * 4 + 3] > 140) pts.push([mr.left - pad + xx + g / 2, mr.top - pad + y + g / 2]);
   return pts.length ? {pts, g} : null;
 }
-function fxBits({pts, g}, at) {               // pixels that fly in from everywhere, left to right
+function fxSpin(x, y, a) {                    // a point turned round the ring's middle
+  const c = Math.cos(a), s = Math.sin(a), dx = x - FX.cx, dy = y - FX.cy;
+  return [FX.cx + dx * c - dy * s, FX.cy + dx * s + dy * c];
+}
+function fxGather(p, e) {                     // where a gathering pixel is: inwards, and round with the ring as it closes
+  return fxSpin(p.sx + (p.tx - p.sx) * e, p.sy + (p.ty - p.sy) * e, -p.w * (1 - e));
+}
+function fxBits({pts, g}, at) {               // pixels that spiral in from everywhere, left to right
   const xs = pts.map(p => p[0]), x0 = Math.min(...xs), span = Math.max(1, Math.max(...xs) - x0);
   FX.g = g; FX.bitsAt = at;
   FX.bits = pts.map(([tx, ty]) => {
     const a = Math.random() * Math.PI * 2, d = FX.hole * 0.9 + Math.random() ** 0.8 * FX.far * 0.75;
-    return {tx, ty, sx: fxSnap(FX.cx + Math.cos(a) * d), sy: fxSnap(FX.cy + Math.sin(a) * d * 0.75),
+    const w = 1 + Math.random() * 1.1, [sx, sy] = fxSpin(fxSnap(FX.cx + Math.cos(a) * d), fxSnap(FX.cy + Math.sin(a) * d * 0.75), w);      // turned ahead, so it still starts on the lattice
+    return {tx, ty, sx, sy, w,
       t: at + (tx - x0) / span * 0.25 + Math.random() * 0.15, dur: 0.55 + Math.random() * 0.2,
       c: Math.random() < 0.6 ? 2 : Math.random() < 0.75 ? 1 : 0, o: 0.6 + Math.random() * 0.4};
   });
@@ -6110,6 +6112,7 @@ function fxFrame(now) {
   ctx.globalCompositeOperation = 'lighter';
   if (FX.field.length && fade > 0) fxDrawField(ctx, t, fade);
   if (FX.wires.length && fade > 0) fxDrawWires(ctx, now, t, fade);
+  if (FX.cells.length && fade > 0) fxDrawWave(ctx, now, fade);
   for (const m of FX.dust) {                  // the motes: each glows up and fades on its lattice point
     const k = (t - m.t) / m.dur;
     if (k >= 1) { if (!BOOT.done) Object.assign(m, fxMote(t + Math.random() * 0.8)); continue; }
@@ -6138,13 +6141,13 @@ function fxFrame(now) {
       const k = cl((t - p.t) / p.dur);
       if (k <= 0) continue;
       const e = ease(k);
-      p.x = x = p.sx + (p.tx - p.sx) * e; p.y = y = p.sy + (p.ty - p.sy) * e;
+      [x, y] = fxGather(p, e); p.x = x; p.y = y;
       o *= Math.min(1, k * 4) * settle;
       z *= 0.55 + 0.45 * e;
       if (k < 1 && o > 0.02) {                // two fainter copies behind it: motion without lines
         ctx.fillStyle = FX.tones[p.c];
         for (const [lag, f] of [[0.07, 0.32], [0.14, 0.14]]) {
-          const e2 = ease(cl(k - lag)), x2 = p.sx + (p.tx - p.sx) * e2, y2 = p.sy + (p.ty - p.sy) * e2;
+          const [x2, y2] = fxGather(p, ease(cl(k - lag)));
           ctx.globalAlpha = o * f;
           ctx.fillRect(x2 - z / 2, y2 - z / 2, z, z);
         }
