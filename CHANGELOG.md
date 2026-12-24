@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Enter, Control+Enter and other keys are real key presses in your Chrome. Typing replaces what a box held instead of adding to it.
 - The whole of a long page can be read and searched, not its first 3,500 characters. Frames, web components and scrolling panels work, and an open dialog comes first in the list.
 - Screenshots of a page in your Chrome reach your phone.
+- "Open youtube" from the phone opens it. AGX said it had, and nothing opened. Opening a site or an app and changing the workspace need no model now, and with auto-run on no question.
 - A question a page asks ("Really delete it?") no longer blocks AGX: it answers no and says so.
 
 ### Security

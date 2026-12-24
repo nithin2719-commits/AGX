@@ -851,6 +851,8 @@ class Chat:
             return True, "locking is always fine"
         if not commands_on():
             return False, "commands off"
+        if kind == "computer" and autorun_on() and phone.said_to_open(args, self.said):
+            return True, "auto-run"
         if kind == "computer":                            # power, and input on the desktop: always asked, this once
             q = phone.desktop_question(args) if args.get("shown") else phone.power_question(args)
             ans = self.ask(q + "\nreply: *yes* / *no*")
@@ -1040,7 +1042,7 @@ class Chat:
         elif op in phone.POWER:
             said = self.power(op, q.get("after"))
         else:
-            said = phone.act(q, "wabot")
+            said = phone.act(q, "wabot", lambda kind, args: (commands_on() and autorun_on() and phone.said_to_open(args, text)) or self.approve(kind, args))
             if said is None:
                 return False
             if op not in ("say", "read", "ip"):

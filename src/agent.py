@@ -2339,6 +2339,52 @@ def _hypr(*words, timeout=4):
     return subprocess.run(["hyprctl", *words], capture_output=True, text=True, timeout=timeout, env=session_env())
 
 
+SITES = {"youtube": "https://www.youtube.com", "gmail": "https://mail.google.com", "google": "https://www.google.com", "whatsapp": "https://web.whatsapp.com",
+         "whatsapp web": "https://web.whatsapp.com", "instagram": "https://www.instagram.com", "github": "https://github.com", "linkedin": "https://www.linkedin.com",
+         "chatgpt": "https://chatgpt.com", "claude": "https://claude.ai", "reddit": "https://www.reddit.com", "twitter": "https://x.com",
+         "netflix": "https://www.netflix.com", "amazon": "https://www.amazon.in", "drive": "https://drive.google.com", "google drive": "https://drive.google.com",
+         "maps": "https://maps.google.com", "google maps": "https://maps.google.com"}
+_APP_WORDS = {"browser": ("google-chrome-stable", "chromium", "firefox"), "chrome": ("google-chrome-stable", "google-chrome", "chromium"),
+              "terminal": ("kitty", "foot", "alacritty", "wezterm", "konsole", "gnome-terminal"), "files": ("dolphin", "nautilus", "thunar")}
+
+
+def app_command(said, listed=False):
+    """What to start for "youtube", "chrome", "vs code" or a whole command; "" when there is nothing by that name here. Hyprland
+    says ok to any word, so what does not exist has to be noticed before. listed: only sites and the apps of the desktop's menu, no commands."""
+    said = " ".join(str(said or "").split())
+    low = re.sub(r"^(the|my) | (app|application|website|site)$", "", said.lower())
+    url = SITES.get(low) or (said if re.match(r"https?://\S+$", said) else f"https://{said}" if re.fullmatch(r"[\w-]+(\.[\w-]+)*\.(com|org|net|in|io|ai|dev|app|edu)(/\S*)?", said) else "")
+    if url:
+        return f"xdg-open {shlex.quote(url)}"
+    path = os.pathsep.join([os.environ.get("PATH", ""), *(os.path.expanduser(p) for p in ("~/.local/bin", "~/bin", "~/.cargo/bin"))])
+    for name in _APP_WORDS.get(low, ()):
+        if shutil.which(name, path=path):
+            return name
+    try:
+        first = shlex.split(said)[0]
+    except (ValueError, IndexError):
+        return ""
+    if not listed and shutil.which(os.path.expanduser(first), path=path):
+        return said
+    want, near = re.sub(r"[^a-z0-9]", "", low), ""
+    for folder in ("~/.local/share/applications", "/usr/share/applications", "/var/lib/flatpak/exports/share/applications"):
+        folder = os.path.expanduser(folder)
+        for f in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            if not f.endswith(".desktop") or not want:
+                continue
+            try:
+                with open(os.path.join(folder, f), encoding="utf-8", errors="replace") as fh:
+                    m = re.search(r"^Name=(.+)$", fh.read(20000), re.M)
+            except OSError:
+                continue
+            name = re.sub(r"[^a-z0-9]", "", m[1].lower()) if m else ""
+            if name == want:
+                return f"gtk-launch {shlex.quote(f[:-8])}"
+            if len(want) > 3 and want in name:
+                near = near or f"gtk-launch {shlex.quote(f[:-8])}"
+    return near
+
+
 def computer(args, approve=None):
     """The computer tool: desktop inspection, UI control, and OS controls via central policy."""
     import security
@@ -2562,7 +2608,10 @@ def computer(args, approve=None):
             except OSError as e:
                 return {"ok": False, "error": str(e)}
         try:
-            r = _hypr("dispatch", "exec", app)
+            cmd = app_command(app)
+            if not cmd:
+                return {"ok": False, "error": f"there is no program called {app} here; for a website give its address"}
+            r = _hypr("dispatch", "exec", cmd)
             return {"ok": r.returncode == 0, "launched": app}
         except OSError as e:
             return {"ok": False, "error": str(e)}

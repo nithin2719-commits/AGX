@@ -185,6 +185,15 @@ def quick(text):
     for pat, do, say in WORDS:
         if pat.fullmatch(bare):
             return dict(do, say=say)
+    m = re.fullmatch(r"(?:go to|switch to|open|show|change to)?(?: the| my)? ?(?:work ?space|ws) (\d{1,2})|(?:go to|switch to|open|show)(?: the| my)? (first|second|third|fourth|fifth) work ?space", bare)
+    if m:
+        n = m[1] or str(["first", "second", "third", "fourth", "fifth"].index(m[2]) + 1)
+        return {"op": "workspace", "to": n, "say": f"🖥 On workspace {n}."}
+    m = re.fullmatch(r"(?:open|launch|start)(?: up)? ([a-z0-9 ]{2,30})", bare)
+    if m and len(m[1].split()) <= 3:
+        import agent
+        if agent.app_command(m[1], listed=True):
+            return {"op": "launch", "to": m[1], "say": f"👍 Opened {m[1]}."}
     from agx_env.interfaces.voice_runtime import match_fast_path          # the wider set spoken commands use
     hit = match_fast_path(bare)
     if not hit or hit["intent"] not in ("computer", "facts", "time", "date"):
@@ -207,7 +216,7 @@ def quick(text):
     return do
 
 
-def act(q, actor):
+def act(q, actor, approve=None):
     """Do what quick() found, except turning the computer off, which each gateway asks about first. What to answer, or None
     when a model should take the message after all."""
     import workspace
@@ -222,6 +231,10 @@ def act(q, actor):
         rows = [line.split() for line in (r.get("stdout") or "").splitlines()]
         rows = [f"{w[0]}: {w[2].split('/')[0]}" for w in rows if len(w) > 2 and w[0] != "lo"]
         return "🌐 " + "\n🌐 ".join(rows) if rows else "Not connected to any network."
+    if op in ("launch", "workspace"):
+        import agent
+        r = agent.run_tool("computer", {"action": "launch" if op == "launch" else "switch_workspace", "text": q["to"]}, approve=approve, ctx={"actor": actor})
+        return q["say"] if r.get("ok") else "Okay, didn't open it." if "not approve" in str(r.get("error")) else f"⚠️ That didn't work: {r.get('error') or 'the desktop did not answer'}"
     r = workspace.computer_do({k: v for k, v in dict(q, _actor=actor).items() if k not in ("say", "what")})
     if r.get("ok"):
         if q.get("after"):
@@ -257,6 +270,15 @@ def plain_power(cmd):
 def power_question(args):
     from agx_env.platforms.session import power_question as words
     return f"{POWER.get(args.get('action'), '')} *{words(args)}*".strip()
+
+
+def said_to_open(args, said):
+    """True when a program or site about to be opened is one they named themselves, and nothing more than its name."""
+    text = str(args.get("text") or "")
+    if not str(args.get("action")).startswith("launch") or not re.fullmatch(r"[\w./:+ -]{1,60}", text):
+        return False
+    import agent
+    return bool(agent.app_command(text, listed=True)) and any(len(w) > 2 and w in text.lower() for w in re.findall(r"[a-z0-9]+", str(said).lower()))
 
 
 def desktop_question(args):

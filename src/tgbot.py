@@ -374,7 +374,7 @@ class Chat:
         import agent
         op, after, sent = q["op"], q.get("after"), False
         if op not in phone.POWER:
-            said = None if op == "card" else phone.act(q, "tgbot")
+            said = None if op == "card" else phone.act(q, "tgbot", self.approve)
             if not said:
                 return False
         elif not commands_on():

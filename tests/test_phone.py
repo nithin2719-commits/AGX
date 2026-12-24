@@ -62,6 +62,34 @@ class PlainWords(unittest.TestCase):
             q = phone.plain_power(cmd)
             self.assertEqual((q["op"], q.get("after")) if q else None, want, cmd)
 
+    def test_opening_things(self):
+        apps = {"youtube": "xdg-open https://www.youtube.com", "chrome": "google-chrome-stable"}
+        with mock.patch.object(agent, "app_command", lambda said, listed=False: apps.get(said, "")):
+            self.check({"Open youtube": {"op": "launch", "to": "youtube"}, "open chrome bro": {"op": "launch", "to": "chrome"},
+                        "Go to the first workspace": {"op": "workspace", "to": "1"}, "workspace 3": {"op": "workspace", "to": "3"},
+                        "open the door": None, "open youtube and play lofi": None, "start the project": None})
+            with mock.patch.object(agent, "run_tool", return_value={"ok": True}) as run:
+                self.assertEqual(phone.act(phone.quick("open youtube"), "test"), "👍 Opened youtube.")
+                self.assertEqual(run.call_args.args[1], {"action": "launch", "text": "youtube"})
+            with mock.patch.object(agent, "run_tool", return_value={"ok": False, "error": "the screen is locked"}):
+                self.assertIn("the screen is locked", phone.act(phone.quick("open youtube"), "test"))
+
+    def test_only_what_they_named_opens_without_a_question(self):
+        ask = lambda text, said: phone.said_to_open({"action": "launch x", "text": text}, said)
+        with mock.patch.object(agent, "app_command", lambda said, listed=False: "" if "reboot" in said else "x"):
+            self.assertTrue(ask("google-chrome-stable", "open chrome and find me shoes"))
+            self.assertFalse(ask("steam", "open chrome"))
+            self.assertFalse(ask("reboot", "reboot it"), "a command is no app")
+            self.assertFalse(ask("chrome; rm -rf x", "open chrome"))
+
+    def test_what_is_started(self):
+        with mock.patch.object(agent.shutil, "which", lambda name, path=None: name if name in ("kitty", "reboot") else None), \
+                mock.patch.object(agent.os.path, "isdir", return_value=False):
+            for said, want in (("youtube", "xdg-open https://www.youtube.com"), ("example.com", "xdg-open https://example.com"), ("terminal", "kitty"),
+                               ("https://a.example/$(id)", "xdg-open 'https://a.example/$(id)'"), ("nosuchapp", ""), ("reboot", "reboot")):
+                self.assertEqual(agent.app_command(said), want)
+            self.assertEqual(agent.app_command("reboot", listed=True), "")
+
     def test_doing_it_says_what_happened(self):
         def act(text, **result):
             with mock.patch.object(workspace, "computer_do", return_value=dict({"ok": True, "msg": ""}, **result)) as do:
