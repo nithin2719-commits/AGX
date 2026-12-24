@@ -16,6 +16,22 @@ NAMES = {"write_file", "list_files"}
 CALL = '{"name": "list_files", "arguments": {}}'
 
 
+class Thinking(unittest.TestCase):
+    def test_what_a_model_thought_is_left_out(self):
+        import providers
+        for said, want in (("<think>a</think>\n\nYes", "Yes"), ("A <think>x</think> B<think>y\n</think>  C", "A BC"), ("<think>never closed", "<think>never closed"),
+                           ("</think> stray", "</think> stray"), ("", ""), (None, ""), ([{"text": "<think>q</think>ok"}], "ok"), ("<think><think>a</think>b", "b")):
+            self.assertEqual(providers._text(said), want)
+
+    def test_many_openings_without_an_end_cost_no_time(self):
+        import time
+
+        import providers
+        t = time.process_time()
+        providers._text("<think>" * 40000)                       # took minutes as a regular expression
+        self.assertLess(time.process_time() - t, 1)
+
+
 class Parse(unittest.TestCase):
     def test_the_shapes_models_write(self):
         want = [("write_file", {"path": "a.txt", "content": "hi"})]

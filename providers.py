@@ -1432,8 +1432,16 @@ def pick_for_task(task="general", prompt_chars=0, need_vision=False, agent_role=
 def _text(content):
     if isinstance(content, list):
         content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-    content = content or ""
-    return re.sub(r"<think>.*?</think>\s*", "", content, flags=re.S).strip()
+    content, out, at = content or "", [], 0
+    while True:                      # by hand: as a regular expression it took seconds on many openings without an end
+        a = content.find("<think>", at)
+        b = content.find("</think>", a) if a >= 0 else -1
+        if b < 0:
+            return "".join([*out, content[at:]]).strip()
+        out.append(content[at:a])
+        at = b + len("</think>")
+        while content[at:at + 1].isspace():
+            at += 1
 
 
 def _ollama_chat(model, messages, temperature, timeout):
