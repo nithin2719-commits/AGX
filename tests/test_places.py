@@ -86,6 +86,12 @@ class Name(unittest.TestCase):
         self.assertEqual(system.chosen_name(), "")
         self.assertTrue(dashboard.who())                    # the account's name again
 
+    def test_an_apostrophe_stays_one(self):
+        self.assertEqual(system.choose_name("Pat O'Brien \"Q\""), "Pat O'Brien \"Q\"")
+        import shlex
+        with open(os.environ["AGX_CONFIG_FILE"], encoding="utf-8") as fh:
+            self.assertEqual(shlex.split(fh.read()), ["export", "AGX_NAME=Pat O'Brien \"Q\""])      # the shell scripts read it too
+
     def test_no_control_characters_and_not_endless(self):
         os.environ["AGX_NAME"] = "a\x1b[31m\tb" + "c" * 99
         got = system.chosen_name()

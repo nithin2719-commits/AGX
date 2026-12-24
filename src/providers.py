@@ -55,7 +55,7 @@ def load_config():
         return
     for line in lines:
         m = re.match(r"\s*(?:export\s+)?([A-Z][A-Z0-9_]*)=(['\"]?)(.*)\2\s*$", line)
-        if m and m.group(3) and not os.environ.get(m.group(1)):
+        if m and m.group(1) != "AGX_NAME" and m.group(3) and not os.environ.get(m.group(1)):      # the name may change while AGX runs
             os.environ[m.group(1)] = m.group(3)
 
 

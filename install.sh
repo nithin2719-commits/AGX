@@ -123,4 +123,5 @@ fi
 echo
 printf '  Try  %s              chat in the terminal\n' "$(blue agx)"
 printf '       %s  draw\n' "$(blue 'agx img "a neon city at night"')"
+printf '       %s          what AGX should call you\n' "$(blue 'agx name <yours>')"
 printf '       %s           the dashboard\n\n' "$(blue 'http://localhost:8765')"

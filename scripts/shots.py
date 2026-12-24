@@ -102,7 +102,7 @@ def main():
     want = a.names or ["home", "chat", "ctf", "computer", "images", "keys", "voice", "phone", "opening"]
 
     class Shots(H.DashboardCase):
-        DASHBOARD_ENV = {"NVIDIA_API_KEY": "made-up", "GROQ_API_KEY": "made-up", "OLLAMA_HOST": "127.0.0.1:9"}      # offline: nothing is ever sent
+        DASHBOARD_ENV = {"AGX_NAME": "N4G1", "NVIDIA_API_KEY": "made-up", "GROQ_API_KEY": "made-up", "OLLAMA_HOST": "127.0.0.1:9"}      # offline: nothing is ever sent
 
         @classmethod
         def prepare(cls, state):

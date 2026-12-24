@@ -693,6 +693,16 @@ def chat(body):
 
 
 # ------------------------------------------------------------------ keys
+def save_name(body):
+    """What AGX calls you, from Settings. Empty: your account's name again."""
+    from agx_env.platforms.system import choose_name
+    try:
+        name = choose_name(body.get("name"))
+    except OSError as e:
+        return {"ok": False, "msg": f"could not save it: {e.strerror}"}
+    return {"ok": True, "name": name, "msg": f"Hello, {name}" if name else "Back to your account's name"}
+
+
 def save_key(body):
     prov = body.get("provider", "")
     cfg = PROVIDERS.get(prov)
@@ -3058,7 +3068,7 @@ def os_audit(body):
     return {"ok": True, "entries": security.audit_log(limit=int(body.get("limit") or 60), event_filter=str(body.get("filter") or ""))}
 
 
-ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key,
+ACTIONS = {"ws_state": lambda b: state(), "ws_chat": chat, "ws_key_save": save_key, "ws_name": save_name,
            "chat_list": chat_list, "chat_get": chat_get, "chat_save": chat_save, "chat_delete": chat_delete,
            "chat_search": chat_search,
            "run_code": run_code, "assistant": assistant_state, "memory_edit": memory_edit,

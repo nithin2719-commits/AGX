@@ -531,9 +531,9 @@ def web_page(name):
 
 
 def filled(page):
-    """The page with the token for its own requests and the version its opening shows."""
+    """The page with the token for its own requests, and the version and the name its opening shows."""
     from agx_env import VERSION
-    return page.replace("__AGX_TOKEN__", TOKEN).replace("__AGX_VERSION__", VERSION)
+    return page.replace("__AGX_TOKEN__", TOKEN).replace("__AGX_VERSION__", VERSION).replace("__AGX_WHO__", html.escape(who()))
 
 
 def index_page():
@@ -1444,8 +1444,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 self._send(page.encode(), "text/html; charset=utf-8", 200 if ok else 503)
         elif u.path == "/api":
             import browser
+            from agx_env.platforms.system import chosen_name
             self._send(json.dumps({"projects": collect(), "models": discover_models(),
-                                   "settings": settings(), "who": who(), "cycle": last_cycle(),
+                                   "settings": settings(), "who": who(), "name": chosen_name(), "cycle": last_cycle(),
                                    "ext_connected": browser.ext_connected_local()}).encode(),
                        "application/json")
         elif u.path == "/api/hud":

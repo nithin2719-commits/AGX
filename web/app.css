@@ -1862,6 +1862,12 @@ html[data-look="glass"] .rail .nav-badge,html[data-look="glass"] .rail .nav-dot{
 @keyframes dzin{from{opacity:0}}
 @keyframes micping{from{box-shadow:0 0 0 0 color-mix(in srgb,var(--acc) 60%,transparent)}to{box-shadow:0 0 0 12px transparent}}
 
+.who{display:grid;gap:8px}
+.who label{display:grid;gap:3px;font-size:var(--fs-md)}
+.who small{font-weight:400;font-size:var(--fs-xs);color:var(--mute)}
+.who .row{flex-wrap:nowrap}
+.who input{flex:1;min-width:0}
+.who+.look .keys-h{margin-top:26px}
 /* ---------- the look picker (top of Models & keys) ---------- */
 .look .keys-h{margin-top:16px}
 .look-bg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}

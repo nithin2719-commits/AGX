@@ -64,6 +64,8 @@ agx                # the same assistant in your terminal
 agx name Ada       # what it should call you
 ```
 
+You can set your name in the web app too: the sliders button at the bottom left, **Profile**. The opening, the home page and the terminal greet you with it.
+
 **There is no account and nothing to sign up for.** On your own computer the page opens straight away, without a login.
 
 On your phone you sign in once. With [Tailscale](https://tailscale.com) on both devices, run this in the AGX folder and open the link it prints; the link signs you in:

@@ -15,7 +15,8 @@ const STATE = {working: 'Working', idle: 'Idle', done: 'Done', nocommit: 'No com
 const WIDE = matchMedia('(min-width: 961px)');
 
 let DATA = [], MODELS = {}, SET = {}, CYCLE = null, BUSY = false, TICKING = false, LOADED = false;
-let WHO = '';                // first name to greet, from the computer's account
+let WHO = (document.querySelector('meta[name="agx-who"]') || {}).content || '';      // the name to greet: the page brings it, so the opening knows it at once
+if (WHO.startsWith('__AGX')) WHO = '';
 let VIEW = 'chat';           // chat | images | crew | api | proj
 let SEL = null;              // project in the address (#/p/name)
 const CHAT = {};             // project -> [{who, text, err, pending}]
@@ -2109,6 +2110,18 @@ function closeMenu() {
   open.forEach(m => { m.hidden = true; });
   ['#cmode', '#chatmore'].forEach(b => $(b).setAttribute('aria-expanded', 'false'));
 }
+// Settings, Profile: the chosen name; without one the field shows the account's, greyed.
+function whoField(name) {
+  const i = $('#whoname');
+  if (document.activeElement !== i && i.value === (i.dataset.was || '')) i.value = i.dataset.was = name;      // not while it is being edited
+  i.placeholder = WHO;
+}
+$('#whoform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const i = $('#whoname');
+  await wsCall($('button', e.target), {action: 'ws_name', name: i.value}, j => { if (j.ok) i.value = i.dataset.was = j.name; });
+  tick();
+});
 function toggleKeys() {
   const panel = $('#keyspanel'), open = panel.hidden;
   closeMenu();
@@ -3835,7 +3848,8 @@ async function tick() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const raw = await r.json();
     DATA = raw.projects || []; MODELS = raw.models || {}; SET = raw.settings || {}; CYCLE = raw.cycle || null;
-    if (raw.who && raw.who !== WHO) { WHO = raw.who; STORE.set('agx.who', WHO); renderChatProject(); }
+    if (raw.who && raw.who !== WHO) { WHO = raw.who; renderChatProject(); }
+    whoField(raw.name || '');
     const ch = $('#chatchrome'); if (ch) ch.hidden = !raw.ext_connected;
     LOADED = true;
     const busy = DATA.reduce((n, p) => n + working(p).length, 0);
@@ -5526,8 +5540,8 @@ const FX = {on: false, dust: [], bits: [], wires: [], field: [], lit: {}};      
   if (/[?&]intro\b/.test(location.search)) seen = false;          // ?intro plays it in full again
   if (seen) { BOOT.quick = true; BOOT.min = 650; b.classList.add('quick'); }
   else {
-    const h = new Date().getHours(), who = STORE.get('agx.who', '');
-    const hi = (h < 5 ? 'up late' : h < 12 ? 'good morning' : h < 17 ? 'good afternoon' : 'good evening') + (who ? ', ' + who.toLowerCase() : '');
+    const h = new Date().getHours();
+    const hi = (h < 5 ? 'up late' : h < 12 ? 'good morning' : h < 17 ? 'good afternoon' : 'good evening') + (WHO ? ', ' + WHO : '');
     BOOT.hi = hi;
   }
   if (STILL) BOOT.min = 300;
@@ -6752,7 +6766,6 @@ addEventListener('beforeunload', () => {
 });
 
 (function start() {
-  WHO = STORE.get('agx.who', '');
   renderChatProject();
   if (STORE.get('agx.sideClosed', false)) {
     if (WIDE.matches) setSide(false);          // through setSide, so the fold button's label matches

@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.5.0] - 2026-12-24
 
 ### Added
-- **`agx name N4G1`** sets what AGX calls you, in the web app's greeting and in the terminal's welcome. Without it the web app greets you by your account's name, as before.
+- **Your name.** Set what AGX calls you under Settings, Profile, with `agx name Ada` or with `/name Ada` in the terminal. The opening, the home page and the terminal use it from then on. Without it AGX greets you by your account's name, as before.
 - `scripts/shots_terminal.py` records the terminal for the README, and `scripts/shots.py --desktop` takes the web pictures with your own wallpaper and colours.
 
 ### Changed
@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pillow, if you install it, has to be 12.3 or newer. Older versions have known security holes.
 
 ### Fixed
+- **The opening greeted you by the name it remembered from last time**, and a new browser by none at all. It says the current name, written as you wrote it.
 - **Tools from outside (MCP) are refused when the safety check itself fails.** They were let through. What a tool answers is held back too when it cannot be checked for keys.
 - **Two attachments with the same name** in a CTF challenge no longer overwrite each other.
 - **A challenge's program that prints without end** is always reported as such. Now and then the solver was given the cut-off output without a word of why it ended.

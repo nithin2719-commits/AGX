@@ -94,7 +94,7 @@ def read_config_env(config_path: str | None = None) -> dict[str, str]:
         key = k.strip()
         val = v.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-            val = val[1:-1]
+            val = val[1:-1].replace("'\"'\"'", "'") if val[0] == "'" else val[1:-1]      # as set_config_env_value writes it
         if key:
             out[key] = val
     return out

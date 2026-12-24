@@ -1948,11 +1948,11 @@ def chosen_name():
 
 def cmd_name(sub):
     """agx name: what AGX calls you; agx name Ada: change it; agx name --clear: your account's name again."""
-    from agx_env.core.config import set_config_env_value
+    from agx_env.platforms.system import choose_name
     if not sub:
         con.print(chosen_name() or "[mute]no name chosen: the web app greets you by your account's name[/mute]  [acc]agx name <yours>[/acc]")
         return
-    set_config_env_value("AGX_NAME", "" if sub == ["--clear"] else " ".join(sub)[:32])
+    choose_name("" if sub == ["--clear"] else " ".join(sub))
     con.print(f"[ok]✓[/ok] hello, {chosen_name()}" if chosen_name() else "[ok]✓[/ok] back to your account's name", highlight=False)
 
 
@@ -2037,6 +2037,7 @@ COMMANDS = {
     "/note": "add to the open project's notes (or list them): /note chose pandoc for the PDF",
     "/retry": "ask the last question again",
     "/copy": "copy the last answer (or /copy img for the last picture's path)",
+    "/name": "what AGX calls you, here and in the web app: /name Ada · /name --clear",
     "/save": "save this chat as Markdown: /save [file.md]",
     "/history": "your recent chats, from here and the web app",
     "/load": "reopen a chat from /history: /load 2",
@@ -2635,6 +2636,8 @@ def handle(be, s, line):
             routine_cmd(be, s, ["add", parts[0], parts[1], " | ".join(parts[2:])])
         else:
             routine_cmd(be, s, [word] + rest.split())
+    elif cmd == "/name":
+        cmd_name(arg.split())
     elif cmd == "/mode":
         want = arg.strip().lower()
         if want and want not in MODES:

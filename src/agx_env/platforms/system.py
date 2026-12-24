@@ -26,8 +26,18 @@ def chosen_name() -> str:
     """The name you want AGX to call you (`agx name ...`, AGX_NAME in config.env), or "". Read every time, so a change
     shows without a restart."""
     from agx_env.core.config import read_config_env
-    raw = read_config_env().get("AGX_NAME") or os.environ.get("AGX_NAME") or ""
-    return " ".join("".join(c if c.isprintable() else " " for c in raw).split())[:32]
+    return _clean_name(read_config_env().get("AGX_NAME") or os.environ.get("AGX_NAME"))
+
+
+def _clean_name(raw) -> str:
+    return " ".join("".join(c if c.isprintable() else " " for c in str(raw or "")).split())[:32].strip()
+
+
+def choose_name(name) -> str:
+    """Keeps the name in config.env; an empty one goes back to the account's. What is now chosen."""
+    from agx_env.core.config import set_config_env_value
+    set_config_env_value("AGX_NAME", _clean_name(name))
+    return chosen_name()
 
 
 def hostname() -> str:

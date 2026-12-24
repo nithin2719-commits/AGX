@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
 <meta name="agx-token" content="__AGX_TOKEN__">
+<meta name="agx-who" content="__AGX_WHO__">
 <title>AGX</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23ffffff'/><stop offset='.5' stop-color='%236a6a74'/><stop offset='1' stop-color='%23ffffff'/></linearGradient></defs><rect x='1.5' y='1.5' width='29' height='29' rx='8' fill='%23000' stroke='url(%23g)' stroke-width='3'/><path d='M11 11l10 10M21 11l-10 10' stroke='%23fff' stroke-width='3.2' stroke-linecap='round' fill='none'/></svg>">
 <link rel="preload" href="/fonts/orbitron.woff2" as="font" type="font/woff2" crossorigin>
@@ -756,6 +757,11 @@ try {
     <h2>Settings</h2>
     <button class="ibtn" data-do="toggleKeys" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
   </div>
+  <h3 class="keys-h">Profile</h3>
+  <form class="who" id="whoform">
+    <label for="whoname">Your name<small>AGX greets you with it, here, in the opening and in the terminal</small></label>
+    <div class="row"><input type="text" id="whoname" maxlength="32" autocomplete="off" spellcheck="false"><button type="submit">Save</button></div>
+  </form>
   <section class="look" id="look" aria-labelledby="h-look">
     <h3 class="keys-h" id="h-look">Look</h3>
     <div class="look-bg" role="radiogroup" aria-label="Background">
