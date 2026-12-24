@@ -71,7 +71,7 @@ The Python code is in `src/`, the web app in `web/`, the crew's shell scripts in
 |                                  Core routing and inference                                      |
 |                                                                                                  |
 |   providers.py:                                    images.py:                                    |
-|     PROVIDERS registry (13 providers)                ENGINES (flux-fast, pollinations, etc.)     |
+|     PROVIDERS registry (15 providers)                ENGINES (flux-fast, pollinations, etc.)     |
 |     ORDER & RECOMMEND routing tables                 AUTO fallback sequence                      |
 |     pick() & candidates() filtering                  generate() & remix()                        |
 |     cooling() & resting() backoff timers             enhance() prompt expander                   |

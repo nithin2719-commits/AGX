@@ -82,7 +82,7 @@ bash scripts/tailnet.sh link   # the address, the token, and a link that signs y
 bash scripts/tailnet.sh off
 ```
 
-The sign-in link contains the token, so open it only on your own devices. If `tailnet.sh on` says access denied, run
+The sign-in link contains the token, so open it only on your own devices. If `scripts/tailnet.sh on` says access denied, run
 `sudo tailscale set --operator=$USER` once. To sign out every device, delete `state/token` and restart AGX.
 
 **Telegram or WhatsApp.** Write to AGX like to a friend: [Telegram](TELEGRAM.md) takes two minutes,

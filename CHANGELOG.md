@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-24
+
+### Added
+- **`agx name N4G1`** sets what AGX calls you, in the web app's greeting and in the terminal's welcome. Without it the web app greets you by your account's name, as before.
+- `scripts/shots_terminal.py` records the terminal for the README, and `scripts/shots.py --desktop` takes the web pictures with your own wallpaper and colours.
+
+### Changed
+- **The front page of the repository is short.** The Python code is in `src/`, the crew's scripts are in `crew/`, everything else has its folder. Your chats, keys and settings stay where they were. A service set up by an older version keeps working: `dashboard.py` in the AGX folder starts the one in `src/`.
+- If you call the crew's scripts by hand or in your own timers, they have moved: `./up.sh` is `crew/up.sh`, `./tailnet.sh` is `scripts/tailnet.sh`.
+- **The README is a guide for a first day**: install, open, add a free key, with a picture of where the key goes. All pictures are new.
+- Pillow, if you install it, has to be 12.3 or newer. Older versions have known security holes.
+
+### Fixed
+- **Tools from outside (MCP) are refused when the safety check itself fails.** They were let through. What a tool answers is held back too when it cannot be checked for keys.
+- **Two attachments with the same name** in a CTF challenge no longer overwrite each other.
+- A spoken or typed text of many thousand words could keep the voice screen busy for seconds.
+
 ## [4.4.1] - 2026-12-24
 
 ### Changed

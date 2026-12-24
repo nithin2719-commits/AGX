@@ -2670,7 +2670,7 @@ function rcRender() {
   if (!cur) {
     feed.innerHTML = `<div class="rc-empty">${ic('term')}<h2>Nothing on remote control yet</h2>
       <p>Type <code>/rc</code> in agx, then follow and steer it from here.</p>
-      <p class="note">On your phone: <code>tailnet.sh link</code>, or the Telegram bot.</p></div>`;
+      <p class="note">On your phone: <code>bash scripts/tailnet.sh link</code>, or the Telegram bot.</p></div>`;
     return;
   }
   const answered = {};

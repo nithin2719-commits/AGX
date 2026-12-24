@@ -129,7 +129,7 @@ python3 src/dashboard.py
 When changing `AGX_PORT`, command-line tools and helper scripts also respect the variable:
 
 - `agx.py` constructs its dashboard target via: `DASH = os.environ.get("AGX_DASH", "http://127.0.0.1:" + os.environ.get("AGX_PORT", "8765"))`.
-- `tailnet.sh` uses `PORT="${AGX_PORT:-8765}"` when proxying through `tailscale serve`.
+- `scripts/tailnet.sh` uses `PORT="${AGX_PORT:-8765}"` when proxying through `tailscale serve`.
 
 If using systemd, add `Environment="AGX_PORT=9000"` under the `[Service]` block in `~/.config/systemd/user/agent-dashboard.service`, then run:
 
@@ -405,7 +405,7 @@ agx status
 
 ### Using the dashboard from a phone or another machine over Tailscale
 
-The AGX dashboard binds strictly to loopback (`127.0.0.1:8765`) to prevent unauthorized local network access and DNS rebinding attacks. Remote access is managed securely via `tailnet.sh` using Tailscale.
+The AGX dashboard binds strictly to loopback (`127.0.0.1:8765`) to prevent unauthorized local network access and DNS rebinding attacks. Remote access is managed securely via `scripts/tailnet.sh` using Tailscale.
 
 #### 1. Enabling remote access
 
@@ -431,7 +431,7 @@ This runs `tailscale serve --bg --https=443 http://127.0.0.1:8765`, proxies HTTP
 
 #### 2. Signing in from a phone
 
-Run `tailnet.sh link` on the host machine:
+Run `scripts/tailnet.sh link` on the host machine:
 
 ```bash
 bash scripts/tailnet.sh link
@@ -445,7 +445,7 @@ Token:         <32-character-token>
 Sign-in link:  https://my-host.tailnet-name.ts.net/login#<32-character-token>
 ```
 
-If `qrencode` is installed, `tailnet.sh` also prints an ANSI QR code directly in the terminal for camera scanning.
+If `qrencode` is installed, `scripts/tailnet.sh` also prints an ANSI QR code directly in the terminal for camera scanning.
 
 Open the one-tap sign-in link on your phone (connected to the same Tailscale network). The login page validates the fragment token, sends a `POST /login`, and sets a secure `agx_session` cookie:
 
@@ -507,7 +507,7 @@ AGX persists configuration, images, logs, and state files across specific direct
 | `state/latency.json` | File | Moving average of Time To First Token (`ttft`) per model, used for latency-based routing decisions. |
 | `state/model-rest.json` | File | Cooldown timestamps for failed models and image generation engines. |
 | `state/provider-rest.json`| File | Cooldown timestamps for entire providers following HTTP 429 or 4xx responses. |
-| `state/tailnet-host` | File | Published tailnet domain name written by `tailnet.sh on` for request host verification. |
+| `state/tailnet-host` | File | Published tailnet domain name written by `scripts/tailnet.sh on` for request host verification. |
 | `state/opencode.json` | File | Generated runtime configuration passed to the OpenCode CLI. |
 | `state/opencode-chat/` | Directory | Ephemeral, sandboxed scratch directories used to execute OpenCode chat queries. |
 | `settings.json` | File | Persistent UI settings: selected agent models (`model_claude`, `model_agy`), session note (`session_note`), and opencode model preferences (`model_opencode`). |
@@ -551,7 +551,7 @@ If your token is compromised or you want to sign out all remote browser sessions
 To stop running autonomous agents and workers, run `stop.sh`:
 
 ```bash
-bash ~/agx/stop.sh
+bash ~/agx/crew/stop.sh
 ```
 
 #### What stop.sh does
@@ -565,11 +565,11 @@ bash ~/agx/stop.sh
 
 - Stop a single project's workers:
   ```bash
-  bash ~/agx/stop.sh <project-name>
+  bash ~/agx/crew/stop.sh <project-name>
   ```
 - Stop workers and disable systemd timers:
   ```bash
-  bash ~/agx/stop.sh --timers
+  bash ~/agx/crew/stop.sh --timers
   ```
   This terminates active workers and turns off the timers that are on (`agent-cycle.timer`, or the ones for each agent), preventing future automated cycles from starting.
 

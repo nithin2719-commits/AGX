@@ -8,7 +8,7 @@ The model registry and routing logic are implemented in `providers.py`, and cons
 
 ## Model providers
 
-The `PROVIDERS` dictionary in `providers.py` registers 13 model providers.
+The `PROVIDERS` dictionary in `providers.py` registers 15 model providers.
 
 ### NVIDIA NIM
 

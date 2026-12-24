@@ -116,7 +116,7 @@ elif [ -n "${FREE:-}" ] || command -v ollama >/dev/null 2>&1; then
   ok "no API key needed to start; a free one adds faster models:  agx key nvidia"
 else
   ok "no API key needed to start: AGX uses free models that everybody shares, which may keep what you send"
-  hint "agx key nvidia      your own free key from build.nvidia.com (more models, and FLUX pictures)"
+  hint "agx key nvidia      your own free key from build.nvidia.com (more and faster models)"
   hint "agx key groq        from console.groq.com (the fastest answers)"
 fi
 

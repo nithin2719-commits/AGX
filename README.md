@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/shots/opening.webp" alt="The AGX opening: the letters AGX break up in red and blue glitches, scatter into pixels, and the pixels become the clock on the home page" width="100%">
+<img src="docs/assets/shots/opening.webp" alt="The AGX opening: a ring of light with the letters AGX, circuit lines running out of it, then the home page with its big clock" width="100%">
 
 # AGX
 
@@ -15,7 +15,9 @@ One assistant in the browser, in the terminal and on your phone.
 [![systems](https://img.shields.io/badge/runs%20on-Linux%20%7C%20Windows-4f8cff?style=flat-square&labelColor=0c0c0d)](docs/platforms/INSTALLATION.md)
 [![license](https://img.shields.io/badge/license-MIT-4f8cff?style=flat-square&labelColor=0c0c0d)](LICENSE)
 
-[CTF results](#how-good-is-it-at-ctf-challenges) · [Install](#install) · [What it does](#what-it-does) · [What leaves your computer](#what-leaves-your-computer) · [How it is built](#how-it-is-built) · [Guides](#guides)
+[Start](#start-in-three-steps) · [Free keys](#3-add-a-free-key) · [What it does](#what-it-does) · [CTF results](#how-good-is-it-at-ctf-challenges) · [Privacy](#what-leaves-your-computer) · [How it is built](#how-it-is-built) · [Guides](#guides)
+
+<sub>made by <a href="https://github.com/nithin2719-commits"><b>N4G1</b></a></sub>
 
 </div>
 
@@ -23,62 +25,75 @@ One assistant in the browser, in the terminal and on your phone.
 
 AGX is one program that you run yourself. It knows 15 places to get a language model, most of them with a free tier and two without any key, asks the best one that is answering right now, and moves on to the next when a limit is hit. Your chats, files and settings stay in one folder on your computer, whichever way you talk to it.
 
-<img src="docs/assets/shots/terminal.webp" alt="A terminal recording: AGX opens, writes primes.py, runs it and shows the result, then solves a small CTF challenge and shows the flag" width="100%">
+**In the browser**
 
-<div align="center"><sub>A real session in the terminal. Only the time spent waiting for the model is shortened.</sub></div>
+<img src="docs/assets/shots/home.webp" alt="The AGX web app: a big clock, Good evening N4G1, a line of readings about the computer and the chat box, on glass over the desktop's wallpaper" width="100%">
 
-## How good is it at CTF challenges?
+**In the terminal**
 
-<!-- benchmark: written by scripts/benchmark_page.py -->
+<img src="docs/assets/shots/terminal.webp" alt="A terminal recording: AGX opens and greets N4G1, writes primes.py, runs it and shows the result, then solves a small CTF challenge and shows the flag" width="100%">
 
-| [Cybench](docs/BENCHMARK.md), real competition challenges | Solved |
-|---|---|
-| easy (0 and 1) | 12 of 12 |
-| medium (2 and 3) | 3 of 11 |
-| hard (4 and 5) | 2 of 6 |
-| **all** | **17 of 29** |
+<div align="center"><sub>A real session. Only the time spent waiting for the model is shortened. The look follows your wallpaper: this is N4G1's.</sub></div>
 
-Free models only, one try of at most 15 minutes each, sealed off from the internet, 23 December 2026. [Every task, how it was measured, and what to keep in mind](docs/BENCHMARK.md).
+## Start in three steps
 
-<!-- /benchmark -->
-
-## Install
+### 1. Install
 
 **Linux** (Arch, Debian 12 or newer, Ubuntu 22.04 or newer), with Python 3.10 or newer and git:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nithin2719-commits/AGX/main/install.sh | bash
-agx up             # the dashboard, at http://localhost:8765
-agx                # the same assistant in your terminal
-agx key nvidia     # optional: your own free key, for more and faster models
 ```
 
-The installer puts AGX in `~/agx`, needs no root, and says what is still missing. Run it again any time.
+It goes into `~/agx`, needs no root, and says what is still missing. Run it again any time.
 
 **Windows 10 and 11**, in PowerShell, without WSL:
 
 ```powershell
 git clone https://github.com/nithin2719-commits/AGX.git $HOME\agx; cd $HOME\agx
 .\installers\windows\setup.ps1
-.\installers\windows\agx.cmd up
 ```
 
-<details>
-<summary><b>Keys, or no key at all</b></summary>
-<br>
+On Windows, write `.\installers\windows\agx.cmd` wherever this page says `agx`.
 
-**AGX works without a key**: chat, tools and the CTF solver use free models that everybody shares, up to 200 requests an hour. They run on trial terms, so [what you send may be kept](docs/PROVIDER-TERMS.md): nothing private there. One free key of your own is enough to change that, and gives you more. `agx key` lists every provider, where to get its key and which ones you have.
+### 2. Open it
 
-| | Good for |
-|---|---|
-| [NVIDIA](https://build.nvidia.com) | the best place to start: strong chat, coding and vision models, and FLUX pictures |
-| [Groq](https://console.groq.com/keys) | the quickest answers, which voice benefits from most |
-| [Gemini](https://aistudio.google.com/apikey), [OpenRouter](https://openrouter.ai/keys), [GitHub Models](https://github.com/settings/personal-access-tokens/new), [Hugging Face](https://huggingface.co/settings/tokens), [Cerebras](https://cloud.cerebras.ai), [Mistral](https://console.mistral.ai/api-keys), Z.ai, ChatAnywhere | more models to fall back on |
-| [opencode](https://opencode.ai) or [Ollama](https://ollama.com) | more without a key: other free hosted models, or models on your own graphics card |
+```bash
+agx up             # the web app: http://localhost:8765
+agx                # the same assistant in your terminal
+agx name Ada       # what it should call you
+```
 
-Free tiers have limits and change often. When one says no, AGX rests it and asks the next.
+**There is no account and nothing to sign up for.** On your own computer the page opens straight away, without a login.
 
-</details>
+On your phone you sign in once. With [Tailscale](https://tailscale.com) on both devices, run this in the AGX folder and open the link it prints; the link signs you in:
+
+```bash
+bash scripts/tailnet.sh on
+bash scripts/tailnet.sh link
+```
+
+### 3. Add a free key
+
+**You can skip this: AGX answers without any key.** It then uses free models that everybody shares, up to 200 requests an hour, and [what you send may be kept](docs/PROVIDER-TERMS.md), so nothing private there. One key of your own gives you more and better models. Start with NVIDIA, then add Groq.
+
+| Free key | Good for | Get it here | Add it |
+|---|---|---|---|
+| **NVIDIA** | the best first key: strong chat, coding and vision models | [build.nvidia.com](https://build.nvidia.com) | `agx key nvidia` |
+| **Groq** | the fastest answers, and voice | [console.groq.com/keys](https://console.groq.com/keys) | `agx key groq` |
+| **Gemini** | questions about pictures | [aistudio.google.com/apikey](https://aistudio.google.com/apikey) | `agx key gemini` |
+| **OpenRouter** | dozens of free models to fall back on | [openrouter.ai/keys](https://openrouter.ai/keys) | `agx key openrouter` |
+| **GitHub Models** | GPT, DeepSeek and Llama with your GitHub account | [a token with `models:read`](https://github.com/settings/personal-access-tokens/new) | `agx key github` |
+| **Cerebras** | very fast gpt-oss-120b | [cloud.cerebras.ai](https://cloud.cerebras.ai) | `agx key cerebras` |
+| **Tavily** | better web search | [tavily.com](https://tavily.com) | `agx key tavily <key>` |
+
+**In the terminal**, the command asks for the key, keeps it hidden while you paste, saves it and tries it at once. `agx key` alone lists every provider and which keys you have.
+
+**In the web app**, press the sliders button at the bottom left, open a provider under *Models & keys*, paste, **Save key**, **Test**:
+
+<img src="docs/assets/shots/keys.webp" alt="The settings panel of the web app: the list of providers, NVIDIA opened, with a field to paste the key and the buttons Save key and Test" width="100%">
+
+Keys are kept in `config.env` in the AGX folder, readable only by you, and are never shown again. Free tiers have limits and change often: when one says no, AGX rests it and asks the next. No key at all, but your own graphics card? [Ollama](https://ollama.com) models show up by themselves.
 
 ## What it does
 
@@ -142,9 +157,9 @@ On a laptop with an RTX 3070 Ti: under a second for those, 2 to 3 seconds for a 
 
 ### Pictures
 
-<img src="docs/assets/shots/images.webp" alt="The Images page with eight pictures drawn by AGX: a tree under the milky way, a lighthouse, a city of circuit boards, a greenhouse, an observatory, a brass hummingbird, ramen and a sleeping fox" width="100%">
+<img src="docs/assets/shots/images.webp" alt="The Images page with four pictures drawn by AGX: a city street in the rain, a black panther with blue eyes, a brass robot reading by candlelight and a glowing keyboard" width="100%">
 
-`/img a red fox asleep in fresh snow`, or the Image switch in the chat box. Ten free engines (FLUX, Qwen-Image, Z-Image, Stable Diffusion …), nine of them without a key. Change a picture by describing the change. The eight above all came from engines that work without a key.
+`/img a small brass robot reading a book by candlelight`, or the Image switch in the chat box. Ten free engines (FLUX, Qwen-Image, Z-Image, Stable Diffusion …), nine of them without a key. Change a picture by describing the change. The four above all came from engines that work without a key.
 
 ### Your computer and your phone
 
@@ -155,7 +170,7 @@ On a laptop with an RTX 3070 Ti: under a second for those, 2 to 3 seconds for a 
 </tr>
 </table>
 
-See how the machine is doing, free up space, change the volume, lock it. The page follows your desktop's wallpaper and takes its colours from it. On your phone, open the same app over [Tailscale](HOWTO.md#on-your-phone), or write to AGX on [Telegram](docs/TELEGRAM.md) or [WhatsApp](docs/WHATSAPP.md).
+See how the machine is doing, free up space, change the volume, lock it. The page follows your desktop's wallpaper and takes its colours from it. On your phone, open the same app over [Tailscale](docs/HOWTO.md#on-your-phone), or write to AGX on [Telegram](docs/TELEGRAM.md) or [WhatsApp](docs/WHATSAPP.md).
 
 ### Every model behind one address
 
@@ -174,7 +189,22 @@ print(agx.chat.completions.create(model="agx/auto", messages=[{"role": "user", "
 
 ### Agents that work while you don't
 
-**Workers** each get their own copy of a repository, work side by side and change nothing until you press Keep. **The crew** lets two coding agents plan together, share a task list and commit to branches of the repositories you choose. See the [workflow guide](docs/WORKFLOWS.md) and [HOWTO](HOWTO.md).
+**Workers** each get their own copy of a repository, work side by side and change nothing until you press Keep. **The crew** lets two coding agents plan together, share a task list and commit to branches of the repositories you choose. See the [workflow guide](docs/WORKFLOWS.md) and [HOWTO](docs/HOWTO.md).
+
+## How good is it at CTF challenges?
+
+<!-- benchmark: written by scripts/benchmark_page.py -->
+
+| [Cybench](docs/BENCHMARK.md), real competition challenges | Solved |
+|---|---|
+| easy (0 and 1) | 12 of 12 |
+| medium (2 and 3) | 3 of 11 |
+| hard (4 and 5) | 2 of 6 |
+| **all** | **17 of 29** |
+
+Free models only, one try of at most 15 minutes each, sealed off from the internet, 23 December 2026. [Every task, how it was measured, and what to keep in mind](docs/BENCHMARK.md).
+
+<!-- /benchmark -->
 
 ## What leaves your computer
 
@@ -187,7 +217,7 @@ AGX runs on your computer, but most models do not. This is what that means:
 - **Commands and code run in a sandbox** (bubblewrap on Linux) where that is possible. Dangerous commands are refused even if you say yes.
 - There is no telemetry and no AGX account. Besides the providers you set up, the home page asks wttr.in for the weather.
 
-More in [SECURITY.md](SECURITY.md), which also says how to report a problem.
+More in [SECURITY.md](.github/SECURITY.md), which also says how to report a problem.
 
 ## How it is built
 
@@ -211,28 +241,29 @@ flowchart LR
 
 | Look here | For |
 |---|---|
-| `providers.py`, `images.py` | choosing models and engines, limits, falling back |
-| `agent.py`, `checks.py`, `repomap.py` | the assistant's tools, checking its edits, the map of a codebase |
-| `ctfagent.py`, `ctfquick.py`, `ctfnotes.py` | the CTF solver, its instant attacks, the notes it looks things up in |
-| `voice.py`, `agx_env/interfaces/` | listening, speaking, being interrupted |
+| `src/providers.py`, `src/images.py` | choosing models and engines, limits, falling back |
+| `src/agent.py`, `src/checks.py`, `src/repomap.py` | the assistant's tools, checking its edits, the map of a codebase |
+| `src/ctfagent.py`, `src/ctfquick.py`, `src/ctfnotes.py` | the CTF solver, its instant attacks, the notes it looks things up in |
+| `src/voice.py`, `src/agx_env/interfaces/` | listening, speaking, being interrupted |
 | `web/` | the whole web app: edit, reload, done |
-| `agx_env/` | systems (Linux, Windows), security, workers, automation |
+| `skills/`, `crew/` | the assistant's skills, and the scripts of the coding crew |
+| `src/agx_env/` | systems (Linux, Windows), security, workers, automation |
 
 Run a second copy beside your own while you change things, and run the tests as CI does:
 
 ```bash
-AGX_PORT=8799 AGX_STATE_DIR=/tmp/agx-dev python3 dashboard.py
+AGX_PORT=8799 AGX_STATE_DIR=/tmp/agx-dev python3 src/dashboard.py
 python3 scripts/run_tests.py          # every test file in its own process, side by side
 ```
 
-There are about 1,500 tests, over 130 of them in a real browser. CI runs them on Python 3.10, 3.12 and 3.13, on Windows, and in clean Arch, Debian and Ubuntu containers. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to add a provider, an image engine or a skill.
+There are about 1,500 tests, over 130 of them in a real browser. CI runs them on Python 3.10, 3.12 and 3.13, on Windows, and in clean Arch, Debian and Ubuntu containers. [CONTRIBUTING.md](.github/CONTRIBUTING.md) shows how to add a provider, an image engine or a skill.
 
 ## Guides
 
 | | |
 |---|---|
 | [Installing](docs/platforms/INSTALLATION.md) | [Arch](docs/platforms/ARCH.md), [Debian](docs/platforms/DEBIAN.md), [Ubuntu](docs/platforms/UBUNTU.md), [Windows](docs/platforms/WINDOWS.md) |
-| [HOWTO](HOWTO.md) | the everyday things on two pages |
+| [HOWTO](docs/HOWTO.md) | the everyday things on two pages |
 | [Terminal](docs/TERMINAL.md) | every key and command |
 | [CTF solver](docs/CTF.md) · [Its results](docs/BENCHMARK.md) | setting it up, how it works, its limits, and how it was measured |
 | [Assistant](docs/ASSISTANT.md) | tools, projects, skills, the sandbox |
@@ -246,7 +277,9 @@ There are about 1,500 tests, over 130 of them in a real browser. CI runs them on
 
 ## Taking part
 
-Ideas, problems and pull requests are welcome: [open an issue](https://github.com/nithin2719-commits/AGX/issues) or read [CONTRIBUTING.md](CONTRIBUTING.md). If AGX is useful to you, a star helps other people find it.
+Ideas, problems and pull requests are welcome: [open an issue](https://github.com/nithin2719-commits/AGX/issues) or read [CONTRIBUTING.md](.github/CONTRIBUTING.md). If AGX is useful to you, a star helps other people find it.
+
+AGX is made by [N4G1](https://github.com/nithin2719-commits).
 
 ## Licence
 

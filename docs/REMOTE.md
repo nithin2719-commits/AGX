@@ -42,7 +42,7 @@ When the session ends, the chat says so and goes back to the phone assistant.
 ## The web app
 
 The **Remote** page (`http://localhost:8765/#/remote`, or over your tailnet
-with `tailnet.sh link` from the phone) shows every session on remote control:
+with `scripts/tailnet.sh link` from the phone) shows every session on remote control:
 the conversation with each step, question cards with Yes / Always / No, a box
 for your next message and a Stop button. It is laid out for a phone screen too.
 

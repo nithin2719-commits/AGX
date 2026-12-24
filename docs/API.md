@@ -18,7 +18,7 @@ When connecting locally without forwarding headers, the `Host` header must resol
 
 ### Remote access over Tailscale
 
-Remote access is supported over Tailscale via `tailnet.sh`, which runs `tailscale serve` to proxy `https://<machine>.<tailnet>.ts.net` to the local port.
+Remote access is supported over Tailscale via `scripts/tailnet.sh`, which runs `tailscale serve` to proxy `https://<machine>.<tailnet>.ts.net` to the local port.
 
 When proxying:
 - `tailscale serve` injects forwarding headers (`X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `Tailscale-User-Login`).

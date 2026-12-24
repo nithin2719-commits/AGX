@@ -97,7 +97,7 @@ Remote (another machine on your tailnet):
 import argparse, base64, io, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
-VERSION = "4.4.1"
+VERSION = "4.5.0"
 CODE = os.path.dirname(os.path.realpath(__file__))                                   # the modules
 HOME = os.path.dirname(CODE) if os.path.basename(CODE) == "src" else CODE            # state/, config.env, web/, skills/
 if CODE not in sys.path:
@@ -2930,7 +2930,7 @@ def cmd_rc(be, s, arg):
         con.print("  [mute]Telegram: your bot has it now (send /rc there to switch back and forth)[/mute]")
     else:
         con.print("  [dim]Telegram is not set up yet: agx telegram setup <token>, then agx telegram pair[/dim]")
-    con.print(f"  [mute]web: {url}/#/remote[/mute] [dim](from the phone over your tailnet: tailnet.sh link)[/dim]")
+    con.print(f"  [mute]web: {url}/#/remote[/mute] [dim](from the phone over your tailnet: bash scripts/tailnet.sh link)[/dim]")
 
 
 def cmd_search_setup(act):

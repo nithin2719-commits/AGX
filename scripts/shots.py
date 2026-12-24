@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """The pictures of the web app in the README and the guides, taken again in one go.
 
-    python scripts/shots.py [NAME ...] [--out DIR] [--pictures DIR]
+    python scripts/shots.py [NAME ...] [--out DIR] [--pictures DIR] [--desktop]
 
-NAME is home, chat, ctf, computer, images, voice, phone or opening; without one, all of them. Everything on them is
-made up (a laptop called atlas, somebody called Sam): a dashboard of its own with a throwaway home folder, whose
-answers about this computer, the weather and the crew are replaced before the page sees them, and a wallpaper painted
-here. Two things are real: the chat was had with this app, and the flag is found while the picture is taken.
+NAME is home, chat, ctf, computer, images, keys, voice, phone or opening; without one, all of them. Everything on them is
+made up (a laptop called N4G1, its chats, its readings): a dashboard of its own with a throwaway home folder, whose
+answers about this computer, the weather and the crew are replaced before the page sees them. The wallpaper is painted
+here, or it is yours with --desktop: then the pictures have the look AGX has on this desktop, its colours too. Two things are real: the chat was had with this app, and the flag is found while the picture is taken.
 
 It needs what the browser tests need (Playwright and Chromium) and Pillow. `images` shows the pictures in --pictures:
 a folder with NAME.jpg or .png and NAME.json (what AGX keeps next to a picture it drew)."""
@@ -22,18 +22,17 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "tests"), os.path.join(ROOT, "src")]
 
-DAY = time.localtime()
-NOW = time.mktime((DAY.tm_year, DAY.tm_mon, DAY.tm_mday, 20, 22, 26, 0, 0, -1))      # the pictures are taken at 20:22, whenever they are taken
+NOW = time.mktime((2026, 12, 23, 20, 22, 26, 0, 0, -1))      # the evening of the chat below, whenever the pictures are taken
 CLOCK = """const off = %d - Date.now(), D = Date;
 window.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super(D.now() + off); } static now() { return D.now() + off; } };""" % (NOW * 1000)
 # the terminal's blue, as chosen under Models & keys
 BLUE = """localStorage.setItem('agx.look', JSON.stringify({bg: 'glass', accent: 'term', v: 3,
   vars: {'--acc': '#4f8cff', '--acc-2': '#3d74e6', '--acc-3': '#8ab6ff', '--acc-ink': '#000', '--tint': '#0a1430'}}))"""
 GB = 10 ** 9
-COMPUTER = {"ok": True, "host": "atlas", "os": "Arch Linux", "desktop": "Hyprland", "uptime": 273900, "load": ["1.20", "1.04", "0.91"],
+COMPUTER = {"ok": True, "host": "N4G1", "os": "Arch Linux", "desktop": "Hyprland", "uptime": 273900, "load": ["1.20", "1.04", "0.91"],
             "cpu": 15, "cores": 16, "mem": {"used": int(9.6 * GB), "total": int(33.4 * GB)},
             "disk": {"used": 412 * GB, "total": 1000 * GB, "free": 588 * GB}, "battery": {"pct": 82, "status": "Discharging", "watts": 9.1, "minutes": 312},
-            "temp": 47, "volume": {"pct": 42, "muted": False}, "brightness": 64, "media": None, "wifi": {"ssid": "atlas", "signal": 78},
+            "temp": 47, "volume": {"pct": 42, "muted": False}, "brightness": 64, "media": None, "wifi": {"ssid": "home", "signal": 78},
             "procs": [{"name": n, "cpu": c, "mem": m} for n, c, m in (("firefox", 6, 4.1), ("python", 3, 1.2), ("kitty", 1, 0.4), ("pipewire", 1, 0.1))],
             "shot": None}
 WEATHER = {"ok": True, "temp": 19, "feels": 18, "code": 113, "desc": "Clear", "place": "Lisbon", "high": 21, "low": 13, "humidity": 62, "wind": 11,
@@ -94,12 +93,13 @@ def main():
     p.add_argument("names", nargs="*", metavar="NAME")
     p.add_argument("--out", default=os.path.join(ROOT, "docs", "assets", "shots"))
     p.add_argument("--pictures", default="")
+    p.add_argument("--desktop", action="store_true", help="this desktop's own wallpaper and colours")
     a = p.parse_args()
     import webharness as H
     from PIL import Image
     if H.NO_BROWSER:
         sys.exit("this needs Playwright and Chromium, as the browser tests do")
-    want = a.names or ["home", "chat", "ctf", "computer", "images", "voice", "phone", "opening"]
+    want = a.names or ["home", "chat", "ctf", "computer", "images", "keys", "voice", "phone", "opening"]
 
     class Shots(H.DashboardCase):
         DASHBOARD_ENV = {"NVIDIA_API_KEY": "made-up", "GROQ_API_KEY": "made-up", "OLLAMA_HOST": "127.0.0.1:9"}      # offline: nothing is ever sent
@@ -108,7 +108,13 @@ def main():
         def prepare(cls, state):
             hyde = os.path.join(cls.tmp, "home", ".cache", "hyde")
             os.makedirs(hyde)
-            wallpaper(os.path.join(hyde, "wall.set"))
+            if a.desktop:                                                # what AGX itself would show behind its glass
+                import workspace
+                shutil.copy(workspace.wallpaper_path(), os.path.join(hyde, "wall.set"))
+                if os.path.exists(os.path.join(workspace.HYDE_CACHE, "wall.dcol")):
+                    shutil.copy(os.path.join(workspace.HYDE_CACHE, "wall.dcol"), hyde)
+            else:
+                wallpaper(os.path.join(hyde, "wall.set"))
             os.makedirs(state + "/chats")
             for cid, title, source, ago in CHATS:
                 log = [{"role": "user", "content": title}, {"role": "assistant", "content": "Done."}]
@@ -129,6 +135,8 @@ def main():
                     with open(f"{state}/images/{stem}.json", "w", encoding="utf-8") as f:
                         json.dump(meta, f)
 
+        fresh_install = []                                               # contexts that show AGX before any key was added
+
         def made_up(self, ctx):
             """The page's questions about this computer get the made-up answers; everything else goes to the dashboard."""
             def action(route):
@@ -144,11 +152,14 @@ def main():
                     answer = route.fetch().json()
                     prov, _, model = MOON[1]["model"].partition("/")
                     answer.setdefault("tiers", {})["big"] = dict(answer.get("tiers", {}).get("big") or {}, provider=prov, model=model)
+                    if ctx in self.fresh_install:
+                        for row in answer.get("providers") or []:
+                            row["has_key"] = False
                 route.fulfill(json=answer) if answer else route.continue_()
 
             def crew(route):
                 d = route.fetch().json()
-                d.update(who="Sam", projects=[dict(REPO, name=n, path="/home/sam/" + n) for n in ("atlas-notes", "mailflow")])
+                d.update(who="N4G1", projects=[dict(REPO, name=n, path="/home/n4g1/" + n) for n in ("atlas-notes", "mailflow")])
                 route.fulfill(json=d)
             ctx.route("**/action", action)
             ctx.route("**/api", crew)
@@ -159,7 +170,8 @@ def main():
             self.made_up(ctx)
             pg = ctx.new_page()
             pg.add_init_script(CLOCK)
-            pg.add_init_script(BLUE)
+            if not a.desktop:
+                pg.add_init_script(BLUE)
             pg.on("pageerror", lambda e: self.fail(f"error on the page: {e}"))
             return pg
 
@@ -206,10 +218,22 @@ def main():
         def take_images(self):
             if not a.pictures:
                 return print("images: left out, no --pictures given")
-            pg = self.fresh()
+            n = sum(f.endswith(".json") for f in os.listdir(a.pictures))
+            pg = self.fresh(h=810 if n > 4 else 470)
             self.ready(pg, "#/images")
-            pg.wait_for_function("() => { const i = [...document.querySelectorAll('#view-images img')]; return i.length > 7 && i.every(x => x.complete && x.naturalWidth); }")
+            pg.wait_for_function("n => { const i = [...document.querySelectorAll('#view-images img')]; return i.length >= n && i.every(x => x.complete && x.naturalWidth); }", arg=n)
             self.save(pg, "images")
+
+        def take_keys(self):
+            """Where a key goes, as on the first day: no key yet, the first provider open."""
+            pg = self.fresh()
+            self.fresh_install.append(pg.context)
+            self.ready(pg)
+            pg.evaluate("DO.openKeys()")
+            pg.wait_for_selector("details.prov[open] input[type=password]")
+            pg.evaluate("document.querySelector('#keyspanel').scrollTop -= 14")      # the heading whole
+            pg.wait_for_timeout(900)
+            self.save(pg, "keys")
 
         def take_ctf(self):
             pg = self.fresh()
