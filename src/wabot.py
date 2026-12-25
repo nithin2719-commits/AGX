@@ -89,6 +89,7 @@ code in a ``` block, and I run it and send the output (add a line *input:* for w
 *And*
 /shot your screen · /img a fox in snow · /get ~/Downloads/report.pdf
 /routines · /run <routine> · /log what ran here · /alerts on|off
+/notes <text> pops a note on your laptop (gone in 10 s)
 /new fresh chat · /stop"""
 
 COMMANDS_OFF = "🔒 Commands are off, so I can't do that. Turn them on with */commands on*."
@@ -948,6 +949,15 @@ class Chat:
             return send_text(self.jid, "🔔 Alerts are *on* — I'll warn you about low battery and a full disk. "
                              "*/alerts off* to stop." if alerts_on() else
                              "🔕 Alerts are *off*. */alerts on* for battery/disk warnings.")
+        if cmd in ("/notes", "/note"):
+            body = arg.strip()
+            if not body:
+                return send_text(self.jid, "What should the note say? e.g. */notes call Amma at 6*")
+            ok, why = desktop_note(body)
+            log_activity("note: " + body[:80], ok, "you asked for it", "control")
+            if ok:
+                return send_text(self.jid, f"📌 Flashed it on your laptop — it fades in {NOTE_SECONDS} s.")
+            return send_text(self.jid, f"Couldn't show it: {why}")
         if cmd == "/run":
             return self.run_routine(arg.strip())
         if cmd in ("/img", "/draw", "/image"):
@@ -1397,6 +1407,30 @@ def _forget_dead_login():
     d = load()
     d["unlinked_at"] = time.time()
     save(d)
+
+
+NOTE_SECONDS = 10                  # how long a /notes popup stays on the laptop's screen
+
+
+def desktop_note(text, seconds=NOTE_SECONDS):
+    """Flash a note on the laptop's screen as a desktop notification that fades
+    after `seconds` (the /notes command). Display only: it runs no shell and
+    cannot touch anything, so it works whether or not commands are on, and can
+    never crash the machine. Non-blocking — a wedged notification daemon can
+    never hold up the chat. Returns (shown, reason)."""
+    text = (text or "").strip()
+    if not text:
+        return False, "nothing to show"
+    if not shutil.which("notify-send"):
+        return False, "notify-send isn't installed (pacman -S libnotify)"
+    try:
+        subprocess.Popen(
+            ["notify-send", "-a", "AGX", "-u", "normal", "-t", str(max(1, int(seconds)) * 1000),
+             "📌 Note from your phone", text[:1000]],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=session_env())
+    except OSError as e:
+        return False, str(e)[:120]
+    return True, ""
 
 
 def _tell_unlinked():

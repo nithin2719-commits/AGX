@@ -78,6 +78,10 @@ const KNOWN_SELF = new Set((process.env.AGX_WA_SELF || '').split(',').map((s) =>
 // up to LATE_S the gateway is told so it can ask you to resend; older is history.
 const FRESH_S = 600;
 const LATE_S = 6 * 3600;
+// A live link gets an inbound frame at least every keepAliveIntervalMs (a message, or the keep-alive response). After a
+// network change (Wi-Fi/hotspot switch, new IP) the socket can stay "connected" with nothing flowing; if no frame arrives
+// for this long it is treated as dead and remade at once, instead of waiting many minutes for Baileys to notice.
+const STALE_MS = Number(process.env.AGX_WA_STALE_MS) || 60000;
 // Message ids already handed over (a resend can repeat one). Kept on disk too:
 // WhatsApp delivers again what was not acknowledged before the laptop went off,
 // and with only an in-memory set a "shut down" ran again on every boot.
@@ -266,6 +270,18 @@ async function connect() {
   // (all you wrote while the laptop was asleep) lay there, acknowledged and unread, until you wrote again: hand it over now.
   const mine = sock;
   const pump = setInterval(() => mine.ev.flush(), 150);
+  // Watch for a dead-but-"connected" socket (see STALE_MS): every inbound frame refreshes lastRx, and if the gap grows
+  // past STALE_MS the socket is torn down, which the close handler below turns into an immediate reconnect.
+  let lastRx = Date.now();
+  sock.ws.on('message', () => { lastRx = Date.now(); });
+  const watchdog = setInterval(() => {
+    if (stopping || sock !== mine || !online) return;
+    if (Date.now() - lastRx > STALE_MS) {
+      note(`no traffic for ${Math.round((Date.now() - lastRx) / 1000)}s (network change?); remaking the connection`);
+      lastRx = Date.now();                 // don't fire again before the close/reconnect lands
+      try { sock.end(new Error('stale connection')); } catch {}
+    }
+  }, Math.max(5000, Math.floor(STALE_MS / 3)));
   sock.ws.on('CB:message', (node) => {
     arrived.set(node.attrs.id, { node, asked: timesAsked(node.attrs.id) });
     if (arrived.size > 100) arrived.delete(arrived.keys().next().value);
@@ -287,6 +303,7 @@ async function connect() {
       }
     }
     if (connection === 'open') {
+      lastRx = Date.now();                  // a fresh connection starts the clock clean
       const me = sock.user && sock.user.id ? jidNormalizedUser(sock.user.id) : '';
       emit({ type: 'ready', me });
       note('connected as', me, '| lid=' + (sock.user && sock.user.lid ? sock.user.lid : '(none)'));
@@ -298,6 +315,7 @@ async function connect() {
     }
     if (connection === 'close') {
       clearInterval(pump);
+      clearInterval(watchdog);
       mine.ev.flush();
       const code =
         lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
